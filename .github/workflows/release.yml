@@ -21,6 +21,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - uses: android-actions/setup-android@v3
       - name: Install SDK
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - name: Provision persistent signing if configured
@@ -42,6 +43,10 @@ jobs:
             echo "::error::Both signing secrets are required."; exit 1
           fi
           echo "APP_VERSION_CODE=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+      - name: Validate JavaScript and signing script
+        run: |
+          node --check app/src/main/assets/browser.js
+          bash -n scripts/setup-signing.sh
       - name: Test and R8 release
         run: gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease
       - name: Verify artifact

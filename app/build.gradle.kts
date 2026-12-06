@@ -18,14 +18,14 @@ android {
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     val keyPath = System.getenv("SIGNING_KEY_PATH")
-    val keyPassword = System.getenv("SIGNING_PASSWORD")
-    if (!keyPath.isNullOrBlank() && !keyPassword.isNullOrBlank()) {
+    val signingPassword = System.getenv("SIGNING_PASSWORD")
+    if (!keyPath.isNullOrBlank() && !signingPassword.isNullOrBlank()) {
         signingConfigs {
             create("persistent") {
                 storeFile = file(keyPath)
-                storePassword = keyPassword
+                storePassword = signingPassword
                 keyAlias = "floating-browser"
-                this.keyPassword = keyPassword
+                keyPassword = signingPassword
             }
         }
     }

@@ -17,6 +17,12 @@ import org.json.JSONObject
 class Downloads(private val c:Context, private val fail:(String)->Unit) {
     private data class Transfer(val uri:Uri?,val file:File?,val output:OutputStream,var count:Long=0)
     private val active=HashMap<String,Transfer>()
+    private val io=java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val main=android.os.Handler(android.os.Looper.getMainLooper())
+    fun messageAsync(o:JSONObject,reply:(Boolean)->Unit) {
+        if(io.isShutdown){reply(false);return}
+        io.execute{val ok=message(o);main.post{runCatching{reply(ok)}}}
+    }
     fun http(url:String,ua:String?,disposition:String?,mime:String?) {
         runCatching {
             val u=Uri.parse(url);require(u.scheme=="https"&&u.host!=null)
@@ -31,9 +37,9 @@ class Downloads(private val c:Context, private val fail:(String)->Unit) {
         }.onFailure{fail("İndirme başlatılamadı: "+it.message)}
     }
     private fun safe(name:String)=name.replace(Regex("[^\\p{L}\\p{N}._() -]"),"_").trim('.',' ').take(120).ifBlank{"download.bin"}
-    fun message(o:JSONObject) {
-        val id=o.optString("id");if(!id.matches(Regex("[a-zA-Z0-9-]{1,80}")))return
-        runCatching {
+    private fun message(o:JSONObject):Boolean {
+        val id=o.optString("id");if(!id.matches(Regex("[a-zA-Z0-9-]{1,80}")))return false
+        return runCatching {
             when(o.getString("kind")) {
                 "begin" -> {
                     require(active.size<4&&!active.containsKey(id))
@@ -55,11 +61,14 @@ class Downloads(private val c:Context, private val fail:(String)->Unit) {
                     val data=Base64.decode(b,Base64.DEFAULT);t.count+=data.size;require(t.count<=512L*1024*1024);t.output.write(data)}
                 "end" -> {val t=active[id]?:error("Geçersiz aktarım");t.output.close()
                     t.uri?.let{c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)},null,null)}
-                    active.remove(id);android.widget.Toast.makeText(c,"Dosya kaydedildi",android.widget.Toast.LENGTH_SHORT).show()}
-                "abort" -> {cancel(id);fail("Dosya aktarımı kesildi")}
+                    active.remove(id);main.post{android.widget.Toast.makeText(c,"Dosya kaydedildi",android.widget.Toast.LENGTH_SHORT).show()}}
+                "abort" -> {cancel(id);main.post{fail("Dosya aktarımı kesildi")}}
+                else -> error("Bilinmeyen aktarım")
             }
-        }.onFailure{cancel(id);fail("Dosya kaydedilemedi: "+it.message)}
+            true
+        }.getOrElse{cancel(id);main.post{fail("Dosya kaydedilemedi: "+it.message)};false}
     }
     private fun cancel(id:String){active.remove(id)?.let{t->runCatching{t.output.close()};t.uri?.let{runCatching{c.contentResolver.delete(it,null,null)}};t.file?.delete()}}
-    fun close(){active.keys.toList().forEach(::cancel)}
+    fun cancelAll(){if(!io.isShutdown)io.execute{active.keys.toList().forEach(::cancel)}}
+    fun close(){cancelAll();io.shutdown()}
 }

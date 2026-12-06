@@ -47,9 +47,13 @@ private class WindowOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistryO
 class BrowserService:Service() {
     private val windows=LinkedHashMap<String,BrowserWindow>()
     private lateinit var wm:WindowManager
-    private val handler=Handler(Looper.getMainLooper())
+    private lateinit var overlayContext:Context
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();wm=getSystemService(WINDOW_SERVICE) as WindowManager
+    override fun onCreate(){super.onCreate();overlayContext=if(Build.VERSION.SDK_INT>=30) {
+            val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
+            createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null)
+        }else this
+        wm=overlayContext.getSystemService(WINDOW_SERVICE) as WindowManager
         val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(NotificationChannel("live","Canlı tarayıcı",NotificationManager.IMPORTANCE_LOW))
         notifyForeground()
@@ -96,11 +100,11 @@ class BrowserService:Service() {
     }
     inner class BrowserWindow(val s:Session) {
         private val owner=WindowOwner()
-        private val root=FrameLayout(this@BrowserService)
-        private val content=LinearLayout(this@BrowserService).apply{orientation=LinearLayout.VERTICAL}
-        private val chrome=ComposeView(this@BrowserService)
-        private val bubble=ComposeView(this@BrowserService)
-        private var web=WebView(this@BrowserService)
+        private val root=FrameLayout(overlayContext)
+        private val content=LinearLayout(overlayContext).apply{orientation=LinearLayout.VERTICAL}
+        private val chrome=ComposeView(overlayContext)
+        private val bubble=ComposeView(overlayContext)
+        private var web=WebView(overlayContext)
         private var attached=false
         private var focused=false
         private var keyboard=0
@@ -111,6 +115,10 @@ class BrowserService:Service() {
         private var dragX=0f
         private var dragY=0f
         private var wasMode=Mode.FLOAT
+        private var lastGesture=0L
+        private var downloadAllowedUntil=0L
+        private fun supportedBridge(uri:Uri):Boolean = uri.scheme=="https" && (uri.port==-1||uri.port==443) &&
+            (chatHost(uri.host)||uri.host=="colab.research.google.com")
         private val downloads=Downloads(this@BrowserService){s.error=it;Toast.makeText(this@BrowserService,it,Toast.LENGTH_LONG).show()}
         private val script=assets.open("browser.js").bufferedReader().use{it.readText()}
         private val lp=WindowManager.LayoutParams(1,1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -138,7 +146,7 @@ class BrowserService:Service() {
                     val frame=Rect();root.getWindowVisibleDisplayFrame(frame);val b=bounds()
                     val overlap=(b.bottom-frame.bottom).coerceAtLeast(0)
                     val candidate=if(overlap>dp(90))overlap else 0
-                    if(candidate!=keyboard&&Build.VERSION.SDK_INT<30){keyboard=candidate;root.post{layout()}}
+                    if(candidate!=keyboard&&(Build.VERSION.SDK_INT<30||root.rootWindowInsets?.isVisible(WindowInsets.Type.ime())!=true)){keyboard=candidate;root.post{layout()}}
                 }
             }
             if(s.mode!=Mode.MINI)focus(this)
@@ -160,17 +168,22 @@ class BrowserService:Service() {
             CookieManager.getInstance().setAcceptThirdPartyCookies(v,true)
             v.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT,false)
             applyDesktop(v)
-            val rules=setOf("https://*")
+            val rules=setOf("https://chatgpt.com","https://chat.openai.com","https://colab.research.google.com")
             if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
                 // Origin and main-frame are verified for every message. Never expose credentials to JS.
-                WebViewCompat.addWebMessageListener(v,"FloatingBridge",rules){view,message,origin,isMainFrame,_->
-                    if(!isMainFrame||origin.scheme!="https"||origin.host!=Uri.parse(view.url?:"").host||origin.port!=Uri.parse(view.url?:"").port)return@addWebMessageListener
+                WebViewCompat.addWebMessageListener(v,"FloatingBridge",rules){view,message,origin,isMainFrame,reply->
+                    val current=Uri.parse(view.url?:"")
+                    if(!isMainFrame||!supportedBridge(origin)||!supportedBridge(current)||origin.host!=current.host)return@addWebMessageListener
                     val raw=message.data?:return@addWebMessageListener
                     if(raw.length>105000)return@addWebMessageListener
                     runCatching{val o=JSONObject(raw)
                         if(o.optString("kind")=="phase"){
                             if(chatHost(origin.host)){val p=Phase.valueOf(o.getString("value"));s.phase=p}
-                        }else downloads.message(o)
+                        }else {
+                            if(o.optString("kind")=="begin" && SystemClock.elapsedRealtime()>maxOf(lastGesture+15000L,downloadAllowedUntil)){
+                                reply.postMessage(o.optString("ack")+"|0")
+                            }else downloads.messageAsync(o){ok->reply.postMessage(o.optString("ack")+"|"+if(ok)"1" else "0")}
+                        }
                     }.onFailure{s.error="Sayfa mesajı işlenemedi"}
                 }
                 if(WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
@@ -186,11 +199,11 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);s.phase=Phase.UNKNOWN;s.error=""}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)}}
                 override fun onPageFinished(view:WebView,url:String?){
                     if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)
-                        if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))view.evaluateJavascript(script,null)
+                        if(supportedBridge(Uri.parse(url))&&WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))view.evaluateJavascript(script,null)
                     };CookieManager.getInstance().flush()
                 }
                 override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){
@@ -199,7 +212,7 @@ class BrowserService:Service() {
                 override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
                     if(view!==web)return true
                     content.removeView(view);view.destroy();s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
-                    web=WebView(this@BrowserService);configureWeb(web);content.addView(web,LinearLayout.LayoutParams(-1,0,1f));return true
+                    web=WebView(overlayContext);configureWeb(web);content.addView(web,LinearLayout.LayoutParams(-1,0,1f));return true
                 }
             }
             v.webChromeClient=object:WebChromeClient(){
@@ -226,12 +239,13 @@ class BrowserService:Service() {
             v.setDownloadListener{url,ua,disp,mime,_->
                 val u=Uri.parse(url);val origin=Uri.parse(v.url?:"")
                 val same=u.scheme=="https"&&u.host==origin.host&&u.port==origin.port
-                if((same||u.scheme=="blob"||u.scheme=="data")&&WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
-                    val name=URLUtil.guessFileName(url,disp,mime)
+                if(supportedBridge(origin)&&(same||u.scheme=="blob"||u.scheme=="data")&&WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
+                    downloadAllowedUntil=SystemClock.elapsedRealtime()+15000L
+                    val name=URLUtil.guessFileName(if(u.scheme=="blob"||u.scheme=="data")"download" else url,disp,mime)
                     v.evaluateJavascript("window.__floatingDownload && window.__floatingDownload("+JSONObject.quote(url)+","+JSONObject.quote(name)+")",null)
                 }else downloads.http(url,ua,disp,mime)
             }
-            v.setOnTouchListener{_,event->if(event.action==MotionEvent.ACTION_DOWN&&!focused)focus(this);false}
+            v.setOnTouchListener{_,event->if(event.action==MotionEvent.ACTION_DOWN){lastGesture=SystemClock.elapsedRealtime();if(!focused)focus(this)};false}
         }
         private fun applyDesktop(v:WebView){
             val default=WebSettings.getDefaultUserAgent(this@BrowserService)
@@ -249,7 +263,7 @@ class BrowserService:Service() {
         }
         fun change(mode:Mode){
             if(mode==s.mode)return
-            if(mode==Mode.MINI){wasMode=s.mode; (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
+            if(mode==Mode.MINI){wasMode=s.mode; (overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
             s.mode=mode
             if(mode==Mode.MINI)setFocus(false)else focus(this)
             layout();BrowserState.store(this@BrowserService)

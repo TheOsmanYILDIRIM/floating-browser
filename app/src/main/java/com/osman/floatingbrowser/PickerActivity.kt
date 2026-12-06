@@ -15,7 +15,9 @@ object Picker {
 }
 class PickerActivity:ComponentActivity(){
     private val picker=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){r ->
-        Picker.complete(WebChromeClient.FileChooserParams.parseResult(r.resultCode,r.data));finish()
+        val clip=r.data?.clipData
+        val result=if(r.resultCode==Activity.RESULT_OK&&clip!=null)Array(clip.itemCount){clip.getItemAt(it).uri} else WebChromeClient.FileChooserParams.parseResult(r.resultCode,r.data)
+        Picker.complete(result);finish()
     }
     override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState)
         if(savedInstanceState==null) {
