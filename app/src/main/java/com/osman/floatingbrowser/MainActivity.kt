@@ -84,6 +84,12 @@ class MainActivity:ComponentActivity() {
                                 }
                                 HorizontalDivider(Modifier.padding(horizontal=16.dp),color=Color(0xFF33353B))
                                 AppearanceControls(this@MainActivity)
+                                HorizontalDivider(Modifier.padding(horizontal=16.dp),color=Color(0xFF33353B))
+                                Column(Modifier.padding(16.dp)){
+                                    Text("Mikrofon ve kamera",fontWeight=FontWeight.Medium,fontSize=14.sp)
+                                    Text("Siteler erişim istediğinde ayrı ayrı izin isteyecek.",fontSize=12.sp,color=Color.Gray)
+                                    TextButton(onClick={startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+packageName)))}){Text("Android uygulama izinleri")}
+                                }
                             }
                         }
                     }

@@ -1,0 +1,123 @@
+package com.osman.floatingbrowser
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.webkit.PermissionRequest
+import android.widget.Toast
+import java.net.URI
+import java.util.Locale
+import java.util.UUID
+
+object MediaPolicy {
+    fun permissions(resources:List<String>):List<String>? {
+        if(resources.isEmpty())return null
+        return resources.map { resource ->
+            when(resource){
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
+                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
+                else -> return null
+            }
+        }.distinct()
+    }
+    fun origin(value:String):String? = runCatching {
+        val u=URI(value)
+        if(!u.scheme.equals("https",ignoreCase=true)||u.host.isNullOrBlank()||u.rawUserInfo!=null||
+            u.port==0||u.port>65535)return null
+        val port=if(u.port==-1||u.port==443)"" else ":"+u.port
+        "https://"+u.host.lowercase(Locale.ROOT)+port
+    }.getOrNull()
+}
+
+// A single in-memory, expiring, document-scoped request. All methods run on the UI thread.
+object MediaPermissionFlow {
+    data class Pending(val id:String,val owner:String,val origin:String,val permissions:List<String>,
+                       val answer:(Boolean,Boolean)->Boolean)
+    var current:Pending?=null
+        private set
+    private val handler=Handler(Looper.getMainLooper())
+    private var timer:Runnable?=null
+    var closeUi:(()->Unit)?=null
+    fun begin(owner:String,origin:String,permissions:List<String>,answer:(Boolean,Boolean)->Boolean):String? {
+        if(current!=null)return null
+        val id=UUID.randomUUID().toString()
+        current=Pending(id,owner,origin,permissions,answer)
+        timer=Runnable{finish(id,false)}.also{handler.postDelayed(it,90000)}
+        return id
+    }
+    fun finish(id:String,allow:Boolean,webCanceled:Boolean=false):Boolean {
+        val p=current?.takeIf{it.id==id}?:return false
+        current=null
+        timer?.let{handler.removeCallbacks(it)};timer=null
+        val close=closeUi;closeUi=null
+        return try{p.answer(allow,webCanceled)}finally{close?.invoke()}
+    }
+    fun cancel(owner:String,webCanceled:Boolean=false){
+        current?.takeIf{it.owner==owner}?.let{finish(it.id,false,webCanceled)}
+    }
+    fun cancelAll(){current?.let{finish(it.id,false)}}
+}
+
+// Real foreground Activity: Android's while-in-use permissions cannot be acquired by a
+// background overlay Service. Promote the already-running service while this Activity
+// is visible, before granting the WebView request.
+class MediaPermissionActivity:Activity(){
+    private val ticket get()=intent.getStringExtra("ticket").orEmpty()
+    private var approved=false
+    private var waiting=false
+    private var resumed=false
+    private var dialog:AlertDialog?=null
+    private val close:()->Unit={if(!isFinishing)finish()}
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState)
+        val p=MediaPermissionFlow.current?.takeIf{it.id==ticket}
+        if(p==null){finish();return}
+        MediaPermissionFlow.closeUi=close
+        approved=savedInstanceState?.getBoolean("approved")?:false
+        waiting=savedInstanceState?.getBoolean("waiting")?:false
+        if(!approved){
+            val labels=p.permissions.map{if(it==Manifest.permission.CAMERA)"Kamera" else "Mikrofon"}
+            dialog=AlertDialog.Builder(this)
+                .setTitle(labels.joinToString(" ve ")+" izni")
+                .setMessage(p.origin+" sitesine "+labels.joinToString(" ve ").lowercase(Locale.forLanguageTag("tr"))+
+                    " erişimi verilsin mi? Bu izin yalnızca bu sayfanın isteği içindir. Sayfayı kapatarak erişimi sonlandırabilirsin.")
+                .setNegativeButton("Reddet"){_,_->MediaPermissionFlow.finish(ticket,false)}
+                .setPositiveButton("Bu kez izin ver"){_,_->
+                    approved=true
+                    val missing=p.permissions.filter{checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED}
+                    if(missing.isNotEmpty()){waiting=true;requestPermissions(missing.toTypedArray(),41)}
+                    else window.decorView.post{maybeComplete()}
+                }
+                .setOnCancelListener{MediaPermissionFlow.finish(ticket,false)}
+                .create()
+            dialog?.show()
+        }
+    }
+    override fun onResume(){super.onResume();resumed=true;window.decorView.post{maybeComplete()}}
+    override fun onPause(){resumed=false;super.onPause()}
+    override fun onWindowFocusChanged(hasFocus:Boolean){super.onWindowFocusChanged(hasFocus);if(hasFocus)window.decorView.post{maybeComplete()}}
+    private fun maybeComplete(){
+        if(isFinishing||!resumed||!hasWindowFocus()||!approved||waiting)return
+        val p=MediaPermissionFlow.current?.takeIf{it.id==ticket}
+        if(p==null){finish();return}
+        val allowed=p.permissions.all{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
+        if(!MediaPermissionFlow.finish(ticket,allowed)&&allowed)
+            Toast.makeText(this,"Kamera veya mikrofon erişimi başlatılamadı.",Toast.LENGTH_LONG).show()
+        finish()
+    }
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if(requestCode==41){waiting=false;window.decorView.post{maybeComplete()}}
+    }
+    override fun onSaveInstanceState(outState:Bundle){super.onSaveInstanceState(outState);outState.putBoolean("approved",approved);outState.putBoolean("waiting",waiting)}
+    override fun onDestroy(){
+        if(MediaPermissionFlow.closeUi===close)MediaPermissionFlow.closeUi=null
+        if(isFinishing)MediaPermissionFlow.finish(ticket,false)
+        dialog?.setOnCancelListener(null);dialog?.dismiss()
+        super.onDestroy()
+    }
+}

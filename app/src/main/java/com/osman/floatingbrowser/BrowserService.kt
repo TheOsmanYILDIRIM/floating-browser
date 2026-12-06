@@ -2,6 +2,8 @@ package com.osman.floatingbrowser
 
 import android.app.*
 import android.content.*
+import android.content.pm.ServiceInfo
+import android.content.pm.PackageManager
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
@@ -58,6 +60,25 @@ class BrowserService:Service() {
     private lateinit var overlayContext:Context
     private val appearanceListener=SharedPreferences.OnSharedPreferenceChangeListener{_,_->windows.values.toList().forEach{it.applyAppearance()}}
     private var switching=false
+    private val mediaSessions=mutableMapOf<String,Int>()
+    private var foregroundTypes:Int?=null
+    private var shuttingDown=false
+    private fun updateCaptureTypes(id:String,resources:Array<String>):Boolean {
+        val previous=mediaSessions[id]
+        var mask=previous?:0
+        if(resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE))mask=mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        if(resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE))mask=mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        mediaSessions[id]=mask
+        return try{notifyForeground();true}catch(e:Exception){
+            if(previous==null)mediaSessions.remove(id)else mediaSessions[id]=previous
+            android.util.Log.w("FloatingBrowser","Media foreground promotion denied",e)
+            false
+        }
+    }
+    private fun clearCaptureTypes(id:String){
+        if(mediaSessions.remove(id)!=null&&!shuttingDown)
+            runCatching{notifyForeground()}.onFailure{android.util.Log.w("FloatingBrowser","Media foreground update failed",it)}
+    }
     private fun recent()=orderedSessions(BrowserState.sessions.toList())
     private fun dockHost(id:String)=!switching&&windows.isNotEmpty()&&windows.values.all{it.s.mode==Mode.MINI}&&recent().firstOrNull()?.id==id
     private fun refreshDock(){if(!switching)windows.values.toList().forEach{it.layout()}}
@@ -72,7 +93,7 @@ class BrowserService:Service() {
         }finally{switching=false;refreshDock()}
     }
     private fun autoExpand(id:String){
-        if(windows.values.any{it.s.mode!=Mode.MINI})return
+        if(MediaPermissionFlow.current!=null||windows.values.any{it.s.mode!=Mode.MINI})return
         val host=recent().firstOrNull()?.id?.let{windows[it]}
         if(host?.deferDockExpansion(id)==true)return
         selectWindow(id,false)
@@ -92,9 +113,21 @@ class BrowserService:Service() {
     private fun notifyForeground(){
         val pi=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop=PendingIntent.getService(this,1,Intent(this,BrowserService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val n=Notification.Builder(this,"live").setContentTitle("Floating Browser").setContentText("Canlı oturumlar: "+windows.size)
+        val media=mediaSessions.values.fold(0){acc,value->acc or value}
+        val allowed=buildList {
+            if(media and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE!=0)add("Mikrofon")
+            if(media and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA!=0)add("Kamera")
+        }
+        val summary="Canlı oturumlar: "+windows.size+if(allowed.isEmpty())"" else " · "+allowed.joinToString(" / ")+" izinli"
+        val n=Notification.Builder(this,"live").setContentTitle("Floating Browser").setContentText(summary)
             .setSmallIcon(com.osman.floatingbrowser.R.drawable.ic_float).setContentIntent(pi).setOngoing(true).addAction(Notification.Action.Builder(null,"Kapat",stop).build()).build()
-        startForeground(12,n)
+        // Never implicitly start every manifest-declared foreground-service type.
+        val types=(if(Build.VERSION.SDK_INT>=34)ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0) or
+            (if(Build.VERSION.SDK_INT>=30)media else 0)
+        if(foregroundTypes!=types){
+            if(Build.VERSION.SDK_INT>=29)startForeground(12,n,types)else startForeground(12,n)
+            foregroundTypes=types
+        }else (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(12,n)
     }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
         if(!Settings.canDrawOverlays(this)){stopSelf();return START_NOT_STICKY}
@@ -133,7 +166,7 @@ class BrowserService:Service() {
         if(windows.isEmpty())stopSelf() else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);windows.values.forEach{it.layout()}}
-    override fun onDestroy(){getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){shuttingDown=true;MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -147,6 +180,7 @@ class BrowserService:Service() {
         private val owner=WindowOwner()
         private val root=object:FrameLayout(overlayContext){
             override fun dispatchTouchEvent(event:MotionEvent):Boolean {
+                if(MediaPermissionFlow.current!=null)return false
                 if(event.action==MotionEvent.ACTION_OUTSIDE){
                     // IME windows sit above overlays; an outside event can be a keyboard tap.
                     if(keyboard>0 || imeVisible())return false
@@ -180,6 +214,7 @@ class BrowserService:Service() {
         private var focused=false
         private var menuOpen by mutableStateOf(false)
         private var pickerOpen=false
+        private var mediaRequest:PermissionRequest?=null
         private var keyboard=0
         private var imeScheduled=false
         private var pendingIme=0
@@ -338,6 +373,47 @@ class BrowserService:Service() {
             s.phase=p
             if(target!=null&&attached)autoExpand(s.id)
         }
+        private fun cancelMediaRequest(request:PermissionRequest?=null,canceledByWeb:Boolean=false){
+            if(request!=null&&mediaRequest!==request)return
+            if(mediaRequest!=null)MediaPermissionFlow.cancel(s.id,canceledByWeb)
+        }
+        private fun askMediaPermission(v:WebView,request:PermissionRequest){
+            val resources=request.resources
+            val permissions=MediaPolicy.permissions(resources.toList())
+            val origin=MediaPolicy.origin(request.origin.toString())
+            val current=MediaPolicy.origin(v.url?:"")
+            if(!attached||v!==web||s.mode==Mode.MINI||!focused||managerOpen||pickerOpen||
+                MediaPermissionFlow.current!=null||Picker.callback!=null||permissions==null||origin==null||origin!=current){
+                request.deny();return
+            }
+            val epoch=pageEpoch
+            mediaRequest=request
+            val ticket=MediaPermissionFlow.begin(s.id,origin,permissions){allow,webCanceled->
+                mediaRequest=null
+                var granted=false
+                if(!webCanceled){
+                    val valid=allow&&attached&&v===web&&epoch==pageEpoch&&s.mode!=Mode.MINI&&
+                        MediaPolicy.origin(v.url?:"")==origin&&
+                        permissions.all{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
+                    if(valid&&updateCaptureTypes(s.id,resources)){
+                        granted=runCatching{request.grant(resources);true}.getOrDefault(false)
+                    }
+                    if(!granted)runCatching{request.deny()}
+                }
+                if(!shuttingDown)refreshDock()
+                granted
+            }
+            if(ticket==null){mediaRequest=null;request.deny();return}
+            menuOpen=false
+            runCatching{
+                startActivity(Intent(this@BrowserService,MediaPermissionActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("ticket",ticket))
+                // Hide overlays only after requesting the visible permission Activity.
+                (overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+                    .hideSoftInputFromWindow(root.windowToken,0)
+                refreshDock()
+            }.onFailure{MediaPermissionFlow.cancel(s.id)}
+        }
         @Suppress("SetJavaScriptEnabled")
         private fun configureWeb(v:WebView){
             v.setBackgroundColor(0xFF101113.toInt())
@@ -385,7 +461,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);cancelMediaRequest();clearCaptureTypes(s.id);pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)}}
                 override fun onPageFinished(view:WebView,url:String?){
                     if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)
@@ -397,7 +473,7 @@ class BrowserService:Service() {
                 }
                 override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
                     if(view!==web)return true
-                    pageEpoch++;pollPending=false;content.removeView(view);view.destroy();s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
+                    cancelMediaRequest();pageEpoch++;pollPending=false;content.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
                     web=WebView(overlayContext);configureWeb(web);content.addView(web,if(bottomBar)0 else content.childCount,LinearLayout.LayoutParams(-1,0,1f));return true
                 }
             }
@@ -413,9 +489,11 @@ class BrowserService:Service() {
                     (resultMsg.obj as WebView.WebViewTransport).webView=child.web;resultMsg.sendToTarget();return true
                 }
                 override fun onCloseWindow(window:WebView){remove(this@BrowserWindow)}
-                override fun onPermissionRequest(request:PermissionRequest){request.deny()}
+                override fun onPermissionRequest(request:PermissionRequest){askMediaPermission(v,request)}
+                override fun onPermissionRequestCanceled(request:PermissionRequest){cancelMediaRequest(request,true)}
                 override fun onGeolocationPermissionsShowPrompt(origin:String,callback:GeolocationPermissions.Callback){callback.invoke(origin,false,false)}
                 override fun onShowFileChooser(view:WebView,filePathCallback:ValueCallback<Array<Uri>>,params:FileChooserParams):Boolean {
+                    if(MediaPermissionFlow.current!=null){filePathCallback.onReceiveValue(null);return true}
                     Picker.complete(null);Picker.callback=filePathCallback
                     val old=s.mode;pickerOpen=true;change(Mode.MINI)
                     Picker.finished={pickerOpen=false;if(attached)change(old)}
@@ -458,6 +536,7 @@ class BrowserService:Service() {
         }
         fun change(mode:Mode,requestFocus:Boolean=true){
             if(mode==s.mode)return
+            if(mode==Mode.MINI)cancelMediaRequest()
             root.removeCallbacks(miniFrame);miniFrameScheduled=false;miniActive=false;pendingDockId=null
             if(mode==Mode.MINI){menuOpen=false;showManager(false);wasMode=s.mode;s.restoreMode=wasMode; if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
             s.mode=mode
@@ -471,8 +550,10 @@ class BrowserService:Service() {
             val mode=s.mode
             dockShown=mode==Mode.MINI&&dockHost(s.id)
             dockGeometry=DockGeometry.create(dp(AppearanceSettings.value.miniSize),dp(26),dp(7),recent().size,w,h)
-            lp.alpha=if(dockShown)AppearanceSettings.value.miniOpacity else if(mode==Mode.MINI)0f else 1f
-            lp.flags=if(mode==Mode.MINI&&!dockShown)lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            val permissionUi=MediaPermissionFlow.current!=null
+            lp.alpha=if(permissionUi)0f else if(dockShown)AppearanceSettings.value.miniOpacity else if(mode==Mode.MINI)0f else 1f
+            lp.flags=if(permissionUi||mode==Mode.MINI&&!dockShown)lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            lp.flags=if(permissionUi||!focused||mode==Mode.MINI)lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
             val availH=(h-keyboard).coerceAtLeast(1)
             val ww=when(mode){Mode.MINI->if(dockShown)dockGeometry.width else 1;Mode.FULL->w;else->baseW}
             val hh=when(mode){Mode.MINI->if(dockShown)dockGeometry.height else 1;Mode.FULL->availH;else->baseH.coerceAtMost(availH)}
@@ -548,8 +629,8 @@ class BrowserService:Service() {
             if(s.mode==Mode.MINI)s.mini=p else s.floating=p
             layout()
         }
-        fun dispose(){root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
-            chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();content.removeView(web);web.destroy();owner.dispose()}
+        fun dispose(){cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
+            chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();content.removeView(web);web.destroy();clearCaptureTypes(s.id);owner.dispose()}
         @Composable private fun Mini(){
             val sessions=recent()
             val current=sessions.firstOrNull()?:return
@@ -672,6 +753,12 @@ class BrowserService:Service() {
                                 AutomationSettings.save(this@BrowserService,AutomationSettings.value.copy(expandOnReady=it))
                             }
                             AppearanceControls(this@BrowserService)
+                            Text("Mikrofon ve kamera",fontSize=13.sp,color=Accent,modifier=Modifier.padding(8.dp))
+                            Text("Siteler erişim istediğinde ayrı ayrı onaylanır.",fontSize=12.sp,color=Color.Gray,modifier=Modifier.padding(horizontal=8.dp))
+                            TextButton(onClick={
+                                change(Mode.MINI)
+                                runCatching{startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
+                            }){Text("Android uygulama izinleri")}
                         }
                     }
                 }
