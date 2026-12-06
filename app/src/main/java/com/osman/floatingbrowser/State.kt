@@ -26,6 +26,7 @@ class Session(val id: String = UUID.randomUUID().toString(), start: String = "ht
     var url by mutableStateOf(start)
     var title by mutableStateOf("ChatGPT")
     var mode by mutableStateOf(Mode.FLOAT)
+    var restoreMode=Mode.FLOAT
     var phase by mutableStateOf(Phase.UNKNOWN)
     var progress by mutableIntStateOf(0)
     var mini = Position(1f,.35f)
@@ -42,7 +43,7 @@ object BrowserState {
     fun store(c: Context) {
         val a = JSONArray()
         sessions.forEach { s -> a.put(JSONObject().apply {
-            put("id",s.id); put("url",s.url); put("title",s.title); put("mode",s.mode.name)
+            put("id",s.id); put("url",s.url); put("title",s.title); put("mode",s.mode.name); put("restoreMode",s.restoreMode.name)
             put("mx",s.mini.x);put("my",s.mini.y);put("fx",s.floating.x);put("fy",s.floating.y)
             put("w",s.width);put("h",s.height);put("zoom",s.zoom);put("desktop",s.desktop);put("opacity",s.opacity)
         }) }
@@ -53,6 +54,7 @@ object BrowserState {
         (0 until a.length()).map { i -> val o=a.getJSONObject(i)
             Session(o.getString("id"),o.getString("url")).apply {
                 title=o.optString("title","ChatGPT"); mode=Mode.valueOf(o.optString("mode","MINI"))
+                restoreMode=Mode.valueOf(o.optString("restoreMode","FLOAT")).let{if(it==Mode.MINI)Mode.FLOAT else it}
                 mini=Position(o.optDouble("mx",1.0).toFloat(),o.optDouble("my",.35).toFloat())
                 floating=Position(o.optDouble("fx",.5).toFloat(),o.optDouble("fy",.4).toFloat())
                 width=o.optDouble("w",.9).toFloat();height=o.optDouble("h",.7).toFloat()

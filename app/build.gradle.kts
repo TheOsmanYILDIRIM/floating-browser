@@ -10,8 +10,9 @@ android {
         applicationId = "com.osman.floatingbrowser"
         minSdk = 26
         targetSdk = 35
-        versionCode = (System.getenv("APP_VERSION_CODE") ?: "1").toInt()
-        versionName = "1.0." + (versionCode - 1)
+        val buildNumber = (System.getenv("APP_VERSION_CODE") ?: "1").toInt()
+        versionCode = buildNumber
+        versionName = "1.0." + (buildNumber - 1)
         ndk { abiFilters += "arm64-v8a" }
     }
     buildFeatures { compose = true }

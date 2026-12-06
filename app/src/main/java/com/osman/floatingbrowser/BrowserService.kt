@@ -51,7 +51,7 @@ class BrowserService:Service() {
     override fun onBind(intent:Intent?)=null
     override fun onCreate(){super.onCreate();overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
-            createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null)
+            createDisplayContext(requireNotNull(display)).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null)
         }else this
         wm=overlayContext.getSystemService(WINDOW_SERVICE) as WindowManager
         val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager
@@ -68,7 +68,8 @@ class BrowserService:Service() {
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
         if(!Settings.canDrawOverlays(this)){stopSelf();return START_NOT_STICKY}
         when(intent?.action){
-            "open"->add(Session(start=intent.getStringExtra("url")?:"https://chatgpt.com/"))
+            "open"->{if(windows.isEmpty())BrowserState.restore(this).forEach{add(it)}
+                add(Session(start=intent.getStringExtra("url")?:"https://chatgpt.com/"))}
             "restore"->if(windows.isEmpty())BrowserState.restore(this).forEach{add(it)}
             "expand"->windows[intent.getStringExtra("id")]?.change(Mode.FLOAT)
             "close"->windows[intent.getStringExtra("id")]?.let{remove(it)}
@@ -76,7 +77,7 @@ class BrowserService:Service() {
             else -> if(windows.isEmpty())BrowserState.restore(this).forEach{add(it)}
         }
         if(windows.isEmpty())stopSelf() else notifyForeground()
-        return START_NOT_STICKY
+        return if(windows.isEmpty()) START_NOT_STICKY else START_STICKY
     }
     private fun add(s:Session,load:Boolean=true):BrowserWindow? {
         if(windows.size>=8){Toast.makeText(this,"En fazla 8 canlı pencere",Toast.LENGTH_SHORT).show();return null}
@@ -100,7 +101,23 @@ class BrowserService:Service() {
     }
     inner class BrowserWindow(val s:Session) {
         private val owner=WindowOwner()
-        private val root=FrameLayout(overlayContext)
+        private val root=object:FrameLayout(overlayContext){
+            override fun dispatchTouchEvent(event:MotionEvent):Boolean {
+                if(event.action==MotionEvent.ACTION_OUTSIDE){
+                    if(focused){setFocus(false);layout()}
+                    return false
+                }
+                if(event.action==MotionEvent.ACTION_DOWN && s.mode!=Mode.MINI && !focused)focus(this@BrowserWindow)
+                return super.dispatchTouchEvent(event)
+            }
+            override fun dispatchKeyEvent(event:KeyEvent):Boolean {
+                if(event.keyCode==KeyEvent.KEYCODE_BACK && event.action==KeyEvent.ACTION_UP && s.mode!=Mode.MINI && keyboard==0){
+                    if(web.canGoBack())web.goBack()else change(Mode.MINI)
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }
         private val content=LinearLayout(overlayContext).apply{orientation=LinearLayout.VERTICAL}
         private val chrome=ComposeView(overlayContext)
         private val bubble=ComposeView(overlayContext)
@@ -114,7 +131,7 @@ class BrowserService:Service() {
         private var baseH=0
         private var dragX=0f
         private var dragY=0f
-        private var wasMode=Mode.FLOAT
+        private var wasMode=s.restoreMode
         private var lastGesture=0L
         private var downloadAllowedUntil=0L
         private fun supportedBridge(uri:Uri):Boolean = uri.scheme=="https" && (uri.port==-1||uri.port==443) &&
@@ -122,13 +139,15 @@ class BrowserService:Service() {
         private val downloads=Downloads(this@BrowserService){s.error=it;Toast.makeText(this@BrowserService,it,Toast.LENGTH_LONG).show()}
         private val script=assets.open("browser.js").bufferedReader().use{it.readText()}
         private val lp=WindowManager.LayoutParams(1,1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT).apply{gravity=Gravity.TOP or Gravity.LEFT;softInputMode=WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE}
         fun attach(load:Boolean){
             root.setViewTreeLifecycleOwner(owner);root.setViewTreeViewModelStoreOwner(owner);root.setViewTreeSavedStateRegistryOwner(owner)
             root.clipChildren=true;root.clipToOutline=true
             root.background=GradientDrawable().apply{setColor(0xFF101113.toInt());cornerRadius=dp(18).toFloat();setStroke(dp(1),0xFF41454E.toInt())}
             chrome.setContent{FloatTheme{Toolbar()}}
+            chrome.addOnLayoutChangeListener{_,_,_,_,_,_,_,_,_->if(s.mode==Mode.MINI)content.translationY=-chrome.height.toFloat()}
             bubble.setContent{FloatTheme{Mini()}}
             content.addView(chrome,LinearLayout.LayoutParams(-1,-2))
             configureWeb(web)
@@ -263,7 +282,7 @@ class BrowserService:Service() {
         }
         fun change(mode:Mode){
             if(mode==s.mode)return
-            if(mode==Mode.MINI){wasMode=s.mode; (overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
+            if(mode==Mode.MINI){wasMode=s.mode;s.restoreMode=wasMode; (overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
             s.mode=mode
             if(mode==Mode.MINI)setFocus(false)else focus(this)
             layout();BrowserState.store(this@BrowserService)
@@ -279,9 +298,12 @@ class BrowserService:Service() {
             val xy=when(mode){Mode.MINI->s.mini.resolve(w,h,ww,hh);Mode.FULL->0 to 0;Mode.FLOAT->s.floating.resolve(w,h,baseW,baseH)}
             lastX=xy.first;lastY=xy.second
             lp.width=ww;lp.height=hh;lp.x=b.left+lastX;lp.y=b.top+lastY.coerceIn(0,(if(mode==Mode.MINI)h-hh else availH-hh).coerceAtLeast(0))
-            content.layoutParams=FrameLayout.LayoutParams(if(mode==Mode.MINI)baseW else ww,if(mode==Mode.MINI)baseH else hh)
-            // Keep the actual WebView attached and its layout nonzero while the miniature covers it.
-            content.alpha=if(mode==Mode.MINI)0f else s.opacity
+            val miniW=if(wasMode==Mode.FULL)w else baseW
+            val miniH=if(wasMode==Mode.FULL)h else baseH
+            content.layoutParams=FrameLayout.LayoutParams(if(mode==Mode.MINI)miniW else ww,if(mode==Mode.MINI)miniH else hh)
+            // Retain the existing viewport and show a small live area behind the status badge.
+            content.translationY=if(mode==Mode.MINI)-chrome.height.toFloat() else 0f
+            content.alpha=if(mode==Mode.MINI)1f else s.opacity
             content.importantForAccessibility=if(mode==Mode.MINI)View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             bubble.visibility=if(mode==Mode.MINI)View.VISIBLE else View.GONE
             if(attached)runCatching{wm.updateViewLayout(root,lp)}
@@ -298,7 +320,7 @@ class BrowserService:Service() {
             chrome.disposeComposition();bubble.disposeComposition();content.removeView(web);web.destroy();owner.dispose()}
         @Composable private fun Mini(){
             val color=phaseColor(s.phase)
-            Box(Modifier.fillMaxSize().background(Panel,RoundedCornerShape(20.dp)).border(2.dp,color,RoundedCornerShape(20.dp))
+            Box(Modifier.fillMaxSize().background(Panel.copy(alpha=.91f),RoundedCornerShape(20.dp)).border(2.dp,color,RoundedCornerShape(20.dp))
                 .pointerInput(Unit){detectDragGestures(onDragStart={dragStart()},onDragEnd={BrowserState.store(this@BrowserService)}){c,a->c.consume();drag(a.x,a.y)}}
                 .clickable{if(s.phase==Phase.READY)s.phase=Phase.IDLE;change(wasMode)},contentAlignment=Alignment.Center){
                 Column(horizontalAlignment=Alignment.CenterHorizontally){
@@ -315,6 +337,15 @@ class BrowserService:Service() {
                     Box(Modifier.size(8.dp).background(phaseColor(s.phase),RoundedCornerShape(4.dp)))
                     Spacer(Modifier.width(7.dp))
                     Text(s.title,Modifier.weight(1f).pointerInput(Unit){detectDragGestures(onDragStart={dragStart()},onDragEnd={BrowserState.store(this@BrowserService)}){c,a->c.consume();drag(a.x,a.y)}},maxLines=1,fontSize=13.sp,fontWeight=FontWeight.Medium)
+                    if(s.mode==Mode.FLOAT)Box(Modifier.size(28.dp).pointerInput(Unit){
+                        detectDragGestures(onDragEnd={BrowserState.store(this@BrowserService)}){c,a->
+                            c.consume()
+                            val b=bounds()
+                            s.width=(s.width+a.x/b.width().coerceAtLeast(1)).coerceIn(.65f,1f)
+                            s.height=(s.height+a.y/b.height().coerceAtLeast(1)).coerceIn(.35f,1f)
+                            layout()
+                        }
+                    },contentAlignment=Alignment.Center){Text("⤢",fontSize=17.sp,color=Accent)}
                     Tool("−"){change(Mode.MINI)}
                     Tool(if(s.mode==Mode.FULL)"↙" else "↗"){change(if(s.mode==Mode.FULL)Mode.FLOAT else Mode.FULL)}
                     Tool("×"){remove(this@BrowserWindow)}
