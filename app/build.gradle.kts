@@ -1,0 +1,52 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+android {
+    namespace = "com.osman.floatingbrowser"
+    compileSdk = 35
+    defaultConfig {
+        applicationId = "com.osman.floatingbrowser"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = (System.getenv("APP_VERSION_CODE") ?: "1").toInt()
+        versionName = "1.0." + (versionCode - 1)
+        ndk { abiFilters += "arm64-v8a" }
+    }
+    buildFeatures { compose = true }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = "17" }
+    val keyPath = System.getenv("SIGNING_KEY_PATH")
+    val keyPassword = System.getenv("SIGNING_PASSWORD")
+    if (!keyPath.isNullOrBlank() && !keyPassword.isNullOrBlank()) {
+        signingConfigs {
+            create("persistent") {
+                storeFile = file(keyPath)
+                storePassword = keyPassword
+                keyAlias = "floating-browser"
+                this.keyPassword = keyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (signingConfigs.findByName("persistent") != null) signingConfig = signingConfigs.getByName("persistent")
+        }
+    }
+}
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.lifecycle:lifecycle-runtime:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-viewmodel:2.8.7")
+    implementation("androidx.savedstate:savedstate:1.2.1")
+    implementation("androidx.webkit:webkit:1.12.1")
+    testImplementation("junit:junit:4.13.2")
+}

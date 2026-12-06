@@ -1,0 +1,73 @@
+package com.osman.floatingbrowser
+
+import android.content.Context
+import android.net.Uri
+import androidx.compose.runtime.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+import kotlin.math.roundToInt
+
+enum class Mode { FLOAT, MINI, FULL }
+enum class Phase(val label: String) {
+    IDLE("Boşta"), BUSY("Üretiyor"), READY("Sıra sende"), ACTION("Onay bekliyor"), ERROR("Hata"), UNKNOWN("Belirsiz")
+}
+data class Position(val x: Float, val y: Float) {
+    fun resolve(w: Int, h: Int, itemW: Int, itemH: Int): Pair<Int,Int> =
+        (x.coerceIn(0f,1f) * (w-itemW).coerceAtLeast(0)).roundToInt() to
+        (y.coerceIn(0f,1f) * (h-itemH).coerceAtLeast(0)).roundToInt()
+    companion object {
+        fun from(x: Int, y: Int, w: Int, h: Int, itemW: Int, itemH: Int) = Position(
+            (x.toFloat()/(w-itemW).coerceAtLeast(1)).coerceIn(0f,1f),
+            (y.toFloat()/(h-itemH).coerceAtLeast(1)).coerceIn(0f,1f))
+    }
+}
+class Session(val id: String = UUID.randomUUID().toString(), start: String = "https://chatgpt.com/") {
+    var url by mutableStateOf(start)
+    var title by mutableStateOf("ChatGPT")
+    var mode by mutableStateOf(Mode.FLOAT)
+    var phase by mutableStateOf(Phase.UNKNOWN)
+    var progress by mutableIntStateOf(0)
+    var mini = Position(1f,.35f)
+    var floating = Position(.5f,.4f)
+    var width = .90f
+    var height = .70f
+    var zoom by mutableIntStateOf(100)
+    var desktop by mutableStateOf(false)
+    var opacity by mutableFloatStateOf(1f)
+    var error by mutableStateOf("")
+}
+object BrowserState {
+    val sessions = mutableStateListOf<Session>()
+    fun store(c: Context) {
+        val a = JSONArray()
+        sessions.forEach { s -> a.put(JSONObject().apply {
+            put("id",s.id); put("url",s.url); put("title",s.title); put("mode",s.mode.name)
+            put("mx",s.mini.x);put("my",s.mini.y);put("fx",s.floating.x);put("fy",s.floating.y)
+            put("w",s.width);put("h",s.height);put("zoom",s.zoom);put("desktop",s.desktop);put("opacity",s.opacity)
+        }) }
+        c.getSharedPreferences("sessions",0).edit().putString("items",a.toString()).apply()
+    }
+    fun restore(c: Context): List<Session> = runCatching {
+        val a=JSONArray(c.getSharedPreferences("sessions",0).getString("items","[]"))
+        (0 until a.length()).map { i -> val o=a.getJSONObject(i)
+            Session(o.getString("id"),o.getString("url")).apply {
+                title=o.optString("title","ChatGPT"); mode=Mode.valueOf(o.optString("mode","MINI"))
+                mini=Position(o.optDouble("mx",1.0).toFloat(),o.optDouble("my",.35).toFloat())
+                floating=Position(o.optDouble("fx",.5).toFloat(),o.optDouble("fy",.4).toFloat())
+                width=o.optDouble("w",.9).toFloat();height=o.optDouble("h",.7).toFloat()
+                zoom=o.optInt("zoom",100).coerceIn(50,180); desktop=o.optBoolean("desktop")
+                opacity=o.optDouble("opacity",1.0).toFloat().coerceIn(.45f,1f)
+            }
+        }
+    }.getOrDefault(emptyList())
+}
+fun normalizeUrl(text: String): String {
+    val t=text.trim()
+    val u=Uri.parse(t)
+    if (u.scheme=="https" && !u.host.isNullOrBlank()) return t
+    if (u.scheme=="http" && !u.host.isNullOrBlank()) return "https://"+t.substringAfter("://")
+    if (!t.contains(" ") && t.contains(".") && !t.contains("://")) return "https://"+t
+    return "https://www.google.com/search?q="+Uri.encode(t)
+}
+fun chatHost(host: String?) = host=="chatgpt.com" || host=="chat.openai.com"
