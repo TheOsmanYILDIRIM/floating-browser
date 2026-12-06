@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.*
@@ -49,8 +51,16 @@ class BrowserService:Service() {
     private val windows=LinkedHashMap<String,BrowserWindow>()
     private lateinit var wm:WindowManager
     private lateinit var overlayContext:Context
+    private val appearanceListener=SharedPreferences.OnSharedPreferenceChangeListener{_,_->windows.values.toList().forEach{it.applyAppearance()}}
+    private fun selectWindow(id:String){
+        val target=windows[id]?:return
+        windows.values.toList().filter{it!==target&&it.s.mode!=Mode.MINI}.forEach{it.change(Mode.MINI)}
+        target.activate()
+    }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();AutomationSettings.load(this);overlayContext=if(Build.VERSION.SDK_INT>=30) {
+    override fun onCreate(){super.onCreate();AutomationSettings.load(this);AppearanceSettings.load(this)
+        getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
+        overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
             createDisplayContext(requireNotNull(display)).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null)
         }else this
@@ -72,7 +82,7 @@ class BrowserService:Service() {
             "open"->{if(windows.isEmpty())BrowserState.restore(this).forEach{add(it)}
                 add(Session(start=intent.getStringExtra("url")?:"https://chatgpt.com/"))}
             "restore"->if(windows.isEmpty())BrowserState.restore(this).forEach{add(it)}
-            "expand"->windows[intent.getStringExtra("id")]?.change(Mode.FLOAT)
+            "expand"->intent.getStringExtra("id")?.let(::selectWindow)
             "close"->windows[intent.getStringExtra("id")]?.let{remove(it)}
             "stop"->{windows.values.toList().forEach{remove(it)};stopSelf()}
             else -> if(windows.isEmpty())BrowserState.restore(this).forEach{add(it)}
@@ -90,7 +100,7 @@ class BrowserService:Service() {
         if(windows.isEmpty())stopSelf() else notifyForeground()}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);windows.values.forEach{it.layout()}}
-    override fun onDestroy(){BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -118,7 +128,7 @@ class BrowserService:Service() {
             }
             override fun dispatchKeyEvent(event:KeyEvent):Boolean {
                 if(event.keyCode==KeyEvent.KEYCODE_BACK && event.action==KeyEvent.ACTION_UP && s.mode!=Mode.MINI && keyboard==0){
-                    if(web.canGoBack())web.goBack()else change(Mode.MINI)
+                    if(managerOpen)showManager(false)else if(web.canGoBack())web.goBack()else change(Mode.MINI)
                     return true
                 }
                 return super.dispatchKeyEvent(event)
@@ -127,6 +137,11 @@ class BrowserService:Service() {
         private val content=LinearLayout(overlayContext).apply{orientation=LinearLayout.VERTICAL}
         private val chrome=ComposeView(overlayContext)
         private val bubble=ComposeView(overlayContext)
+        private val manager=ComposeView(overlayContext)
+        private var managerOpen by mutableStateOf(false)
+        private var bottomBar=false
+        private var pageEpoch=0L
+        private var pollPending=false
         private var web=WebView(overlayContext)
         private var attached=false
         private var focused=false
@@ -158,11 +173,21 @@ class BrowserService:Service() {
                 if(!attached)return
                 val v=web
                 val url=v.url
-                if(chatHost(Uri.parse(url?:"").host)){
-                    v.evaluateJavascript("typeof window.__floatingPhase === 'function' ? window.__floatingPhase() : null"){raw->
-                        if(attached&&v===web&&v.url==url){
+                if(!pollPending&&chatHost(Uri.parse(url?:"").host)){
+                    val epoch=pageEpoch
+                    pollPending=true
+                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot() : null"){raw->
+                        if(epoch==pageEpoch)pollPending=false
+                        if(attached&&v===web&&epoch==pageEpoch){
                             if(raw=="null"||raw==null) v.evaluateJavascript(script,null)
-                            else runCatching{Phase.valueOf(raw.trim('"'))}.getOrNull()?.let(::applyPhase)
+                            else runCatching{
+                                val o=JSONObject(raw)
+                                if(o.optString("url")==v.url){
+                                    val title=o.optString("title")
+                                    if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService)}
+                                    applyPhase(Phase.valueOf(o.getString("phase")))
+                                }
+                            }
                         }
                     }
                 }
@@ -195,13 +220,17 @@ class BrowserService:Service() {
             root.clipChildren=true;root.clipToOutline=true
             root.background=GradientDrawable().apply{setColor(0xFF101113.toInt());cornerRadius=dp(18).toFloat();setStroke(dp(1),0xFF41454E.toInt())}
             chrome.setContent{FloatTheme{Toolbar()}}
-            chrome.addOnLayoutChangeListener{_,_,_,_,_,_,_,_,_->if(s.mode==Mode.MINI)content.translationY=-chrome.height.toFloat()}
+            chrome.addOnLayoutChangeListener{_,_,_,_,_,_,_,_,_->if(s.mode==Mode.MINI)content.translationY=if(bottomBar)0f else -chrome.height.toFloat()}
             bubble.setContent{FloatTheme{Mini()}}
             content.addView(chrome,LinearLayout.LayoutParams(-1,-2))
             configureWeb(web)
             content.addView(web,LinearLayout.LayoutParams(-1,0,1f))
             root.addView(content,FrameLayout.LayoutParams(1,1))
+            manager.setContent{FloatTheme{ManagerPanel()}}
+            manager.visibility=View.GONE
+            root.addView(manager,FrameLayout.LayoutParams(-1,-1))
             root.addView(bubble,FrameLayout.LayoutParams(-1,-1))
+            applyAppearance()
             layout();wm.addView(root,lp);attached=true
             root.setOnApplyWindowInsetsListener{_,insets->scheduleIme();insets}
             root.viewTreeObserver.addOnGlobalLayoutListener{scheduleIme()}
@@ -209,6 +238,24 @@ class BrowserService:Service() {
             layout();root.requestApplyInsets()
             if(load)web.loadUrl(normalizeUrl(s.url))
             root.postDelayed(phasePoll,800)
+        }
+        fun applyAppearance(){
+            val next=AppearanceSettings.value.bottomBar
+            if(next!=bottomBar){
+                bottomBar=next
+                content.removeView(chrome)
+                content.addView(chrome,if(bottomBar)content.childCount else 0,LinearLayout.LayoutParams(-1,-2))
+            }
+            layout()
+        }
+        fun activate(){
+            showManager(false)
+            if(s.mode==Mode.MINI)change(wasMode)else focus(this)
+        }
+        private fun showManager(show:Boolean){
+            managerOpen=show
+            manager.visibility=if(show&&s.mode!=Mode.MINI)View.VISIBLE else View.GONE
+            if(show){menuOpen=false;web.clearFocus()}
         }
         private fun imeVisible():Boolean = Build.VERSION.SDK_INT>=30&&root.rootWindowInsets?.isVisible(AndroidInsets.Type.ime())==true
         private fun scheduleIme(){
@@ -278,10 +325,8 @@ class BrowserService:Service() {
                     if(raw.length>105000)return@addWebMessageListener
                     runCatching{val o=JSONObject(raw)
                         if(o.optString("kind")=="phase"){
-                            if(view===web&&chatHost(origin.host)){
-                                if(o.optString("url",view.url?:"")==view.url)
-                                    applyPhase(Phase.valueOf(o.getString("value")))
-                            }
+                            // Status is consumed from a single ordered native snapshot path.
+                            // A delayed bridge message must not overwrite a newer READY snapshot.
                         }else {
                             if(o.optString("kind")=="begin" && SystemClock.elapsedRealtime()>maxOf(lastGesture+15000L,downloadAllowedUntil)){
                                 reply.postMessage(o.optString("ack")+"|0")
@@ -302,7 +347,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)}}
                 override fun onPageFinished(view:WebView,url:String?){
                     if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)
@@ -314,13 +359,16 @@ class BrowserService:Service() {
                 }
                 override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
                     if(view!==web)return true
-                    content.removeView(view);view.destroy();s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
-                    web=WebView(overlayContext);configureWeb(web);content.addView(web,LinearLayout.LayoutParams(-1,0,1f));return true
+                    pageEpoch++;pollPending=false;content.removeView(view);view.destroy();s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
+                    web=WebView(overlayContext);configureWeb(web);content.addView(web,if(bottomBar)0 else content.childCount,LinearLayout.LayoutParams(-1,0,1f));return true
                 }
             }
             v.webChromeClient=object:WebChromeClient(){
                 override fun onProgressChanged(view:WebView,newProgress:Int){s.progress=newProgress}
-                override fun onReceivedTitle(view:WebView,title:String?){s.title=title?.take(100)?:"Tarayıcı";BrowserState.store(this@BrowserService)}
+                override fun onReceivedTitle(view:WebView,title:String?){
+                    val next=title?.take(100)?.takeIf{it.isNotBlank()}?:return
+                    if(s.title!=next){s.title=next;BrowserState.store(this@BrowserService)}
+                }
                 override fun onCreateWindow(view:WebView,isDialog:Boolean,isUserGesture:Boolean,resultMsg:Message):Boolean{
                     if(!isUserGesture)return false
                     val child=add(Session(start="https://chatgpt.com/"),false)?:return false
@@ -373,7 +421,7 @@ class BrowserService:Service() {
         fun change(mode:Mode,requestFocus:Boolean=true){
             if(mode==s.mode)return
             root.removeCallbacks(miniFrame);miniFrameScheduled=false;miniActive=false;pendingExpand=false
-            if(mode==Mode.MINI){menuOpen=false;wasMode=s.mode;s.restoreMode=wasMode; if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
+            if(mode==Mode.MINI){menuOpen=false;showManager(false);wasMode=s.mode;s.restoreMode=wasMode; if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
             s.mode=mode
             if(mode==Mode.MINI||!requestFocus)setFocus(false)else focus(this)
             layout();BrowserState.store(this@BrowserService)
@@ -382,7 +430,8 @@ class BrowserService:Service() {
             val b=bounds();val w=b.width().coerceAtLeast(1);val h=b.height().coerceAtLeast(1)
             baseW=(w*s.width).roundToInt().coerceIn(dp(240).coerceAtMost(w),w)
             baseH=(h*s.height).roundToInt().coerceIn(dp(220).coerceAtMost(h),h)
-            val mini=dp(62).coerceAtMost(minOf(w,h));val mode=s.mode
+            val mini=dp(AppearanceSettings.value.miniSize).coerceAtMost(minOf(w,h));val mode=s.mode
+            lp.alpha=if(mode==Mode.MINI)AppearanceSettings.value.miniOpacity else 1f
             val availH=(h-keyboard).coerceAtLeast(1)
             val ww=when(mode){Mode.MINI->mini;Mode.FULL->w;else->baseW}
             val hh=when(mode){Mode.MINI->mini;Mode.FULL->availH;else->baseH.coerceAtMost(availH)}
@@ -396,7 +445,7 @@ class BrowserService:Service() {
             val cp=content.layoutParams
             if(cp.width!=cw||cp.height!=ch)content.layoutParams=FrameLayout.LayoutParams(cw,ch)
             // Retain the existing viewport and show a small live area behind the status badge.
-            content.translationY=if(mode==Mode.MINI)-chrome.height.toFloat() else 0f
+            content.translationY=if(mode==Mode.MINI&&!bottomBar)-chrome.height.toFloat() else 0f
             content.alpha=if(mode==Mode.MINI)1f else s.opacity
             content.importantForAccessibility=if(mode==Mode.MINI)View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             bubble.visibility=if(mode==Mode.MINI)View.VISIBLE else View.GONE
@@ -404,7 +453,7 @@ class BrowserService:Service() {
         }
         private fun updateWindow(){
             if(!attached)return
-            val next=intArrayOf(lp.x,lp.y,lp.width,lp.height,lp.flags)
+            val next=intArrayOf(lp.x,lp.y,lp.width,lp.height,lp.flags,lp.alpha.toBits())
             if(lastWindow.contentEquals(next))return
             runCatching{wm.updateViewLayout(root,lp);lastWindow=next}
         }
@@ -456,14 +505,17 @@ class BrowserService:Service() {
             layout()
         }
         fun dispose(){root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
-            chrome.disposeComposition();bubble.disposeComposition();content.removeView(web);web.destroy();owner.dispose()}
+            chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();content.removeView(web);web.destroy();owner.dispose()}
         @Composable private fun Mini(){
             val color=phaseColor(s.phase)
             Box(Modifier.fillMaxSize().background(Panel.copy(alpha=.91f),RoundedCornerShape(20.dp)).border(2.dp,color,RoundedCornerShape(20.dp))
                 .clickable{change(wasMode)},contentAlignment=Alignment.Center){
                 Column(horizontalAlignment=Alignment.CenterHorizontally){
                     Text(when(s.phase){Phase.BUSY->"…";Phase.READY->"✓";Phase.ERROR->"×";Phase.ACTION->"!";else->"◈"},fontSize=26.sp,color=color,fontWeight=FontWeight.Bold)
-                    Text(if(chatHost(Uri.parse(s.url).host))"GPT" else "WEB",fontSize=9.sp,letterSpacing=1.sp,color=Color(0xFFD0D1D6))
+                    Text(miniTitle(s.title),Modifier.fillMaxWidth().padding(horizontal=5.dp),
+                        fontSize=if(AppearanceSettings.value.miniSize>=90)12.sp else 9.sp,
+                        lineHeight=if(AppearanceSettings.value.miniSize>=90)13.sp else 10.sp,
+                        maxLines=2,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center,color=Color(0xFFE1E2E7))
                 }
             }
         }
@@ -483,6 +535,7 @@ class BrowserService:Service() {
                             layout()
                         }
                     },contentAlignment=Alignment.Center){Text("⤢",fontSize=17.sp,color=Accent)}
+                    Tool("▤"){showManager(!managerOpen)}
                     Tool("−"){change(Mode.MINI)}
                     Tool(if(s.mode==Mode.FULL)"↙" else "↗"){change(if(s.mode==Mode.FULL)Mode.FLOAT else Mode.FULL)}
                     Tool("×"){remove(this@BrowserWindow)}
@@ -508,11 +561,57 @@ class BrowserService:Service() {
                         DropdownMenuItem(text={Text("Boyut +")},onClick={s.width=(s.width+.05f).coerceAtMost(1f);s.height=(s.height+.08f).coerceAtMost(.95f);layout();BrowserState.store(this@BrowserService)})
                         DropdownMenuItem(text={Text("Boyut −")},onClick={s.width=(s.width-.05f).coerceAtLeast(.65f);s.height=(s.height-.08f).coerceAtLeast(.35f);layout();BrowserState.store(this@BrowserService)})
                         DropdownMenuItem(text={Text("Şeffaflık")},onClick={s.opacity=if(s.opacity>.7f).55f else 1f;layout();BrowserState.store(this@BrowserService)})
-                        DropdownMenuItem(text={Text("Oturumlar")},onClick={menuOpen=false;change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
+                        DropdownMenuItem(text={Text("Oturumlar ve ayarlar")},onClick={menuOpen=false;showManager(true)})
                     }}
                 }
                 if(s.progress in 1..99)LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxWidth().height(2.dp))
                 if(s.error.isNotBlank())Text(s.error,color=phaseColor(Phase.ERROR),fontSize=10.sp,maxLines=2)
+            }
+        }
+        @Composable private fun ManagerPanel(){
+            Surface(color=Ink,modifier=Modifier.fillMaxSize()){
+                Column(Modifier.fillMaxSize().padding(12.dp)){
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f)){
+                            Text("Çalışma alanı",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+                            Text("${BrowserState.sessions.size} açık pencere",fontSize=11.sp,color=Color(0xFF9C9FA8))
+                        }
+                        TextButton(onClick={showManager(false)}){Text("Bitti")}
+                    }
+                    var tab by remember{mutableIntStateOf(0)}
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        FilterChip(selected=tab==0,onClick={tab=0},label={Text("Oturumlar")})
+                        FilterChip(selected=tab==1,onClick={tab=1},label={Text("Ayarlar")})
+                    }
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(7.dp)){
+                        if(tab==0){
+                            Button(onClick={if(windows.size<8){showManager(false);change(Mode.MINI);add(Session())}
+                                else Toast.makeText(this@BrowserService,"En fazla 8 canlı pencere",Toast.LENGTH_SHORT).show()},modifier=Modifier.fillMaxWidth()){Text("+ Yeni ChatGPT penceresi")}
+                            BrowserState.sessions.toList().forEach{session->
+                                Surface(shape=RoundedCornerShape(12.dp),color=Panel){
+                                    Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically){
+                                        Box(Modifier.size(9.dp).background(phaseColor(session.phase),RoundedCornerShape(5.dp)))
+                                        Column(Modifier.weight(1f).clickable{selectWindow(session.id)}.padding(8.dp)){
+                                            Text(miniTitle(session.title),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=13.sp)
+                                            Text(session.phase.label,color=phaseColor(session.phase),fontSize=11.sp)
+                                        }
+                                        if(session.id==s.id)Text("Bu",fontSize=10.sp,color=Accent)
+                                        TextButton(onClick={windows[session.id]?.let{remove(it)}}){Text("×")}
+                                    }
+                                }
+                            }
+                        }else{
+                            val a=AutomationSettings.value
+                            AutomationToggle("Dışarı dokununca küçült","Kayıtlı mini konumu.",a.minimizeOutside){
+                                AutomationSettings.save(this@BrowserService,AutomationSettings.value.copy(minimizeOutside=it))
+                            }
+                            AutomationToggle("Yanıt bitince genişlet","ChatGPT tamamlandığında.",a.expandOnReady){
+                                AutomationSettings.save(this@BrowserService,AutomationSettings.value.copy(expandOnReady=it))
+                            }
+                            AppearanceControls(this@BrowserService)
+                        }
+                    }
+                }
             }
         }
         @Composable private fun Tool(symbol:String,action:()->Unit){

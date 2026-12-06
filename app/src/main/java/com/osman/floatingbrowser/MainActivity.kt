@@ -40,6 +40,7 @@ class MainActivity:ComponentActivity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         AutomationSettings.load(this)
+        AppearanceSettings.load(this)
         pending=intent.dataString
         setContent { FloatTheme {
             var address by remember { mutableStateOf("https://chatgpt.com/") }
@@ -81,6 +82,8 @@ class MainActivity:ComponentActivity() {
                                 AutomationToggle("Yanıt bitince genişlet","ChatGPT tamamlandığında son pencere boyutuna dön.",a.expandOnReady) {
                                     AutomationSettings.save(this@MainActivity,a.copy(expandOnReady=it))
                                 }
+                                HorizontalDivider(Modifier.padding(horizontal=16.dp),color=Color(0xFF33353B))
+                                AppearanceControls(this@MainActivity)
                             }
                         }
                     }
@@ -121,7 +124,7 @@ class MainActivity:ComponentActivity() {
     }
 }
 
-@Composable private fun AutomationToggle(title:String,description:String,checked:Boolean,onChange:(Boolean)->Unit) {
+@Composable internal fun AutomationToggle(title:String,description:String,checked:Boolean,onChange:(Boolean)->Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title,fontWeight=FontWeight.Medium,fontSize=14.sp)
@@ -129,5 +132,26 @@ class MainActivity:ComponentActivity() {
         }
         Spacer(Modifier.width(12.dp))
         Switch(checked=checked,onCheckedChange=onChange)
+    }
+}
+
+@Composable internal fun AppearanceControls(context:android.content.Context) {
+    val a=AppearanceSettings.value
+    AutomationToggle("Araç çubuğu altta","Adres ve pencere kontrollerini alta taşı.",a.bottomBar){
+        AppearanceSettings.save(context,AppearanceSettings.value.copy(bottomBar=it))
+    }
+    var size by remember(a.miniSize){mutableFloatStateOf(a.miniSize.toFloat())}
+    var opacity by remember(a.miniOpacity){mutableFloatStateOf(a.miniOpacity)}
+    Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)){
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+            Text("Mini boyutu",fontSize=13.sp);Text("${size.toInt()} dp",color=Accent,fontSize=12.sp)
+        }
+        Slider(value=size,onValueChange={size=it},valueRange=52f..120f,
+            onValueChangeFinished={AppearanceSettings.save(context,AppearanceSettings.value.copy(miniSize=size.toInt()))})
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+            Text("Mini opaklığı",fontSize=13.sp);Text("${(opacity*100).toInt()}%",color=Accent,fontSize=12.sp)
+        }
+        Slider(value=opacity,onValueChange={opacity=it},valueRange=.35f..1f,
+            onValueChangeFinished={AppearanceSettings.save(context,AppearanceSettings.value.copy(miniOpacity=opacity))})
     }
 }

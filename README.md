@@ -19,3 +19,6 @@ Both global settings are enabled by default and can be changed independently fro
 
 ## Stability
 Mini dragging uses absolute screen touch coordinates and coalesced frame updates, without changing WebView layout parameters during movement. IME positioning uses manual resize with debounced insets and visible-frame measurements; saved window coordinates remain unchanged. Keyboard-area outside events are ignored while IME is open to avoid accidental collapse. ChatGPT status uses updated composer/streaming selectors and a native polling fallback, independent of bridge message delivery. Real-device behavior and live ChatGPT UI variants still require verification.
+
+## Window workspace and appearance
+The floating toolbar's workspace button opens a local session manager and appearance settings without launching the main Activity. Switch or close windows, or open a new ChatGPT window. Global settings control top/bottom toolbar, mini size (52–120 dp), and mini opacity (35–100%). Mini labels use the current page/conversation title. ChatGPT completion accepts the idle composer or stable new assistant-response evidence when the composer is absent; READY stays latched through transient unknown states. Native status snapshots are ordered to avoid stale bridge events overriding READY. Actual ChatGPT variants remain subject to device verification.

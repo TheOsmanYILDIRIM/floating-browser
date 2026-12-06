@@ -4,10 +4,21 @@
  const post=o=>{if(bridge())bridge().postMessage(JSON.stringify(o));};
  const isChat=location.hostname==="chatgpt.com"||location.hostname==="chat.openai.com";
  if(isChat){
-   let busySeen=false,last="",url=location.href,timer=0,readyTimer=0;
+   let busySeen=false,last="",url=location.href,timer=0,readyTimer=0,baseline="",responseSeen=false,readySignature="";
    const visible=e=>!!e&&e.getClientRects().length>0;
+   const route=u=>u.replace(/^https?:\/\/[^/]+/,"").split(/[?#]/)[0].replace(/\/$/,"")||"/";
+   const all=sel=>Array.from(document.querySelectorAll(sel)).filter(visible);
+   function responseEvidence(){
+     const messages=all('[data-message-author-role]');
+     const e=messages[messages.length-1];
+     if(!e||e.getAttribute?.("data-message-author-role")!=="assistant")return {signature:"",terminal:false};
+     const txt=(e.textContent||"").trim();
+     const signature=txt.length?String(e.getAttribute?.("data-message-id")||"")+":"+txt.length+":"+txt.slice(-64):"";
+     const turn=e.closest?.('[data-testid^="conversation-turn-"],article,[data-turn-id]')||e.parentElement||e;
+     const terminal=!!turn.querySelector?.('[data-testid="copy-turn-action-button"],[data-testid="good-response-turn-action-button"],[data-testid="bad-response-turn-action-button"],[data-testid="regenerate-turn-action-button"],button[aria-label="Copy response"],button[aria-label="Yanıtı kopyala"]');
+     return {signature,terminal};
+   }
    function observed(){
-     const all=sel=>Array.from(document.querySelectorAll(sel)).filter(visible);
      const labels=e=>[e.getAttribute?.("aria-label"),e.getAttribute?.("title"),e.getAttribute?.("data-testid"),e.innerText].filter(Boolean).join(" ");
      const stop=all('[data-testid="stop-button"],[data-testid="stop-generating-button"],button[aria-label="Stop generating"],button[aria-label="Stop streaming"],button[aria-label="Stop responding"],button[aria-label="Üretimi durdur"],button[aria-label="Yanıtı durdur"]').length>0;
      const composerButtons=all('#composer-submit-button,form[data-chatgpt-composer] button,[data-testid="composer-submit-button"],button[aria-label*="Stop" i],button[aria-label*="durdur" i]');
@@ -15,32 +26,60 @@
        all('[data-stream-active="true"],[data-is-streaming="true"],[data-message-author-role="assistant"][aria-busy="true"],[data-chatgpt-search-unit-key$=":assistant"][aria-busy="true"]').length>0;
      const alert=all('[role="alert"]').some(e=>/network error|something went wrong|error generating|bağlantı hatası|bir hata oluştu/i.test(e.innerText||""));
      const action=all('[role="dialog"] button').some(e=>/^(allow|approve|confirm|izin ver|onayla)$/i.test((e.innerText||"").trim()));
-     const composer=all('#prompt-textarea,[data-testid="send-button"],[contenteditable="true"][role="textbox"],#composer-submit-button,form[data-chatgpt-composer] [contenteditable="true"],[contenteditable="true"].ProseMirror,button[aria-label="Send message"],button[aria-label="Send prompt"]').length>0;
-     return alert?"ERROR":action?"ACTION":busy?"BUSY":composer?"IDLE":"UNKNOWN";
+     const composer=all('#prompt-textarea,[data-testid="send-button"],[contenteditable="true"][role="textbox"],#composer-submit-button,form[data-chatgpt-composer] [contenteditable="true"],[contenteditable="true"].ProseMirror,button[aria-label="Send message"],button[aria-label="Send prompt"],#composer-background,[data-testid="voice-mode-button"],[data-testid="composer"],textarea[name="prompt"],button[aria-label="Send"],button[aria-label="Gönder"],button[aria-label="Mesaj gönder"]').length>0;
+     return {state:alert?"ERROR":action?"ACTION":busy?"BUSY":composer?"IDLE":"UNKNOWN",...responseEvidence()};
    }
    function publish(state){if(last!==state){last=state;post({kind:"phase",value:state,url:location.href});}}
+   function cancelReady(){if(readyTimer)clearTimeout(readyTimer);readyTimer=0;readySignature="";}
    function scan(){
      if(url!==location.href){
-       // The first message creates /c/... while it is already generating.
-       const sameTurn=busySeen&&url.replace(/^https?:\/\/[^/]+/,"").split("?")[0]==="/"&&/^\/c\//.test(location.pathname||location.href.replace(/^https?:\/\/[^/]+/,""));
-       url=location.href;busySeen=sameTurn;last="";clearTimeout(readyTimer);readyTimer=0;
+       const changed=route(url)!==route(location.href);
+       const sameTurn=busySeen&&(route(url)==="/"||(!/\/c\//.test(route(url))&&/\/c\//.test(route(location.href))));
+       url=location.href;
+       if(changed&&!sameTurn){busySeen=false;responseSeen=false;baseline="";last="";cancelReady();}
      }
-     const state=observed();
-     if(state==="BUSY"){busySeen=true;}
-     if(state==="ERROR"){busySeen=false;}
-     if(state!=="IDLE"&&readyTimer){clearTimeout(readyTimer);readyTimer=0;}
-     if(state==="IDLE"&&busySeen){
-       if(!readyTimer)readyTimer=setTimeout(()=>{
-         readyTimer=0;
-         if(url===location.href&&observed()==="IDLE"&&busySeen){busySeen=false;publish("READY");}
-         else scan();
-       },1800);
+     const o=observed(),state=o.state;
+     if(state==="BUSY"){
+       if(!busySeen){busySeen=true;responseSeen=false;}
+       if(o.signature&&o.signature!==baseline)responseSeen=true;
+       cancelReady();publish("BUSY");return;
+     }
+     if(state==="ERROR"){busySeen=false;responseSeen=false;cancelReady();publish("ERROR");return;}
+     if(state==="ACTION"){cancelReady();publish("ACTION");return;}
+     if(busySeen&&o.signature&&o.signature!==baseline)responseSeen=true;
+     const fallback=state==="UNKNOWN"&&responseSeen&&!!o.signature;
+     if(busySeen&&(state==="IDLE"||fallback)){
+       const fingerprint=state+":"+o.signature+":"+o.terminal;
+       if(readyTimer&&readySignature!==fingerprint)cancelReady();
+       if(!readyTimer){
+         readySignature=fingerprint;
+         readyTimer=setTimeout(()=>{
+           readyTimer=0;readySignature="";
+           const next=observed();
+           const valid=next.state==="IDLE"||(next.state==="UNKNOWN"&&responseSeen&&!!next.signature);
+           if(route(url)===route(location.href)&&busySeen&&valid&&next.signature===o.signature&&next.state===state){
+             busySeen=false;responseSeen=false;baseline=next.signature;publish("READY");
+           }else scan();
+         },state==="IDLE"||o.terminal?1800:4500);
+       }
        return;
      }
-     if(last==="READY"&&state==="IDLE")return;
+     cancelReady();
+     if(last==="READY"&&(state==="IDLE"||state==="UNKNOWN"))return;
+     if(!busySeen&&state==="IDLE")baseline=o.signature;
      publish(state);
    }
    window.__floatingPhase=()=>{scan();return last||"UNKNOWN";};
+   window.__floatingSnapshot=()=>{
+     scan();
+     let title=document.title||"ChatGPT";
+     if(/^ChatGPT$/i.test(title.trim())){
+       const active=Array.from(document.querySelectorAll('nav a[href],a[aria-current="page"][href]')).find(a=>route(a.href||"")===route(location.href));
+       const label=(active?.innerText||"").trim();
+       if(label)title=label;
+     }
+     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href};
+   };
    const start=()=>{new MutationObserver(()=>{if(!timer)timer=setTimeout(()=>{timer=0;scan();},180);}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["aria-label","title","data-testid","disabled","aria-busy","data-stream-active","data-is-streaming"]});scan();setInterval(scan,2500);};
    if(document.documentElement)start();else document.addEventListener("DOMContentLoaded",start,{once:true});
  }

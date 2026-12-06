@@ -64,6 +64,25 @@ object AutomationSettings {
             .putBoolean("expandOnReady",next.expandOnReady).apply()
     }
 }
+data class WindowAppearance(val bottomBar:Boolean=false,val miniSize:Int=76,val miniOpacity:Float=1f) {
+    fun normalized()=copy(miniSize=miniSize.coerceIn(52,120),miniOpacity=miniOpacity.coerceIn(.35f,1f))
+}
+object AppearanceSettings {
+    const val PREFS="window_appearance"
+    var value by mutableStateOf(WindowAppearance())
+        private set
+    fun load(c:Context) {
+        val p=c.getSharedPreferences(PREFS,0)
+        value=WindowAppearance(p.getBoolean("bottomBar",false),p.getInt("miniSize",76),p.getFloat("miniOpacity",1f)).normalized()
+    }
+    fun save(c:Context,next:WindowAppearance) {
+        value=next.normalized()
+        c.getSharedPreferences(PREFS,0).edit()
+            .putBoolean("bottomBar",value.bottomBar).putInt("miniSize",value.miniSize)
+            .putFloat("miniOpacity",value.miniOpacity).apply()
+    }
+}
+fun miniTitle(title:String):String = title.trim().replace(Regex("(?i)\\s+[-–—|]\\s+ChatGPT$"),"").ifBlank{"Tarayıcı"}
 object BrowserState {
     val sessions = mutableStateListOf<Session>()
     fun store(c: Context) {

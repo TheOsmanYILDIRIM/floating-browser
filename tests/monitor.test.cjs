@@ -15,7 +15,8 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true){
    if(s.includes('stop-button'))return state==='BUSY'?[el]:[];
    if(s==='[role="alert"]')return state==='ERROR'?[el]:[];
    if(s==='[role="dialog"] button')return state==='ACTION'?[{...el,innerText:'Confirm'}]:[];
-   if(s.includes('prompt-textarea'))return state==='UNKNOWN'?[]:[el];
+   if(s.includes('prompt-textarea'))return ['UNKNOWN','UNKNOWN_REPLY','UNKNOWN_TERMINAL'].includes(state)?[]:[el];
+   if(s==='[data-message-author-role]'&&['UNKNOWN_REPLY','UNKNOWN_TERMINAL'].includes(state))return [{...el,textContent:'A new assistant response',getAttribute:k=>k==='data-message-author-role'?'assistant':'msg-1',closest:()=>({querySelector:()=>state==='UNKNOWN_TERMINAL'?el:null})}];
    if(s.includes('form[data-chatgpt-composer] button')&&state==='NEW_STOP')return [{...el,innerText:'',getAttribute:k=>k==='aria-label'?'Stop':null}];
    if(s.includes('data-stream-active')&&state==='STREAM_ATTR')return [el];
    return[];
@@ -42,3 +43,8 @@ test('new composer stop and explicit streaming attributes are busy',()=>{const f
 test('native polling can recover status even without the message bridge',()=>{const f=fixture('https://chatgpt.com/c/1',false);assert.equal(f.snapshot(),'IDLE');f.change('BUSY');assert.equal(f.snapshot(),'BUSY');f.change('IDLE');f.advance(1800);assert.equal(f.snapshot(),'READY');assert.deepEqual(f.out,[])});
 test('new conversation URL preserves an active first response',()=>{const f=fixture('https://chatgpt.com/');f.change('BUSY');f.loc.href='https://chatgpt.com/c/new';f.change('IDLE');f.advance(1800);assert.equal(f.snapshot(),'READY')});
 test('continuous mutations cannot indefinitely defer state observation',()=>{const f=fixture();f.change('BUSY');assert.equal(f.snapshot(),'BUSY')});
+
+test('missing composer after generation completes with stable assistant content',()=>{const f=fixture();f.change('BUSY');f.change('UNKNOWN_REPLY');f.advance(4499);assert.notEqual(f.snapshot(),'READY');f.advance(1);assert.equal(f.snapshot(),'READY');f.change('UNKNOWN');assert.equal(f.snapshot(),'READY')});
+test('terminal assistant controls allow completion even when composer disappears',()=>{const f=fixture();f.change('BUSY');f.change('UNKNOWN_TERMINAL');f.advance(1800);assert.equal(f.snapshot(),'READY')});
+test('query and hash changes do not discard active response',()=>{const f=fixture();f.change('BUSY');f.loc.href+='?view=1#end';f.change('IDLE');f.advance(1800);assert.equal(f.snapshot(),'READY')});
+test('no composer and no assistant evidence is not a completion',()=>{const f=fixture();f.change('BUSY');f.change('UNKNOWN');f.advance(8000);assert.notEqual(f.snapshot(),'READY')});
