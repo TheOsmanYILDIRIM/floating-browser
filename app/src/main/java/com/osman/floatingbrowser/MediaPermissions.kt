@@ -24,6 +24,8 @@ object MediaPolicy {
             }
         }.distinct()
     }
+    fun canReuse(approved:Set<String>,requested:List<String>,activeMask:Int,requiredMask:Int):Boolean =
+        requested.isNotEmpty()&&requested.all{it in approved}&&requiredMask!=0&&(activeMask and requiredMask)==requiredMask
     fun origin(value:String):String? = runCatching {
         val u=URI(value)
         if(!u.scheme.equals("https",ignoreCase=true)||u.host.isNullOrBlank()||u.rawUserInfo!=null||
@@ -84,7 +86,7 @@ class MediaPermissionActivity:Activity(){
             dialog=AlertDialog.Builder(this)
                 .setTitle(labels.joinToString(" ve ")+" izni")
                 .setMessage(p.origin+" sitesine "+labels.joinToString(" ve ").lowercase(Locale.forLanguageTag("tr"))+
-                    " erişimi verilsin mi? Bu izin yalnızca bu sayfanın isteği içindir. Sayfayı kapatarak erişimi sonlandırabilirsin.")
+                    " erişimi verilsin mi? Bu izin açık belge için geçerlidir. Sayfayı yeniden yükleyerek veya kapatarak erişimi sonlandırabilirsin.")
                 .setNegativeButton("Reddet"){_,_->MediaPermissionFlow.finish(ticket,false)}
                 .setPositiveButton("Bu kez izin ver"){_,_->
                     approved=true

@@ -4,6 +4,22 @@
  const post=o=>{if(bridge())bridge().postMessage(JSON.stringify(o));};
  const isChat=location.hostname==="chatgpt.com"||location.hostname==="chat.openai.com";
  if(isChat){
+   // Observe only the failure name; never record, transmit, or inspect audio, constraints or transcripts.
+   const media=navigator.mediaDevices;
+   if(media&&typeof media.getUserMedia==="function"){
+     try{
+       const original=media.getUserMedia;
+       const names=new Set(["NotAllowedError","NotReadableError","NotFoundError","AbortError","OverconstrainedError","InvalidStateError","NotSupportedError","SecurityError","TypeError"]);
+       media.getUserMedia=function(...args){
+         const result=Reflect.apply(original,this,args);
+         result.then(undefined,error=>{
+           const name=error?.name;
+           try{post({kind:"media-error",code:names.has(name)?name:"UnknownError"});}catch(_){}
+         });
+         return result;
+       };
+     }catch(_){}
+   }
    let busySeen=false,last="",url=location.href,timer=0,readyTimer=0,baseline="",responseSeen=false,readySignature="";
    const visible=e=>!!e&&e.getClientRects().length>0;
    const route=u=>u.replace(/^https?:\/\/[^/]+/,"").split(/[?#]/)[0].replace(/\/$/,"")||"/";

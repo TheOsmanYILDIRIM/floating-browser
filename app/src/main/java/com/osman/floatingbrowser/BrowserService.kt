@@ -75,6 +75,10 @@ class BrowserService:Service() {
             false
         }
     }
+    private fun restoreCaptureTypes(id:String,previous:Int?){
+        if(previous==null)mediaSessions.remove(id)else mediaSessions[id]=previous
+        if(!shuttingDown)runCatching{notifyForeground()}
+    }
     private fun clearCaptureTypes(id:String){
         if(mediaSessions.remove(id)!=null&&!shuttingDown)
             runCatching{notifyForeground()}.onFailure{android.util.Log.w("FloatingBrowser","Media foreground update failed",it)}
@@ -215,6 +219,16 @@ class BrowserService:Service() {
         private var menuOpen by mutableStateOf(false)
         private var pickerOpen=false
         private var mediaRequest:PermissionRequest?=null
+        private var mediaGrantRollback:(()->Unit)?=null
+        private val mediaApproved=mutableSetOf<String>()
+        private var lastMediaErrorAt=0L
+        private fun mediaError(code:String){
+            android.util.Log.w("FloatingBrowser","Media: "+code)
+            val now=SystemClock.elapsedRealtime()
+            if(now-lastMediaErrorAt<1200L)return
+            lastMediaErrorAt=now
+            Toast.makeText(this@BrowserService,"Ses / kamera: "+code,Toast.LENGTH_LONG).show()
+        }
         private var keyboard=0
         private var imeScheduled=false
         private var pendingIme=0
@@ -374,8 +388,15 @@ class BrowserService:Service() {
             if(target!=null&&attached)autoExpand(s.id)
         }
         private fun cancelMediaRequest(request:PermissionRequest?=null,canceledByWeb:Boolean=false){
-            if(request!=null&&mediaRequest!==request)return
-            if(mediaRequest!=null)MediaPermissionFlow.cancel(s.id,canceledByWeb)
+            val active=mediaRequest?:return
+            if(request!=null&&active!==request)return
+            if(MediaPermissionFlow.current?.owner==s.id){
+                MediaPermissionFlow.cancel(s.id,canceledByWeb)
+            }else{
+                mediaRequest=null
+                mediaGrantRollback?.invoke();mediaGrantRollback=null
+                if(!canceledByWeb)runCatching{active.deny()}
+            }
         }
         private fun askMediaPermission(v:WebView,request:PermissionRequest){
             val resources=request.resources
@@ -383,36 +404,75 @@ class BrowserService:Service() {
             val origin=MediaPolicy.origin(request.origin.toString())
             val current=MediaPolicy.origin(v.url?:"")
             if(!attached||v!==web||s.mode==Mode.MINI||!focused||managerOpen||pickerOpen||
-                MediaPermissionFlow.current!=null||Picker.callback!=null||permissions==null||origin==null||origin!=current){
-                request.deny();return
+                mediaRequest!=null||MediaPermissionFlow.current!=null||Picker.callback!=null||
+                permissions==null||origin==null||origin!=current){
+                request.deny()
+                if(attached&&s.mode!=Mode.MINI)mediaError("SITE_REQUEST_DENIED")
+                return
             }
             val epoch=pageEpoch
+            val valid={attached&&v===web&&epoch==pageEpoch&&s.mode!=Mode.MINI&&focused&&
+                MediaPolicy.origin(v.url?:"")==origin&&
+                permissions.all{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}}
+            val requiredMask=(if(resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE))ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+                (if(resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE))ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
+            if(valid()&&MediaPolicy.canReuse(mediaApproved,resources.toList(),mediaSessions[s.id]?:0,requiredMask)&&root.hasWindowFocus()){
+                runCatching{request.grant(resources)}.onFailure{mediaError("WEBVIEW_GRANT_FAILED")}
+                return
+            }
             mediaRequest=request
             val ticket=MediaPermissionFlow.begin(s.id,origin,permissions){allow,webCanceled->
-                mediaRequest=null
-                var granted=false
-                if(!webCanceled){
-                    val valid=allow&&attached&&v===web&&epoch==pageEpoch&&s.mode!=Mode.MINI&&
-                        MediaPolicy.origin(v.url?:"")==origin&&
-                        permissions.all{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
-                    if(valid&&updateCaptureTypes(s.id,resources)){
-                        granted=runCatching{request.grant(resources);true}.getOrDefault(false)
+                if(webCanceled||!allow||!valid()){
+                    mediaRequest=null
+                    if(!webCanceled)runCatching{request.deny()}
+                    if(allow&&!webCanceled)mediaError("RUNTIME_OR_DOCUMENT_DENIED")
+                    if(!shuttingDown)refreshDock()
+                    false
+                }else{
+                    val previous=mediaSessions[s.id]
+                    // The approval Activity is still visible here. Promote the service before it closes.
+                    if(!updateCaptureTypes(s.id,resources)){
+                        mediaRequest=null;runCatching{request.deny()};mediaError("FOREGROUND_SERVICE_DENIED")
+                        refreshDock();false
+                    }else{
+                        mediaGrantRollback={restoreCaptureTypes(s.id,previous)}
+                        // Restore the WebView first, and wait for its actual window focus.
+                        // Granting while alpha=0 / NOT_FOCUSABLE races Chromium's capture startup.
+                        refreshDock()
+                        val deadline=SystemClock.elapsedRealtime()+2000L
+                        val complete=object:Runnable{
+                            override fun run(){
+                                if(mediaRequest!==request)return
+                                if(!valid()){
+                                    cancelMediaRequest(request);mediaError("DOCUMENT_CHANGED");return
+                                }
+                                if(!root.hasWindowFocus()||!v.isShown){
+                                    if(SystemClock.elapsedRealtime()<deadline){root.postDelayed(this,80L);return}
+                                    cancelMediaRequest(request);mediaError("WINDOW_NOT_FOCUSED");return
+                                }
+                                mediaRequest=null
+                                val granted=runCatching{request.grant(resources);true}.getOrDefault(false)
+                                if(granted){mediaApproved.addAll(resources);mediaGrantRollback=null}
+                                else{
+                                    mediaGrantRollback?.invoke();mediaGrantRollback=null
+                                    runCatching{request.deny()};mediaError("WEBVIEW_GRANT_FAILED")
+                                }
+                            }
+                        }
+                        root.postDelayed(complete,100L)
+                        true
                     }
-                    if(!granted)runCatching{request.deny()}
                 }
-                if(!shuttingDown)refreshDock()
-                granted
             }
             if(ticket==null){mediaRequest=null;request.deny();return}
             menuOpen=false
             runCatching{
                 startActivity(Intent(this@BrowserService,MediaPermissionActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("ticket",ticket))
-                // Hide overlays only after requesting the visible permission Activity.
                 (overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
                     .hideSoftInputFromWindow(root.windowToken,0)
                 refreshDock()
-            }.onFailure{MediaPermissionFlow.cancel(s.id)}
+            }.onFailure{MediaPermissionFlow.cancel(s.id);mediaError("PERMISSION_ACTIVITY_FAILED")}
         }
         @Suppress("SetJavaScriptEnabled")
         private fun configureWeb(v:WebView){
@@ -441,6 +501,11 @@ class BrowserService:Service() {
                         if(o.optString("kind")=="phase"){
                             // Status is consumed from a single ordered native snapshot path.
                             // A delayed bridge message must not overwrite a newer READY snapshot.
+                        }else if(o.optString("kind")=="media-error"){
+                            val code=o.optString("code")
+                            if(chatHost(origin.host)&&view===web&&s.mode!=Mode.MINI&&
+                                code in setOf("NotAllowedError","NotReadableError","NotFoundError","AbortError","OverconstrainedError","InvalidStateError","NotSupportedError","SecurityError","TypeError","UnknownError"))
+                                mediaError(code)
                         }else {
                             if(o.optString("kind")=="begin" && SystemClock.elapsedRealtime()>maxOf(lastGesture+15000L,downloadAllowedUntil)){
                                 reply.postMessage(o.optString("ack")+"|0")
@@ -461,7 +526,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);cancelMediaRequest();clearCaptureTypes(s.id);pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)}}
                 override fun onPageFinished(view:WebView,url:String?){
                     if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)
@@ -473,7 +538,7 @@ class BrowserService:Service() {
                 }
                 override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
                     if(view!==web)return true
-                    cancelMediaRequest();pageEpoch++;pollPending=false;content.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
+                    cancelMediaRequest();mediaApproved.clear();pageEpoch++;pollPending=false;content.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
                     web=WebView(overlayContext);configureWeb(web);content.addView(web,if(bottomBar)0 else content.childCount,LinearLayout.LayoutParams(-1,0,1f));return true
                 }
             }

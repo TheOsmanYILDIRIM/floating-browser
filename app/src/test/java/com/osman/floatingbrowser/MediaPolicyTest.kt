@@ -8,6 +8,12 @@ class MediaPolicyTest {
         assertNull(MediaPolicy.permissions(listOf("android.webkit.resource.AUDIO_CAPTURE","android.webkit.resource.MIDI_SYSEX")))
         assertNull(MediaPolicy.permissions(emptyList()))
     }
+    @Test fun approvedDocumentCanReuseOnlyGrantedTypes(){
+        assertTrue(MediaPolicy.canReuse(setOf("audio"),listOf("audio"),128,128))
+        assertFalse(MediaPolicy.canReuse(setOf("audio"),listOf("video"),128,64))
+        assertFalse(MediaPolicy.canReuse(setOf("audio"),listOf("audio"),0,128))
+        assertFalse(MediaPolicy.canReuse(emptySet(),listOf("audio"),128,128))
+    }
     @Test fun secureOriginMatching(){
         assertEquals("https://chatgpt.com",MediaPolicy.origin("https://CHATGPT.com:443/c/123"))
         assertEquals("https://chatgpt.com:8443",MediaPolicy.origin("https://chatgpt.com:8443"))
