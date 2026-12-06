@@ -6,19 +6,31 @@
  if(isChat){
    let busySeen=false,last="",url=location.href,timer=0,readyTimer=0;
    const visible=e=>!!e&&e.getClientRects().length>0;
+   function observed(){
+     const all=sel=>Array.from(document.querySelectorAll(sel)).filter(visible);
+     const busy=all('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Stop streaming"],button[aria-label="Stop responding"],button[aria-label="Üretimi durdur"],button[aria-label="Yanıtı durdur"]').length>0;
+     const alert=all('[role="alert"]').some(e=>/network error|something went wrong|error generating|bağlantı hatası|bir hata oluştu/i.test(e.innerText||""));
+     const action=all('[role="dialog"] button').some(e=>/^(allow|approve|confirm|izin ver|onayla)$/i.test((e.innerText||"").trim()));
+     const composer=all('#prompt-textarea,[data-testid="send-button"],[contenteditable="true"][role="textbox"]').length>0;
+     return alert?"ERROR":action?"ACTION":busy?"BUSY":composer?"IDLE":"UNKNOWN";
+   }
+   function publish(state){if(last!==state){last=state;post({kind:"phase",value:state});}}
    function scan(){
      if(url!==location.href){url=location.href;busySeen=false;last="";clearTimeout(readyTimer);readyTimer=0;}
-     const all=sel=>Array.from(document.querySelectorAll(sel)).filter(visible);
-     const busy=all('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Stop streaming"],button[aria-label="Üretimi durdur"]').length>0;
-     const alert=all('[role="alert"]').some(e=>/network error|something went wrong|error generating|bağlantı hatası|bir hata oluştu/i.test(e.innerText||""));
-     const action=all('button').some(e=>/^(allow|approve|confirm|izin ver|onayla)$/i.test((e.innerText||"").trim())&&!!e.closest('[role="dialog"]'));
-     const composer=all('#prompt-textarea,[data-testid="send-button"],[contenteditable="true"][role="textbox"]').length>0;
-     let state=alert?"ERROR":action?"ACTION":busy?"BUSY":composer?"IDLE":"UNKNOWN";
-     if(busy){busySeen=true;clearTimeout(readyTimer);readyTimer=0;}
-     if(state==="IDLE"&&busySeen){if(!readyTimer)readyTimer=setTimeout(()=>{readyTimer=0;busySeen=false;last="READY";post({kind:"phase",value:"READY"});},1800);return;}
+     const state=observed();
+     if(state==="BUSY"){busySeen=true;}
+     if(state==="ERROR"){busySeen=false;}
      if(state!=="IDLE"&&readyTimer){clearTimeout(readyTimer);readyTimer=0;}
+     if(state==="IDLE"&&busySeen){
+       if(!readyTimer)readyTimer=setTimeout(()=>{
+         readyTimer=0;
+         if(url===location.href&&observed()==="IDLE"&&busySeen){busySeen=false;publish("READY");}
+         else scan();
+       },1800);
+       return;
+     }
      if(last==="READY"&&state==="IDLE")return;
-     if(last!==state){last=state;post({kind:"phase",value:state});}
+     publish(state);
    }
    const start=()=>{new MutationObserver(()=>{clearTimeout(timer);timer=setTimeout(scan,180);}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["aria-label","data-testid","disabled","class"]});scan();setInterval(scan,2500);};
    if(document.documentElement)start();else document.addEventListener("DOMContentLoaded",start,{once:true});

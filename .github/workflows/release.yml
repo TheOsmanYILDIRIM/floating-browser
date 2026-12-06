@@ -54,6 +54,7 @@ jobs:
       - name: Validate JavaScript and signing script
         run: |
           node --check app/src/main/assets/browser.js
+          node --test tests/monitor.test.cjs
           bash -n scripts/setup-signing.sh
       - name: Test and R8 release
         run: gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease
