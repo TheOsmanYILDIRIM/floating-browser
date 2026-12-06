@@ -61,78 +61,42 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      id-token: write
       contents: read
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: unsigned-build-input
           path: unsigned
-      - name: Sign with OIDC-protected persistent key
+      - name: Sign and verify persistent certificate
         env:
-          KEY_VAULT_URL: https://ypxknrrrpoehjwikrbuq.supabase.co/functions/v1/floating-browser-signing
-          KEY_AUDIENCE: urn:osman:floating-browser:android-release:v1
+          SIGNING_KEY_B64: ${{ secrets.SIGNING_KEY_B64 }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          EXPECTED_SIGNER_SHA256: ${{ secrets.SIGNING_CERT_SHA256 }}
+        shell: bash
         run: |
-          python3 - <<'PY'
-          import os, json, urllib.request, urllib.error, urllib.parse, tempfile, subprocess, secrets, base64, pathlib, hashlib, re
-          endpoint=os.environ["KEY_VAULT_URL"]
-          def request(url, token=None, data=None):
-              headers={"Accept":"application/json"}
-              if token: headers["Authorization"]="Bearer "+token
-              payload=None
-              if data is not None:
-                  payload=json.dumps(data).encode()
-                  headers["Content-Type"]="application/json"
-              req=urllib.request.Request(url,data=payload,headers=headers)
-              try:
-                  with urllib.request.urlopen(req,timeout=45) as res:
-                      return res.status,json.loads(res.read(65536))
-              except urllib.error.HTTPError as e:
-                  return e.code,{}
-          for bad in (None,"not-a-jwt"):
-              status,_=request(endpoint,bad)
-              if status not in (401,403): raise SystemExit("Unauthenticated request was not rejected: "+str(status))
-          oidc=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]+"&audience="+urllib.parse.quote(os.environ["KEY_AUDIENCE"],safe="")
-          status,identity=request(oidc,os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"])
-          if status!=200 or not identity.get("value"): raise SystemExit("OIDC unavailable")
-          token=identity["value"]
-          status,stored=request(endpoint,token)
-          with tempfile.TemporaryDirectory() as directory:
-              key=pathlib.Path(directory)/"release.p12"
-              def cert_digest(password):
-                  env=dict(os.environ,KEY_PASSWORD=password)
-                  result=subprocess.run(["keytool","-exportcert","-alias","floating-browser","-keystore",str(key),"-storepass:env","KEY_PASSWORD"],env=env,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True)
-                  return hashlib.sha256(result.stdout).hexdigest()
-              if status==404:
-                  pw=secrets.token_hex(32)
-                  subprocess.run(["keytool","-genkeypair","-storetype","PKCS12","-keystore",str(key),"-storepass:env","KEY_PASSWORD","-keypass:env","KEY_PASSWORD","-alias","floating-browser","-keyalg","RSA","-keysize","3072","-validity","10000","-dname","CN=Floating Browser"],env=dict(os.environ,KEY_PASSWORD=pw),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
-                  candidate={"keystore":base64.b64encode(key.read_bytes()).decode(),"password":pw,"fingerprint":cert_digest(pw)}
-                  status,stored=request(endpoint,token,candidate)
-                  if status!=200: raise SystemExit("Key bootstrap refused: "+str(status))
-                  status,again=request(endpoint,token)
-                  if status!=200 or again!=stored: raise SystemExit("Persistent key readback failed")
-              elif status!=200:
-                  raise SystemExit("Signing vault unavailable: "+str(status))
-              pw=stored["password"]
-              key.write_bytes(base64.b64decode(stored["keystore"],validate=True))
-              key.chmod(0o600)
-              fingerprint=cert_digest(pw)
-              if fingerprint!=stored["fingerprint"]: raise SystemExit("Key fingerprint mismatch")
-              pin=os.environ.get("EXPECTED_SIGNER_SHA256","")
-              if pin and fingerprint!=pin: raise SystemExit("Unexpected signing identity")
-              apktool=pathlib.Path(os.environ.get("ANDROID_HOME","/usr/local/lib/android/sdk"))/"build-tools/35.0.0"
-              pathlib.Path("dist").mkdir(exist_ok=True)
-              target="dist/floating-browser-arm64.apk"
-              env=dict(os.environ,KEY_PASSWORD=pw)
-              subprocess.run([str(apktool/"zipalign"),"-f","-p","4","unsigned/input.apk",str(pathlib.Path(directory)/"aligned.apk")],check=True)
-              subprocess.run([str(apktool/"apksigner"),"sign","--ks",str(key),"--ks-key-alias","floating-browser","--ks-pass","env:KEY_PASSWORD","--key-pass","env:KEY_PASSWORD","--out",target,str(pathlib.Path(directory)/"aligned.apk")],env=env,check=True)
-              result=subprocess.check_output([str(apktool/"apksigner"),"verify","--verbose","--print-certs",target],text=True)
-              match=re.search(r"certificate SHA-256 digest: ([0-9a-f]{64})",result)
-              if not match or match.group(1)!=fingerprint: raise SystemExit("APK signer mismatch")
-              pathlib.Path("dist/signature.txt").write_text(result)
-              pathlib.Path("dist/SHA256SUMS").write_text(hashlib.sha256(pathlib.Path(target).read_bytes()).hexdigest()+"  floating-browser-arm64.apk\n")
-              print("Verified signer SHA-256:",fingerprint)
-          PY
+          set -euo pipefail
+          umask 077
+          : "${SIGNING_KEY_B64:?Configure SIGNING_KEY_B64}"
+          : "${SIGNING_PASSWORD:?Configure SIGNING_PASSWORD}"
+          : "${EXPECTED_SIGNER_SHA256:?Configure SIGNING_CERT_SHA256}"
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          printf '%s' "$SIGNING_KEY_B64" | base64 -d > "$temp/release.p12"
+          unset SIGNING_KEY_B64
+          actual=$(keytool -exportcert -alias floating-browser -keystore "$temp/release.p12" -storepass:env SIGNING_PASSWORD | sha256sum | cut -d' ' -f1)
+          [[ "$actual" == "$EXPECTED_SIGNER_SHA256" ]]
+          tools="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0"
+          test -x "$tools/apksigner"
+          test -x "$tools/zipalign"
+          mkdir -p dist
+          "$tools/zipalign" -f -p 4 unsigned/input.apk "$temp/aligned.apk"
+          "$tools/apksigner" sign --ks "$temp/release.p12" --ks-key-alias floating-browser --ks-pass env:SIGNING_PASSWORD --key-pass env:SIGNING_PASSWORD --out dist/floating-browser-arm64.apk "$temp/aligned.apk"
+          "$tools/apksigner" verify --verbose --print-certs dist/floating-browser-arm64.apk | tee dist/signature.txt
+          signer=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt)
+          [[ "$signer" == "$EXPECTED_SIGNER_SHA256" ]]
+          if unzip -Z1 dist/floating-browser-arm64.apk | grep -P '^lib/(?!arm64-v8a/)'; then exit 1; fi
+          (cd dist && sha256sum floating-browser-arm64.apk > SHA256SUMS)
+          echo "Verified signer SHA-256: $signer"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: floating-browser-arm64-signed
