@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.*
 import android.provider.Settings
 import android.view.*
+import android.view.WindowInsets as AndroidInsets
 import android.view.inputmethod.InputMethodManager
 import android.webkit.*
 import android.widget.FrameLayout
@@ -94,7 +95,7 @@ class BrowserService:Service() {
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
         if(Build.VERSION.SDK_INT>=30){
-            val m=wm.currentWindowMetrics;val b=Rect(m.bounds);val i=m.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val m=wm.currentWindowMetrics;val b=Rect(m.bounds);val i=m.windowInsets.getInsetsIgnoringVisibility(AndroidInsets.Type.systemBars() or AndroidInsets.Type.displayCutout())
             return Rect(b.left+i.left,b.top+i.top,b.right-i.right,b.bottom-i.bottom)
         }
         val p=android.graphics.Point();wm.defaultDisplay.getSize(p);return Rect(0,0,p.x,p.y)
@@ -156,7 +157,7 @@ class BrowserService:Service() {
             root.addView(bubble,FrameLayout.LayoutParams(-1,-1))
             layout();wm.addView(root,lp);attached=true
             root.setOnApplyWindowInsetsListener{_,insets->
-                if(Build.VERSION.SDK_INT>=30){val b=if(insets.isVisible(WindowInsets.Type.ime()))insets.getInsets(WindowInsets.Type.ime()).bottom else 0
+                if(Build.VERSION.SDK_INT>=30){val b=if(insets.isVisible(AndroidInsets.Type.ime()))insets.getInsets(AndroidInsets.Type.ime()).bottom else 0
                     if(b!=keyboard&&focused){keyboard=b;root.post{layout()}}}
                 insets
             }
@@ -165,7 +166,7 @@ class BrowserService:Service() {
                     val frame=Rect();root.getWindowVisibleDisplayFrame(frame);val b=bounds()
                     val overlap=(b.bottom-frame.bottom).coerceAtLeast(0)
                     val candidate=if(overlap>dp(90))overlap else 0
-                    if(candidate!=keyboard&&(Build.VERSION.SDK_INT<30||root.rootWindowInsets?.isVisible(WindowInsets.Type.ime())!=true)){keyboard=candidate;root.post{layout()}}
+                    if(candidate!=keyboard&&(Build.VERSION.SDK_INT<30||root.rootWindowInsets?.isVisible(AndroidInsets.Type.ime())!=true)){keyboard=candidate;root.post{layout()}}
                 }
             }
             if(s.mode!=Mode.MINI)focus(this)
