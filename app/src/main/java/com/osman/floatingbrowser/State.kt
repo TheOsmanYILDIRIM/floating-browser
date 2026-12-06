@@ -12,6 +12,10 @@ enum class Mode { FLOAT, MINI, FULL }
 enum class Phase(val label: String) {
     IDLE("Boşta"), BUSY("Üretiyor"), READY("Sıra sende"), ACTION("Onay bekliyor"), ERROR("Hata"), UNKNOWN("Belirsiz")
 }
+fun clampedDrag(startX:Int,startY:Int,dx:Float,dy:Float,left:Int,top:Int,right:Int,bottom:Int,width:Int,height:Int):Pair<Int,Int> =
+    (startX+dx.roundToInt()).coerceIn(left,(right-width).coerceAtLeast(left)) to
+    (startY+dy.roundToInt()).coerceIn(top,(bottom-height).coerceAtLeast(top))
+
 data class Position(val x: Float, val y: Float) {
     fun resolve(w: Int, h: Int, itemW: Int, itemH: Int): Pair<Int,Int> =
         (x.coerceIn(0f,1f) * (w-itemW).coerceAtLeast(0)).roundToInt() to

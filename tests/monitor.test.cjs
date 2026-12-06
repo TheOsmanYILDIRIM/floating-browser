@@ -3,19 +3,22 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const fs=require('node:fs');
 const source=fs.readFileSync('app/src/main/assets/browser.js','utf8');
-function fixture(){
+function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true){
  let state='IDLE',now=0,next=1,observer,periodic;
  const timers=new Map(),out=[];
  const el={getClientRects:()=>[{}],innerText:'network error'};
- const loc={hostname:'chatgpt.com',href:'https://chatgpt.com/c/1',origin:'https://chatgpt.com'};
+ const loc={hostname:'chatgpt.com',href:initialUrl,origin:'https://chatgpt.com'};
  class Anchor{click(){}}
- const w={FloatingBridge:{postMessage:v=>{const o=JSON.parse(v);if(o.kind==='phase')out.push(o.value)}}};w.top=w;
+ const w={FloatingBridge:{postMessage:v=>{const o=JSON.parse(v);if(o.kind==='phase')out.push(o.value)}}};w.top=w;if(!bridge)delete w.FloatingBridge;
  const ctx={window:w,location:loc,navigator:{},HTMLAnchorElement:Anchor,
   document:{documentElement:{},addEventListener(){},querySelectorAll(s){
    if(s.includes('stop-button'))return state==='BUSY'?[el]:[];
    if(s==='[role="alert"]')return state==='ERROR'?[el]:[];
    if(s==='[role="dialog"] button')return state==='ACTION'?[{...el,innerText:'Confirm'}]:[];
-   if(s.includes('prompt-textarea'))return state==='UNKNOWN'?[]:[el];return[];
+   if(s.includes('prompt-textarea'))return state==='UNKNOWN'?[]:[el];
+   if(s.includes('form[data-chatgpt-composer] button')&&state==='NEW_STOP')return [{...el,innerText:'',getAttribute:k=>k==='aria-label'?'Stop':null}];
+   if(s.includes('data-stream-active')&&state==='STREAM_ATTR')return [el];
+   return[];
   }},
   MutationObserver:class{constructor(cb){observer=cb}observe(){}},
   setTimeout:(cb,delay)=>{const id=next++;timers.set(id,{cb,due:now+delay});return id},
@@ -23,7 +26,7 @@ function fixture(){
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
+ return{out,loc,snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
 test('only confirmed idle after active generation is ready',()=>{
  const f=fixture();assert.deepEqual(f.out,['IDLE']);f.change('BUSY');f.change('UNKNOWN');f.advance(2000);
@@ -34,3 +37,8 @@ test('error does not become false completion',()=>{const f=fixture();f.change('B
 test('return to busy cancels pending completion',()=>{const f=fixture();f.change('BUSY');f.change('IDLE');f.advance(900);f.change('BUSY');f.advance(2000);assert.equal(f.out.at(-1),'BUSY');f.change('IDLE');f.advance(1800);assert.equal(f.out.at(-1),'READY')});
 test('navigation clears pending completion',()=>{const f=fixture();f.change('BUSY');f.change('IDLE');f.loc.href='https://chatgpt.com/c/2';f.tick();f.advance(2000);assert.equal(f.out.at(-1),'IDLE')});
 test('approval is a distinct state',()=>{const f=fixture();f.change('BUSY');f.change('ACTION');f.advance(3000);assert.equal(f.out.at(-1),'ACTION')});
+
+test('new composer stop and explicit streaming attributes are busy',()=>{const f=fixture();f.change('NEW_STOP');assert.equal(f.snapshot(),'BUSY');f.change('STREAM_ATTR');assert.equal(f.snapshot(),'BUSY');f.change('IDLE');f.advance(1800);assert.equal(f.snapshot(),'READY')});
+test('native polling can recover status even without the message bridge',()=>{const f=fixture('https://chatgpt.com/c/1',false);assert.equal(f.snapshot(),'IDLE');f.change('BUSY');assert.equal(f.snapshot(),'BUSY');f.change('IDLE');f.advance(1800);assert.equal(f.snapshot(),'READY');assert.deepEqual(f.out,[])});
+test('new conversation URL preserves an active first response',()=>{const f=fixture('https://chatgpt.com/');f.change('BUSY');f.loc.href='https://chatgpt.com/c/new';f.change('IDLE');f.advance(1800);assert.equal(f.snapshot(),'READY')});
+test('continuous mutations cannot indefinitely defer state observation',()=>{const f=fixture();f.change('BUSY');assert.equal(f.snapshot(),'BUSY')});

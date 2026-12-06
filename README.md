@@ -16,3 +16,6 @@ No external signing service is used.
 
 ## Window automation
 Both global settings are enabled by default and can be changed independently from the workspace settings or window menu. Outside taps minimize a floating window without intercepting the underlying app's tap. A newly confirmed ChatGPT READY phase restores the prior window mode without stealing keyboard focus; repeated READY events do not reopen a manually minimized window. The mini position and WebView are preserved. File chooser and open toolbar menus are protected from the relevant automatic transitions. Actual overlay/IME behavior needs device verification.
+
+## Stability
+Mini dragging uses absolute screen touch coordinates and coalesced frame updates, without changing WebView layout parameters during movement. IME positioning uses manual resize with debounced insets and visible-frame measurements; saved window coordinates remain unchanged. Keyboard-area outside events are ignored while IME is open to avoid accidental collapse. ChatGPT status uses updated composer/streaming selectors and a native polling fallback, independent of bridge message delivery. Real-device behavior and live ChatGPT UI variants still require verification.

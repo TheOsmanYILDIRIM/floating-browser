@@ -105,12 +105,15 @@ class BrowserService:Service() {
         private val root=object:FrameLayout(overlayContext){
             override fun dispatchTouchEvent(event:MotionEvent):Boolean {
                 if(event.action==MotionEvent.ACTION_OUTSIDE){
+                    // IME windows sit above overlays; an outside event can be a keyboard tap.
+                    if(keyboard>0 || imeVisible())return false
                     val target=AutomationSettings.value.outside(s.mode,menuOpen)
                     if(target!=null)change(target)
                     else if(!menuOpen&&focused){setFocus(false);layout()}
                     return false
                 }
-                if(event.action==MotionEvent.ACTION_DOWN && s.mode!=Mode.MINI && !focused)focus(this@BrowserWindow)
+                if(s.mode==Mode.MINI)return miniTouch(event)
+                if(event.action==MotionEvent.ACTION_DOWN && !focused)focus(this@BrowserWindow)
                 return super.dispatchTouchEvent(event)
             }
             override fun dispatchKeyEvent(event:KeyEvent):Boolean {
@@ -130,6 +133,42 @@ class BrowserService:Service() {
         private var menuOpen by mutableStateOf(false)
         private var pickerOpen=false
         private var keyboard=0
+        private var imeScheduled=false
+        private var pendingIme=0
+        private var miniActive=false
+        private var miniMoved=false
+        private var miniPointer=-1
+        private var miniDownX=0f
+        private var miniDownY=0f
+        private var miniStartX=0
+        private var miniStartY=0
+        private var miniTargetX=0
+        private var miniTargetY=0
+        private var miniBounds=Rect()
+        private var miniFrameScheduled=false
+        private var pendingExpand=false
+        private var lastWindow= intArrayOf()
+        private val miniFrame=Runnable {miniFrameScheduled=false;flushMini()}
+        private val imeCommit=Runnable {
+            if(attached&&focused&&s.mode!=Mode.MINI&&keyboard!=pendingIme){keyboard=pendingIme;layout()}
+        }
+        private val imeSample=Runnable {imeScheduled=false;sampleIme()}
+        private val phasePoll=object:Runnable {
+            override fun run(){
+                if(!attached)return
+                val v=web
+                val url=v.url
+                if(chatHost(Uri.parse(url?:"").host)){
+                    v.evaluateJavascript("typeof window.__floatingPhase === 'function' ? window.__floatingPhase() : null"){raw->
+                        if(attached&&v===web&&v.url==url){
+                            if(raw=="null"||raw==null) v.evaluateJavascript(script,null)
+                            else runCatching{Phase.valueOf(raw.trim('"'))}.getOrNull()?.let(::applyPhase)
+                        }
+                    }
+                }
+                root.postDelayed(this,1200)
+            }
+        }
         private var lastX=0
         private var lastY=0
         private var baseW=0
@@ -146,7 +185,11 @@ class BrowserService:Service() {
         private val lp=WindowManager.LayoutParams(1,1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
-            PixelFormat.TRANSLUCENT).apply{gravity=Gravity.TOP or Gravity.LEFT;softInputMode=WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE}
+            PixelFormat.TRANSLUCENT).apply{
+                gravity=Gravity.TOP or Gravity.LEFT
+                softInputMode=WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                if(Build.VERSION.SDK_INT>=30)setFitInsetsTypes(0)
+            }
         fun attach(load:Boolean){
             root.setViewTreeLifecycleOwner(owner);root.setViewTreeViewModelStoreOwner(owner);root.setViewTreeSavedStateRegistryOwner(owner)
             root.clipChildren=true;root.clipToOutline=true
@@ -160,22 +203,55 @@ class BrowserService:Service() {
             root.addView(content,FrameLayout.LayoutParams(1,1))
             root.addView(bubble,FrameLayout.LayoutParams(-1,-1))
             layout();wm.addView(root,lp);attached=true
-            root.setOnApplyWindowInsetsListener{_,insets->
-                if(Build.VERSION.SDK_INT>=30){val b=if(insets.isVisible(AndroidInsets.Type.ime()))insets.getInsets(AndroidInsets.Type.ime()).bottom else 0
-                    if(b!=keyboard&&focused){keyboard=b;root.post{layout()}}}
-                insets
-            }
-            root.viewTreeObserver.addOnGlobalLayoutListener{
-                if(focused&&s.mode!=Mode.MINI){
-                    val frame=Rect();root.getWindowVisibleDisplayFrame(frame);val b=bounds()
-                    val overlap=(b.bottom-frame.bottom).coerceAtLeast(0)
-                    val candidate=if(overlap>dp(90))overlap else 0
-                    if(candidate!=keyboard&&(Build.VERSION.SDK_INT<30||root.rootWindowInsets?.isVisible(AndroidInsets.Type.ime())!=true)){keyboard=candidate;root.post{layout()}}
-                }
-            }
+            root.setOnApplyWindowInsetsListener{_,insets->scheduleIme();insets}
+            root.viewTreeObserver.addOnGlobalLayoutListener{scheduleIme()}
             if(s.mode!=Mode.MINI)focus(this)
             layout();root.requestApplyInsets()
             if(load)web.loadUrl(normalizeUrl(s.url))
+            root.postDelayed(phasePoll,800)
+        }
+        private fun imeVisible():Boolean = Build.VERSION.SDK_INT>=30&&root.rootWindowInsets?.isVisible(AndroidInsets.Type.ime())==true
+        private fun scheduleIme(){
+            if(!attached||!focused||s.mode==Mode.MINI||imeScheduled)return
+            imeScheduled=true
+            root.postOnAnimation(imeSample)
+        }
+        private fun sampleIme(){
+            if(!attached||!focused||s.mode==Mode.MINI)return
+            val b=bounds()
+            val frame=Rect()
+            root.getWindowVisibleDisplayFrame(frame)
+            val frameOverlap=if(frame.bottom>0)(b.bottom-frame.bottom).coerceIn(0,b.height())else 0
+            var candidate=if(frameOverlap>=dp(80))frameOverlap else 0
+            if(Build.VERSION.SDK_INT>=30){
+                val metrics=wm.currentWindowMetrics
+                val insets=metrics.windowInsets
+                val ime=insets.getInsets(AndroidInsets.Type.ime()).bottom
+                if(insets.isVisible(AndroidInsets.Type.ime())&&ime>0)
+                    candidate=(b.bottom-(metrics.bounds.bottom-ime)).coerceIn(0,b.height())
+                else if(imeVisible()&&candidate==0){
+                    // Local insets can become zero once this window has moved above the keyboard.
+                    val local=root.rootWindowInsets?.getInsets(AndroidInsets.Type.ime())?.bottom?:0
+                    if(local>0){
+                        val loc=IntArray(2);root.getLocationOnScreen(loc)
+                        candidate=(b.bottom-(loc[1]+root.height-local)).coerceIn(0,b.height())
+                    }
+                    if(candidate==0)candidate=maxOf(keyboard,pendingIme)
+                }
+            }
+            if(candidate!=pendingIme){
+                pendingIme=candidate
+                root.removeCallbacks(imeCommit)
+                root.postDelayed(imeCommit,if(candidate==0)140L else 75L)
+            }
+        }
+        private fun applyPhase(p:Phase){
+            val target=AutomationSettings.value.completion(s.phase,p,s.mode,wasMode,pickerOpen||Picker.callback!=null)
+            s.phase=p
+            if(p!=Phase.READY)pendingExpand=false
+            if(target!=null&&attached){
+                if(miniActive)pendingExpand=true else change(target,requestFocus=false)
+            }
         }
         @Suppress("SetJavaScriptEnabled")
         private fun configureWeb(v:WebView){
@@ -203,10 +279,8 @@ class BrowserService:Service() {
                     runCatching{val o=JSONObject(raw)
                         if(o.optString("kind")=="phase"){
                             if(view===web&&chatHost(origin.host)){
-                                val p=Phase.valueOf(o.getString("value"))
-                                val target=AutomationSettings.value.completion(s.phase,p,s.mode,wasMode,pickerOpen||Picker.callback!=null)
-                                s.phase=p
-                                if(target!=null&&attached)change(target,requestFocus=false)
+                                if(o.optString("url",view.url?:"")==view.url)
+                                    applyPhase(Phase.valueOf(o.getString("value")))
                             }
                         }else {
                             if(o.optString("kind")=="begin" && SystemClock.elapsedRealtime()>maxOf(lastGesture+15000L,downloadAllowedUntil)){
@@ -232,7 +306,7 @@ class BrowserService:Service() {
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)}}
                 override fun onPageFinished(view:WebView,url:String?){
                     if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)
-                        if(supportedBridge(Uri.parse(url))&&WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))view.evaluateJavascript(script,null)
+                        if(supportedBridge(Uri.parse(url)))view.evaluateJavascript(script,null)
                     };CookieManager.getInstance().flush()
                 }
                 override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){
@@ -285,13 +359,20 @@ class BrowserService:Service() {
             }else default
         }
         fun setFocus(value:Boolean){
-            focused=value&&s.mode!=Mode.MINI
+            val next=value&&s.mode!=Mode.MINI
+            if(focused==next)return
+            focused=next
             lp.flags=if(focused)lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv() else lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            if(!focused){keyboard=0;web.clearFocus()}
-            if(attached)runCatching{wm.updateViewLayout(root,lp)}
+            if(!focused){
+                root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit)
+                imeScheduled=false;pendingIme=0;keyboard=0;web.clearFocus()
+            }
+            layout()
+            if(focused){root.requestApplyInsets();scheduleIme()}
         }
         fun change(mode:Mode,requestFocus:Boolean=true){
             if(mode==s.mode)return
+            root.removeCallbacks(miniFrame);miniFrameScheduled=false;miniActive=false;pendingExpand=false
             if(mode==Mode.MINI){menuOpen=false;wasMode=s.mode;s.restoreMode=wasMode; if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
             s.mode=mode
             if(mode==Mode.MINI||!requestFocus)setFocus(false)else focus(this)
@@ -302,7 +383,7 @@ class BrowserService:Service() {
             baseW=(w*s.width).roundToInt().coerceIn(dp(240).coerceAtMost(w),w)
             baseH=(h*s.height).roundToInt().coerceIn(dp(220).coerceAtMost(h),h)
             val mini=dp(62).coerceAtMost(minOf(w,h));val mode=s.mode
-            val availH=(h-keyboard).coerceAtLeast(dp(110).coerceAtMost(h))
+            val availH=(h-keyboard).coerceAtLeast(1)
             val ww=when(mode){Mode.MINI->mini;Mode.FULL->w;else->baseW}
             val hh=when(mode){Mode.MINI->mini;Mode.FULL->availH;else->baseH.coerceAtMost(availH)}
             val xy=when(mode){Mode.MINI->s.mini.resolve(w,h,ww,hh);Mode.FULL->0 to 0;Mode.FLOAT->s.floating.resolve(w,h,baseW,baseH)}
@@ -310,13 +391,61 @@ class BrowserService:Service() {
             lp.width=ww;lp.height=hh;lp.x=b.left+lastX;lp.y=b.top+lastY.coerceIn(0,(if(mode==Mode.MINI)h-hh else availH-hh).coerceAtLeast(0))
             val miniW=if(wasMode==Mode.FULL)w else baseW
             val miniH=if(wasMode==Mode.FULL)h else baseH
-            content.layoutParams=FrameLayout.LayoutParams(if(mode==Mode.MINI)miniW else ww,if(mode==Mode.MINI)miniH else hh)
+            val cw=if(mode==Mode.MINI)miniW else ww
+            val ch=if(mode==Mode.MINI)miniH else hh
+            val cp=content.layoutParams
+            if(cp.width!=cw||cp.height!=ch)content.layoutParams=FrameLayout.LayoutParams(cw,ch)
             // Retain the existing viewport and show a small live area behind the status badge.
             content.translationY=if(mode==Mode.MINI)-chrome.height.toFloat() else 0f
             content.alpha=if(mode==Mode.MINI)1f else s.opacity
             content.importantForAccessibility=if(mode==Mode.MINI)View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             bubble.visibility=if(mode==Mode.MINI)View.VISIBLE else View.GONE
-            if(attached)runCatching{wm.updateViewLayout(root,lp)}
+            updateWindow()
+        }
+        private fun updateWindow(){
+            if(!attached)return
+            val next=intArrayOf(lp.x,lp.y,lp.width,lp.height,lp.flags)
+            if(lastWindow.contentEquals(next))return
+            runCatching{wm.updateViewLayout(root,lp);lastWindow=next}
+        }
+        private fun flushMini(){
+            if(!attached||s.mode!=Mode.MINI)return
+            lp.x=miniTargetX;lp.y=miniTargetY
+            lastX=lp.x-miniBounds.left;lastY=lp.y-miniBounds.top
+            updateWindow()
+        }
+        private fun miniTouch(e:MotionEvent):Boolean {
+            when(e.actionMasked){
+                MotionEvent.ACTION_DOWN->{
+                    miniActive=true;miniMoved=false;miniPointer=e.getPointerId(0)
+                    miniDownX=e.rawX;miniDownY=e.rawY;miniStartX=lp.x;miniStartY=lp.y
+                    miniTargetX=lp.x;miniTargetY=lp.y;miniBounds=bounds()
+                }
+                MotionEvent.ACTION_MOVE->{
+                    if(!miniActive||e.getPointerId(0)!=miniPointer)return true
+                    val dx=e.rawX-miniDownX;val dy=e.rawY-miniDownY
+                    val slop=ViewConfiguration.get(overlayContext).scaledTouchSlop
+                    if(!miniMoved&&dx*dx+dy*dy<slop.toFloat()*slop)return true
+                    miniMoved=true
+                    val pos=clampedDrag(miniStartX,miniStartY,dx,dy,miniBounds.left,miniBounds.top,miniBounds.right,miniBounds.bottom,lp.width,lp.height)
+                    miniTargetX=pos.first;miniTargetY=pos.second
+                    if(!miniFrameScheduled){miniFrameScheduled=true;root.postOnAnimation(miniFrame)}
+                }
+                MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->{
+                    if(!miniActive)return true
+                    root.removeCallbacks(miniFrame);miniFrameScheduled=false
+                    if(miniMoved){
+                        flushMini()
+                        s.mini=Position.from(lastX,lastY,miniBounds.width(),miniBounds.height(),lp.width,lp.height)
+                        BrowserState.store(this@BrowserService)
+                    }
+                    val expand=pendingExpand&&s.phase==Phase.READY&&AutomationSettings.value.expandOnReady&&Picker.callback==null
+                    miniActive=false;pendingExpand=false
+                    if(!miniMoved&&e.actionMasked==MotionEvent.ACTION_UP)change(wasMode)
+                    else if(expand)change(wasMode,requestFocus=false)
+                }
+            }
+            return true
         }
         private fun dragStart(){dragX=0f;dragY=0f}
         private fun drag(dx:Float,dy:Float){
@@ -326,13 +455,12 @@ class BrowserService:Service() {
             if(s.mode==Mode.MINI)s.mini=p else s.floating=p
             layout()
         }
-        fun dispose(){downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
+        fun dispose(){root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
             chrome.disposeComposition();bubble.disposeComposition();content.removeView(web);web.destroy();owner.dispose()}
         @Composable private fun Mini(){
             val color=phaseColor(s.phase)
             Box(Modifier.fillMaxSize().background(Panel.copy(alpha=.91f),RoundedCornerShape(20.dp)).border(2.dp,color,RoundedCornerShape(20.dp))
-                .pointerInput(Unit){detectDragGestures(onDragStart={dragStart()},onDragEnd={BrowserState.store(this@BrowserService)}){c,a->c.consume();drag(a.x,a.y)}}
-                .clickable{if(s.phase==Phase.READY)s.phase=Phase.IDLE;change(wasMode)},contentAlignment=Alignment.Center){
+                .clickable{change(wasMode)},contentAlignment=Alignment.Center){
                 Column(horizontalAlignment=Alignment.CenterHorizontally){
                     Text(when(s.phase){Phase.BUSY->"…";Phase.READY->"✓";Phase.ERROR->"×";Phase.ACTION->"!";else->"◈"},fontSize=26.sp,color=color,fontWeight=FontWeight.Bold)
                     Text(if(chatHost(Uri.parse(s.url).host))"GPT" else "WEB",fontSize=9.sp,letterSpacing=1.sp,color=Color(0xFFD0D1D6))
