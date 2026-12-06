@@ -625,7 +625,7 @@ class BrowserService:Service() {
                         DropdownMenuItem(text={Text("Boyut +")},onClick={s.width=(s.width+.05f).coerceAtMost(1f);s.height=(s.height+.08f).coerceAtMost(.95f);layout();BrowserState.store(this@BrowserService)})
                         DropdownMenuItem(text={Text("Boyut −")},onClick={s.width=(s.width-.05f).coerceAtLeast(.65f);s.height=(s.height-.08f).coerceAtLeast(.35f);layout();BrowserState.store(this@BrowserService)})
                         DropdownMenuItem(text={Text("Şeffaflık")},onClick={s.opacity=if(s.opacity>.7f).55f else 1f;layout();BrowserState.store(this@BrowserService)})
-                        DropdownMenuItem(text={Text("Pencereyi kapat"),color=Color(0xFFFF8189))},onClick={menuOpen=false;remove(this@BrowserWindow)})
+                        DropdownMenuItem(text={Text("Pencereyi kapat",color=Color(0xFFFF8189))},onClick={menuOpen=false;remove(this@BrowserWindow)})
                     }}
                 }
                 if(s.progress in 1..99)LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxWidth().height(1.dp))
