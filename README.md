@@ -13,3 +13,6 @@ The signing job fails closed on missing secrets or certificate mismatch.
 Keep the original keystore and password backed up privately; never regenerate for updates.
 The final installable artifact is floating-browser-arm64-signed.
 No external signing service is used.
+
+## Window automation
+Both global settings are enabled by default and can be changed independently from the workspace settings or window menu. Outside taps minimize a floating window without intercepting the underlying app's tap. A newly confirmed ChatGPT READY phase restores the prior window mode without stealing keyboard focus; repeated READY events do not reopen a manually minimized window. The mini position and WebView are preserved. File chooser and open toolbar menus are protected from the relevant automatic transitions. Actual overlay/IME behavior needs device verification.

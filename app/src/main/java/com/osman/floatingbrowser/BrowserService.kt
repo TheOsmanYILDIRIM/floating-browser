@@ -50,7 +50,7 @@ class BrowserService:Service() {
     private lateinit var wm:WindowManager
     private lateinit var overlayContext:Context
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();overlayContext=if(Build.VERSION.SDK_INT>=30) {
+    override fun onCreate(){super.onCreate();AutomationSettings.load(this);overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
             createDisplayContext(requireNotNull(display)).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null)
         }else this
@@ -105,7 +105,9 @@ class BrowserService:Service() {
         private val root=object:FrameLayout(overlayContext){
             override fun dispatchTouchEvent(event:MotionEvent):Boolean {
                 if(event.action==MotionEvent.ACTION_OUTSIDE){
-                    if(focused){setFocus(false);layout()}
+                    val target=AutomationSettings.value.outside(s.mode,menuOpen)
+                    if(target!=null)change(target)
+                    else if(!menuOpen&&focused){setFocus(false);layout()}
                     return false
                 }
                 if(event.action==MotionEvent.ACTION_DOWN && s.mode!=Mode.MINI && !focused)focus(this@BrowserWindow)
@@ -125,6 +127,8 @@ class BrowserService:Service() {
         private var web=WebView(overlayContext)
         private var attached=false
         private var focused=false
+        private var menuOpen by mutableStateOf(false)
+        private var pickerOpen=false
         private var keyboard=0
         private var lastX=0
         private var lastY=0
@@ -198,7 +202,12 @@ class BrowserService:Service() {
                     if(raw.length>105000)return@addWebMessageListener
                     runCatching{val o=JSONObject(raw)
                         if(o.optString("kind")=="phase"){
-                            if(chatHost(origin.host)){val p=Phase.valueOf(o.getString("value"));s.phase=p}
+                            if(view===web&&chatHost(origin.host)){
+                                val p=Phase.valueOf(o.getString("value"))
+                                val target=AutomationSettings.value.completion(s.phase,p,s.mode,wasMode,pickerOpen||Picker.callback!=null)
+                                s.phase=p
+                                if(target!=null&&attached)change(target,requestFocus=false)
+                            }
                         }else {
                             if(o.optString("kind")=="begin" && SystemClock.elapsedRealtime()>maxOf(lastGesture+15000L,downloadAllowedUntil)){
                                 reply.postMessage(o.optString("ack")+"|0")
@@ -248,8 +257,8 @@ class BrowserService:Service() {
                 override fun onGeolocationPermissionsShowPrompt(origin:String,callback:GeolocationPermissions.Callback){callback.invoke(origin,false,false)}
                 override fun onShowFileChooser(view:WebView,filePathCallback:ValueCallback<Array<Uri>>,params:FileChooserParams):Boolean {
                     Picker.complete(null);Picker.callback=filePathCallback
-                    val old=s.mode;change(Mode.MINI)
-                    Picker.finished={if(attached)change(old)}
+                    val old=s.mode;pickerOpen=true;change(Mode.MINI)
+                    Picker.finished={pickerOpen=false;if(attached)change(old)}
                     runCatching{startActivity(Intent(this@BrowserService,PickerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         .putExtra("types",params.acceptTypes).putExtra("multiple",params.mode==FileChooserParams.MODE_OPEN_MULTIPLE))}
                         .onFailure{Picker.complete(null)}
@@ -281,11 +290,11 @@ class BrowserService:Service() {
             if(!focused){keyboard=0;web.clearFocus()}
             if(attached)runCatching{wm.updateViewLayout(root,lp)}
         }
-        fun change(mode:Mode){
+        fun change(mode:Mode,requestFocus:Boolean=true){
             if(mode==s.mode)return
-            if(mode==Mode.MINI){wasMode=s.mode;s.restoreMode=wasMode; (overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
+            if(mode==Mode.MINI){menuOpen=false;wasMode=s.mode;s.restoreMode=wasMode; if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
             s.mode=mode
-            if(mode==Mode.MINI)setFocus(false)else focus(this)
+            if(mode==Mode.MINI||!requestFocus)setFocus(false)else focus(this)
             layout();BrowserState.store(this@BrowserService)
         }
         fun layout(){
@@ -332,8 +341,7 @@ class BrowserService:Service() {
         }
         @Composable private fun Toolbar(){
             var address by remember(s.url){mutableStateOf(s.url)}
-            var menu by remember{mutableStateOf(false)}
-            Column(Modifier.fillMaxWidth().background(Panel).padding(horizontal=8.dp,vertical=4.dp)){
+             Column(Modifier.fillMaxWidth().background(Panel).padding(horizontal=8.dp,vertical=4.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically){
                     Box(Modifier.size(8.dp).background(phaseColor(s.phase),RoundedCornerShape(4.dp)))
                     Spacer(Modifier.width(7.dp))
@@ -357,15 +365,22 @@ class BrowserService:Service() {
                         keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Go),
                         keyboardActions=androidx.compose.foundation.text.KeyboardActions(onGo={web.loadUrl(normalizeUrl(address));web.requestFocus()}))
                     Tool("↻"){if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url)) else web.reload()}
-                    Box{Tool("⋯"){menu=true};DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                        DropdownMenuItem(text={Text("Yeni pencere")},onClick={menu=false;add(Session())})
-                        DropdownMenuItem(text={Text("Masaüstü: "+if(s.desktop)"açık" else "kapalı")},onClick={menu=false;s.desktop=!s.desktop;applyDesktop(web);web.reload();BrowserState.store(this@BrowserService)})
+                    Box{Tool("⋯"){menuOpen=true};DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false}){
+                        DropdownMenuItem(text={Text("Dışarı dokununca küçült")},trailingIcon={Text(if(AutomationSettings.value.minimizeOutside)"✓" else "○",color=Accent)},onClick={
+                            val a=AutomationSettings.value;AutomationSettings.save(this@BrowserService,a.copy(minimizeOutside=!a.minimizeOutside));menuOpen=false
+                        })
+                        DropdownMenuItem(text={Text("Yanıt bitince genişlet")},trailingIcon={Text(if(AutomationSettings.value.expandOnReady)"✓" else "○",color=Accent)},onClick={
+                            val a=AutomationSettings.value;AutomationSettings.save(this@BrowserService,a.copy(expandOnReady=!a.expandOnReady));menuOpen=false
+                        })
+                        HorizontalDivider()
+                        DropdownMenuItem(text={Text("Yeni pencere")},onClick={menuOpen=false;add(Session())})
+                        DropdownMenuItem(text={Text("Masaüstü: "+if(s.desktop)"açık" else "kapalı")},onClick={menuOpen=false;s.desktop=!s.desktop;applyDesktop(web);web.reload();BrowserState.store(this@BrowserService)})
                         DropdownMenuItem(text={Text("Yakınlaştırma +")},onClick={s.zoom=(s.zoom+10).coerceAtMost(180);web.settings.textZoom=s.zoom;BrowserState.store(this@BrowserService)})
                         DropdownMenuItem(text={Text("Yakınlaştırma −")},onClick={s.zoom=(s.zoom-10).coerceAtLeast(50);web.settings.textZoom=s.zoom;BrowserState.store(this@BrowserService)})
                         DropdownMenuItem(text={Text("Boyut +")},onClick={s.width=(s.width+.05f).coerceAtMost(1f);s.height=(s.height+.08f).coerceAtMost(.95f);layout();BrowserState.store(this@BrowserService)})
                         DropdownMenuItem(text={Text("Boyut −")},onClick={s.width=(s.width-.05f).coerceAtLeast(.65f);s.height=(s.height-.08f).coerceAtLeast(.35f);layout();BrowserState.store(this@BrowserService)})
                         DropdownMenuItem(text={Text("Şeffaflık")},onClick={s.opacity=if(s.opacity>.7f).55f else 1f;layout();BrowserState.store(this@BrowserService)})
-                        DropdownMenuItem(text={Text("Oturumlar")},onClick={menu=false;change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
+                        DropdownMenuItem(text={Text("Oturumlar")},onClick={menuOpen=false;change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
                     }}
                 }
                 if(s.progress in 1..99)LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxWidth().height(2.dp))

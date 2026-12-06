@@ -39,6 +39,7 @@ class MainActivity:ComponentActivity() {
     private var pending:String?=null
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        AutomationSettings.load(this)
         pending=intent.dataString
         setContent { FloatTheme {
             var address by remember { mutableStateOf("https://chatgpt.com/") }
@@ -65,6 +66,22 @@ class MainActivity:ComponentActivity() {
                             AssistChip(onClick={open("https://chatgpt.com/")},label={Text("ChatGPT")})
                             AssistChip(onClick={open("https://colab.research.google.com/")},label={Text("Colab")})
                             AssistChip(onClick={open("https://github.com/")},label={Text("GitHub")})
+                        }
+                    }
+                    item {
+                        Text("PENCERE AYARLARI",fontSize=11.sp,letterSpacing=2.sp,color=Color(0xFF9C9FA8))
+                        Spacer(Modifier.height(10.dp))
+                        Surface(shape=RoundedCornerShape(20.dp),color=Panel) {
+                            Column {
+                                val a=AutomationSettings.value
+                                AutomationToggle("Dışarı dokununca küçült","Pencereyi mini konumuna döndür.",a.minimizeOutside) {
+                                    AutomationSettings.save(this@MainActivity,a.copy(minimizeOutside=it))
+                                }
+                                HorizontalDivider(Modifier.padding(horizontal=16.dp),color=Color(0xFF33353B))
+                                AutomationToggle("Yanıt bitince genişlet","ChatGPT tamamlandığında son pencere boyutuna dön.",a.expandOnReady) {
+                                    AutomationSettings.save(this@MainActivity,a.copy(expandOnReady=it))
+                                }
+                            }
                         }
                     }
                     item { Text("AKTİF OTURUMLAR",fontSize=11.sp,letterSpacing=2.sp,color=Color(0xFF9C9FA8)) }
@@ -101,5 +118,16 @@ class MainActivity:ComponentActivity() {
     private fun open(url:String){if(!Settings.canDrawOverlays(this)){pending=url;requestOverlay();return};dispatch("open",url);moveTaskToBack(true)}
     private fun dispatch(action:String,url:String?=null,id:String?=null){
         startForegroundService(Intent(this,BrowserService::class.java).setAction(action).putExtra("url",url).putExtra("id",id))
+    }
+}
+
+@Composable private fun AutomationToggle(title:String,description:String,checked:Boolean,onChange:(Boolean)->Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title,fontWeight=FontWeight.Medium,fontSize=14.sp)
+            Text(description,color=Color(0xFF9C9FA8),fontSize=12.sp)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked=checked,onCheckedChange=onChange)
     }
 }

@@ -38,6 +38,28 @@ class Session(val id: String = UUID.randomUUID().toString(), start: String = "ht
     var opacity by mutableFloatStateOf(1f)
     var error by mutableStateOf("")
 }
+data class WindowAutomation(val minimizeOutside:Boolean=true,val expandOnReady:Boolean=true) {
+    fun outside(mode:Mode,menuOpen:Boolean):Mode? =
+        if(minimizeOutside && mode!=Mode.MINI && !menuOpen) Mode.MINI else null
+    fun completion(previous:Phase,next:Phase,mode:Mode,restoreMode:Mode,pickerOpen:Boolean):Mode? =
+        if(expandOnReady && previous!=Phase.READY && next==Phase.READY && mode==Mode.MINI && !pickerOpen)
+            if(restoreMode==Mode.MINI) Mode.FLOAT else restoreMode
+        else null
+}
+object AutomationSettings {
+    var value by mutableStateOf(WindowAutomation())
+        private set
+    fun load(c:Context) {
+        val p=c.getSharedPreferences("window_automation",0)
+        value=WindowAutomation(p.getBoolean("minimizeOutside",true),p.getBoolean("expandOnReady",true))
+    }
+    fun save(c:Context,next:WindowAutomation) {
+        value=next
+        c.getSharedPreferences("window_automation",0).edit()
+            .putBoolean("minimizeOutside",next.minimizeOutside)
+            .putBoolean("expandOnReady",next.expandOnReady).apply()
+    }
+}
 object BrowserState {
     val sessions = mutableStateListOf<Session>()
     fun store(c: Context) {
