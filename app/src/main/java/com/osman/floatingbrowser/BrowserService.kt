@@ -19,6 +19,11 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -52,13 +57,28 @@ class BrowserService:Service() {
     private lateinit var wm:WindowManager
     private lateinit var overlayContext:Context
     private val appearanceListener=SharedPreferences.OnSharedPreferenceChangeListener{_,_->windows.values.toList().forEach{it.applyAppearance()}}
-    private fun selectWindow(id:String){
+    private var switching=false
+    private fun recent()=orderedSessions(BrowserState.sessions.toList())
+    private fun dockHost(id:String)=!switching&&windows.isNotEmpty()&&windows.values.all{it.s.mode==Mode.MINI}&&recent().firstOrNull()?.id==id
+    private fun refreshDock(){if(!switching)windows.values.toList().forEach{it.layout()}}
+    private fun selectWindow(id:String,requestFocus:Boolean=true){
         val target=windows[id]?:return
-        windows.values.toList().filter{it!==target&&it.s.mode!=Mode.MINI}.forEach{it.change(Mode.MINI)}
-        target.activate()
+        switching=true
+        try{
+            windows.values.toList().filter{it!==target&&it.s.mode!=Mode.MINI}.forEach{it.change(Mode.MINI)}
+            target.s.lastUsed=maxOf(System.currentTimeMillis(),(recent().firstOrNull()?.lastUsed?:0L)+1)
+            target.activate(requestFocus)
+            BrowserState.store(this)
+        }finally{switching=false;refreshDock()}
+    }
+    private fun autoExpand(id:String){
+        if(windows.values.any{it.s.mode!=Mode.MINI})return
+        val host=recent().firstOrNull()?.id?.let{windows[it]}
+        if(host?.deferDockExpansion(id)==true)return
+        selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();AutomationSettings.load(this);AppearanceSettings.load(this)
+    override fun onCreate(){super.onCreate();AutomationSettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this)
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -79,25 +99,38 @@ class BrowserService:Service() {
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
         if(!Settings.canDrawOverlays(this)){stopSelf();return START_NOT_STICKY}
         when(intent?.action){
-            "open"->{if(windows.isEmpty())BrowserState.restore(this).forEach{add(it)}
+            "open"->{if(windows.isEmpty())restoreWindows()
                 add(Session(start=intent.getStringExtra("url")?:"https://chatgpt.com/"))}
-            "restore"->if(windows.isEmpty())BrowserState.restore(this).forEach{add(it)}
+            "restore"->if(windows.isEmpty())restoreWindows()
             "expand"->intent.getStringExtra("id")?.let(::selectWindow)
             "close"->windows[intent.getStringExtra("id")]?.let{remove(it)}
             "stop"->{windows.values.toList().forEach{remove(it)};stopSelf()}
-            else -> if(windows.isEmpty())BrowserState.restore(this).forEach{add(it)}
+            else -> if(windows.isEmpty())restoreWindows()
         }
         if(windows.isEmpty())stopSelf() else notifyForeground()
         return if(windows.isEmpty()) START_NOT_STICKY else START_STICKY
     }
-    private fun add(s:Session,load:Boolean=true):BrowserWindow? {
-        if(windows.size>=8){Toast.makeText(this,"En fazla 8 canlı pencere",Toast.LENGTH_SHORT).show();return null}
+    private fun restoreWindows(){
+        val restored=BrowserState.restore(this)
+        val active=orderedSessions(restored).firstOrNull{it.mode!=Mode.MINI}?.id
+        switching=true
+        try{restored.forEach{session->
+            if(session.mode!=Mode.MINI&&session.id!=active){session.restoreMode=session.mode;session.mode=Mode.MINI}
+            add(session,restoring=true)
+        }}finally{switching=false;refreshDock();BrowserState.store(this)}
+    }
+    private fun add(s:Session,load:Boolean=true,restoring:Boolean=false):BrowserWindow? {
+        if(windows.size>=MAX_LIVE_SESSIONS&&!restoring){Toast.makeText(this,"En fazla $MAX_LIVE_SESSIONS canlı pencere",Toast.LENGTH_SHORT).show();return null}
         val w=BrowserWindow(s);windows[s.id]=w;BrowserState.sessions.add(s)
-        return try{w.attach(load);BrowserState.store(this);notifyForeground();w}catch(e:Exception){
-            windows.remove(s.id);BrowserState.sessions.remove(s);w.dispose();Toast.makeText(this,"Pencere açılamadı",Toast.LENGTH_SHORT).show();null}
+        return try{
+            w.attach(load)
+            if(!restoring)selectWindow(s.id)
+            BrowserState.store(this);notifyForeground();refreshDock();w
+        }catch(e:Exception){
+            windows.remove(s.id);BrowserState.sessions.remove(s);w.dispose();refreshDock();Toast.makeText(this,"Pencere açılamadı",Toast.LENGTH_SHORT).show();null}
     }
     private fun remove(w:BrowserWindow){windows.remove(w.s.id);BrowserState.sessions.remove(w.s);w.dispose();BrowserState.store(this)
-        if(windows.isEmpty())stopSelf() else notifyForeground()}
+        if(windows.isEmpty())stopSelf() else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);windows.values.forEach{it.layout()}}
     override fun onDestroy(){getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
@@ -161,7 +194,10 @@ class BrowserService:Service() {
         private var miniTargetY=0
         private var miniBounds=Rect()
         private var miniFrameScheduled=false
-        private var pendingExpand=false
+        private var pendingDockId:String?=null
+        private var tapSessionId:String?=null
+        private var dockGeometry=DockGeometry.create(1,1,0,1,1,1)
+        private var dockShown=false
         private var lastWindow= intArrayOf()
         private val miniFrame=Runnable {miniFrameScheduled=false;flushMini()}
         private val imeCommit=Runnable {
@@ -191,7 +227,7 @@ class BrowserService:Service() {
                         }
                     }
                 }
-                root.postDelayed(this,1200)
+                root.postDelayed(this,if(chatHost(Uri.parse(v.url?:"").host))phasePollDelay(s.phase,s.mode) else 10000L)
             }
         }
         private var lastX=0
@@ -215,10 +251,11 @@ class BrowserService:Service() {
                 softInputMode=WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
                 if(Build.VERSION.SDK_INT>=30)setFitInsetsTypes(0)
             }
+        private val windowBackground=GradientDrawable().apply{setColor(0xFF101113.toInt());cornerRadius=dp(18).toFloat();setStroke(dp(1),0xFF41454E.toInt())}
         fun attach(load:Boolean){
             root.setViewTreeLifecycleOwner(owner);root.setViewTreeViewModelStoreOwner(owner);root.setViewTreeSavedStateRegistryOwner(owner)
             root.clipChildren=true;root.clipToOutline=true
-            root.background=GradientDrawable().apply{setColor(0xFF101113.toInt());cornerRadius=dp(18).toFloat();setStroke(dp(1),0xFF41454E.toInt())}
+            root.background=windowBackground
             chrome.setContent{FloatTheme{Toolbar()}}
             chrome.addOnLayoutChangeListener{_,_,_,_,_,_,_,_,_->if(s.mode==Mode.MINI)content.translationY=if(bottomBar)0f else -chrome.height.toFloat()}
             bubble.setContent{FloatTheme{Mini()}}
@@ -248,9 +285,13 @@ class BrowserService:Service() {
             }
             layout()
         }
-        fun activate(){
+        fun activate(requestFocus:Boolean=true){
             showManager(false)
-            if(s.mode==Mode.MINI)change(wasMode)else focus(this)
+            if(s.mode==Mode.MINI)change(wasMode,requestFocus)else if(requestFocus)focus(this)
+        }
+        fun deferDockExpansion(id:String):Boolean {
+            if(!miniActive)return false
+            pendingDockId=id;return true
         }
         private fun showManager(show:Boolean){
             managerOpen=show
@@ -295,10 +336,7 @@ class BrowserService:Service() {
         private fun applyPhase(p:Phase){
             val target=AutomationSettings.value.completion(s.phase,p,s.mode,wasMode,pickerOpen||Picker.callback!=null)
             s.phase=p
-            if(p!=Phase.READY)pendingExpand=false
-            if(target!=null&&attached){
-                if(miniActive)pendingExpand=true else change(target,requestFocus=false)
-            }
+            if(target!=null&&attached)autoExpand(s.id)
         }
         @Suppress("SetJavaScriptEnabled")
         private fun configureWeb(v:WebView){
@@ -420,22 +458,25 @@ class BrowserService:Service() {
         }
         fun change(mode:Mode,requestFocus:Boolean=true){
             if(mode==s.mode)return
-            root.removeCallbacks(miniFrame);miniFrameScheduled=false;miniActive=false;pendingExpand=false
+            root.removeCallbacks(miniFrame);miniFrameScheduled=false;miniActive=false;pendingDockId=null
             if(mode==Mode.MINI){menuOpen=false;showManager(false);wasMode=s.mode;s.restoreMode=wasMode; if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
             s.mode=mode
             if(mode==Mode.MINI||!requestFocus)setFocus(false)else focus(this)
-            layout();BrowserState.store(this@BrowserService)
+            layout();BrowserState.store(this@BrowserService);refreshDock()
         }
         fun layout(){
             val b=bounds();val w=b.width().coerceAtLeast(1);val h=b.height().coerceAtLeast(1)
             baseW=(w*s.width).roundToInt().coerceIn(dp(240).coerceAtMost(w),w)
             baseH=(h*s.height).roundToInt().coerceIn(dp(220).coerceAtMost(h),h)
-            val mini=dp(AppearanceSettings.value.miniSize).coerceAtMost(minOf(w,h));val mode=s.mode
-            lp.alpha=if(mode==Mode.MINI)AppearanceSettings.value.miniOpacity else 1f
+            val mode=s.mode
+            dockShown=mode==Mode.MINI&&dockHost(s.id)
+            dockGeometry=DockGeometry.create(dp(AppearanceSettings.value.miniSize),dp(26),dp(7),recent().size,w,h)
+            lp.alpha=if(dockShown)AppearanceSettings.value.miniOpacity else if(mode==Mode.MINI)0f else 1f
+            lp.flags=if(mode==Mode.MINI&&!dockShown)lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             val availH=(h-keyboard).coerceAtLeast(1)
-            val ww=when(mode){Mode.MINI->mini;Mode.FULL->w;else->baseW}
-            val hh=when(mode){Mode.MINI->mini;Mode.FULL->availH;else->baseH.coerceAtMost(availH)}
-            val xy=when(mode){Mode.MINI->s.mini.resolve(w,h,ww,hh);Mode.FULL->0 to 0;Mode.FLOAT->s.floating.resolve(w,h,baseW,baseH)}
+            val ww=when(mode){Mode.MINI->if(dockShown)dockGeometry.width else 1;Mode.FULL->w;else->baseW}
+            val hh=when(mode){Mode.MINI->if(dockShown)dockGeometry.height else 1;Mode.FULL->availH;else->baseH.coerceAtMost(availH)}
+            val xy=when(mode){Mode.MINI->BrowserState.dockPosition.resolve(w,h,ww,hh);Mode.FULL->0 to 0;Mode.FLOAT->s.floating.resolve(w,h,baseW,baseH)}
             lastX=xy.first;lastY=xy.second
             lp.width=ww;lp.height=hh;lp.x=b.left+lastX;lp.y=b.top+lastY.coerceIn(0,(if(mode==Mode.MINI)h-hh else availH-hh).coerceAtLeast(0))
             val miniW=if(wasMode==Mode.FULL)w else baseW
@@ -446,9 +487,11 @@ class BrowserService:Service() {
             if(cp.width!=cw||cp.height!=ch)content.layoutParams=FrameLayout.LayoutParams(cw,ch)
             // Retain the existing viewport and show a small live area behind the status badge.
             content.translationY=if(mode==Mode.MINI&&!bottomBar)-chrome.height.toFloat() else 0f
-            content.alpha=if(mode==Mode.MINI)1f else s.opacity
+            content.alpha=if(mode==Mode.MINI)0f else s.opacity
+            root.background=if(mode==Mode.MINI)null else windowBackground
+            root.clipToOutline=mode!=Mode.MINI
             content.importantForAccessibility=if(mode==Mode.MINI)View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-            bubble.visibility=if(mode==Mode.MINI)View.VISIBLE else View.GONE
+            bubble.visibility=if(dockShown)View.VISIBLE else View.GONE
             updateWindow()
         }
         private fun updateWindow(){
@@ -469,6 +512,7 @@ class BrowserService:Service() {
                     miniActive=true;miniMoved=false;miniPointer=e.getPointerId(0)
                     miniDownX=e.rawX;miniDownY=e.rawY;miniStartX=lp.x;miniStartY=lp.y
                     miniTargetX=lp.x;miniTargetY=lp.y;miniBounds=bounds()
+                    tapSessionId=recent().getOrNull(dockGeometry.target(e.x,e.y))?.id
                 }
                 MotionEvent.ACTION_MOVE->{
                     if(!miniActive||e.getPointerId(0)!=miniPointer)return true
@@ -485,13 +529,13 @@ class BrowserService:Service() {
                     root.removeCallbacks(miniFrame);miniFrameScheduled=false
                     if(miniMoved){
                         flushMini()
-                        s.mini=Position.from(lastX,lastY,miniBounds.width(),miniBounds.height(),lp.width,lp.height)
+                        BrowserState.dockPosition=Position.from(lastX,lastY,miniBounds.width(),miniBounds.height(),lp.width,lp.height)
                         BrowserState.store(this@BrowserService)
                     }
-                    val expand=pendingExpand&&s.phase==Phase.READY&&AutomationSettings.value.expandOnReady&&Picker.callback==null
-                    miniActive=false;pendingExpand=false
-                    if(!miniMoved&&e.actionMasked==MotionEvent.ACTION_UP)change(wasMode)
-                    else if(expand)change(wasMode,requestFocus=false)
+                    val pending=pendingDockId
+                    miniActive=false;pendingDockId=null
+                    if(!miniMoved&&e.actionMasked==MotionEvent.ACTION_UP)tapSessionId?.let{selectWindow(it)}
+                    else if(pending!=null&&windows[pending]?.s?.phase==Phase.READY&&AutomationSettings.value.expandOnReady&&Picker.callback==null)autoExpand(pending)
                 }
             }
             return true
@@ -507,65 +551,84 @@ class BrowserService:Service() {
         fun dispose(){root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
             chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();content.removeView(web);web.destroy();owner.dispose()}
         @Composable private fun Mini(){
-            val color=phaseColor(s.phase)
-            Box(Modifier.fillMaxSize().background(Panel.copy(alpha=.91f),RoundedCornerShape(20.dp)).border(2.dp,color,RoundedCornerShape(20.dp))
-                .clickable{change(wasMode)},contentAlignment=Alignment.Center){
-                Column(horizontalAlignment=Alignment.CenterHorizontally){
-                    Text(when(s.phase){Phase.BUSY->"…";Phase.READY->"✓";Phase.ERROR->"×";Phase.ACTION->"!";else->"◈"},fontSize=26.sp,color=color,fontWeight=FontWeight.Bold)
-                    Text(miniTitle(s.title),Modifier.fillMaxWidth().padding(horizontal=5.dp),
-                        fontSize=if(AppearanceSettings.value.miniSize>=90)12.sp else 9.sp,
-                        lineHeight=if(AppearanceSettings.value.miniSize>=90)13.sp else 10.sp,
-                        maxLines=2,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center,color=Color(0xFFE1E2E7))
+            val sessions=recent()
+            val current=sessions.firstOrNull()?:return
+            val appearance=AppearanceSettings.value
+            val density=LocalDensity.current
+            BoxWithConstraints(Modifier.fillMaxSize()){
+                val main=appearance.miniSize.dp.coerceAtMost(maxWidth).coerceAtMost(maxHeight)
+                val strip=(maxHeight-main).coerceAtLeast(0.dp)
+                val slot=if(sessions.size>1)maxWidth/(sessions.size-1) else 0.dp
+                val tiny=(main/5).coerceAtMost(slot).coerceAtMost(strip)
+                Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally){
+                    if(sessions.size>1)Row(Modifier.fillMaxWidth().height(strip),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
+                        val touch=with(density){dockGeometry.slot.toDp()}
+                        sessions.drop(1).forEach{other->
+                            Box(Modifier.width(touch).fillMaxHeight(),contentAlignment=Alignment.Center){
+                                Box(Modifier.size(tiny).background(Color(0xFF171A20),CircleShape).border(1.5.dp,phaseColor(other.phase),CircleShape),contentAlignment=Alignment.Center){
+                                    Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(phaseColor(other.phase),CircleShape))
+                                }
+                            }
+                        }
+                    }
+                    val shape=RoundedCornerShape(24.dp)
+                    Box(Modifier.size(main).background(Brush.verticalGradient(listOf(Color(0xFF30343D),Color(0xFF15171D))),shape)
+                        .border(1.dp,Color(0xFF555A65),shape).padding(7.dp)){
+                        Box(Modifier.align(Alignment.TopEnd).size(8.dp).background(phaseColor(current.phase),CircleShape))
+                        Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){
+                            Box(Modifier.size((main*.35f).coerceAtMost(30.dp)).background(phaseColor(current.phase).copy(alpha=.13f),CircleShape),contentAlignment=Alignment.Center){
+                                Text(when(current.phase){Phase.BUSY->"•••";Phase.READY->"✓";Phase.ACTION->"!";Phase.ERROR->"×";else->"◈"},color=phaseColor(current.phase),fontSize=if(main>=70.dp)16.sp else 12.sp,fontWeight=FontWeight.Medium)
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(miniTitle(current.title),maxLines=if(main>=70.dp)2 else 1,overflow=TextOverflow.Ellipsis,
+                                textAlign=TextAlign.Center,color=Color(0xFFF0F1F4),fontSize=if(main>=90.dp)12.sp else 9.sp,lineHeight=11.sp,fontWeight=FontWeight.Medium)
+                        }
+                    }
                 }
             }
         }
         @Composable private fun Toolbar(){
             var address by remember(s.url){mutableStateOf(s.url)}
-             Column(Modifier.fillMaxWidth().background(Panel).padding(horizontal=8.dp,vertical=4.dp)){
-                Row(verticalAlignment=Alignment.CenterVertically){
-                    Box(Modifier.size(8.dp).background(phaseColor(s.phase),RoundedCornerShape(4.dp)))
-                    Spacer(Modifier.width(7.dp))
-                    Text(s.title,Modifier.weight(1f).pointerInput(Unit){detectDragGestures(onDragStart={dragStart()},onDragEnd={BrowserState.store(this@BrowserService)}){c,a->c.consume();drag(a.x,a.y)}},maxLines=1,fontSize=13.sp,fontWeight=FontWeight.Medium)
-                    if(s.mode==Mode.FLOAT)Box(Modifier.size(28.dp).pointerInput(Unit){
-                        detectDragGestures(onDragEnd={BrowserState.store(this@BrowserService)}){c,a->
-                            c.consume()
-                            val b=bounds()
-                            s.width=(s.width+a.x/b.width().coerceAtLeast(1)).coerceIn(.65f,1f)
-                            s.height=(s.height+a.y/b.height().coerceAtLeast(1)).coerceIn(.35f,1f)
-                            layout()
+            var editing by remember{mutableStateOf(false)}
+            val shape=RoundedCornerShape(15.dp)
+            Column(Modifier.fillMaxWidth().background(Color(0xFF191B21))){
+                Row(Modifier.fillMaxWidth().height(46.dp).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically){
+                    Tool("‹"){if(web.canGoBack())web.goBack()}
+                    if(editing){
+                        BasicTextField(value=address,onValueChange={address=it},singleLine=true,
+                            modifier=Modifier.weight(1f).background(Color(0xFF292C33),shape).padding(horizontal=8.dp,vertical=8.dp),
+                            textStyle=MaterialTheme.typography.bodySmall.copy(color=Color.White),cursorBrush=SolidColor(Accent),
+                            keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Go),
+                            keyboardActions=androidx.compose.foundation.text.KeyboardActions(onGo={editing=false;web.loadUrl(normalizeUrl(address));web.requestFocus()}))
+                        Tool("↵"){editing=false;web.loadUrl(normalizeUrl(address));web.requestFocus()}
+                    }else{
+                        Row(Modifier.weight(1f).background(Color(0xFF292C33),shape)
+                            .pointerInput(Unit){detectDragGestures(onDragStart={dragStart()},onDragEnd={BrowserState.store(this@BrowserService)}){c,a->c.consume();drag(a.x,a.y)}}
+                            .clickable{editing=true}.padding(horizontal=9.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+                            Box(Modifier.size(7.dp).background(phaseColor(s.phase),CircleShape))
+                            Spacer(Modifier.width(6.dp))
+                            Text(miniTitle(s.title),Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=12.sp,fontWeight=FontWeight.Medium,color=Color(0xFFF0F1F4))
                         }
-                    },contentAlignment=Alignment.Center){Text("⤢",fontSize=17.sp,color=Accent)}
+                    }
                     Tool("▤"){showManager(!managerOpen)}
                     Tool("−"){change(Mode.MINI)}
-                    Tool(if(s.mode==Mode.FULL)"↙" else "↗"){change(if(s.mode==Mode.FULL)Mode.FLOAT else Mode.FULL)}
-                    Tool("×"){remove(this@BrowserWindow)}
-                }
-                Row(verticalAlignment=Alignment.CenterVertically){
-                    Tool("‹"){if(web.canGoBack())web.goBack()}
-                    OutlinedTextField(address,{address=it},singleLine=true,textStyle=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f).heightIn(min=48.dp),
-                        keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Go),
-                        keyboardActions=androidx.compose.foundation.text.KeyboardActions(onGo={web.loadUrl(normalizeUrl(address));web.requestFocus()}))
-                    Tool("↻"){if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url)) else web.reload()}
                     Box{Tool("⋯"){menuOpen=true};DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false}){
-                        DropdownMenuItem(text={Text("Dışarı dokununca küçült")},trailingIcon={Text(if(AutomationSettings.value.minimizeOutside)"✓" else "○",color=Accent)},onClick={
-                            val a=AutomationSettings.value;AutomationSettings.save(this@BrowserService,a.copy(minimizeOutside=!a.minimizeOutside));menuOpen=false
-                        })
-                        DropdownMenuItem(text={Text("Yanıt bitince genişlet")},trailingIcon={Text(if(AutomationSettings.value.expandOnReady)"✓" else "○",color=Accent)},onClick={
-                            val a=AutomationSettings.value;AutomationSettings.save(this@BrowserService,a.copy(expandOnReady=!a.expandOnReady));menuOpen=false
-                        })
-                        HorizontalDivider()
+                        DropdownMenuItem(text={Text("Adresi düzenle")},onClick={menuOpen=false;editing=true})
+                        DropdownMenuItem(text={Text("Yenile")},onClick={menuOpen=false;if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()})
+                        DropdownMenuItem(text={Text(if(s.mode==Mode.FULL)"Yüzen pencere" else "Tam ekran")},onClick={menuOpen=false;change(if(s.mode==Mode.FULL)Mode.FLOAT else Mode.FULL)})
                         DropdownMenuItem(text={Text("Yeni pencere")},onClick={menuOpen=false;add(Session())})
+                        DropdownMenuItem(text={Text("Oturumlar ve ayarlar")},onClick={menuOpen=false;showManager(true)})
+                        HorizontalDivider()
                         DropdownMenuItem(text={Text("Masaüstü: "+if(s.desktop)"açık" else "kapalı")},onClick={menuOpen=false;s.desktop=!s.desktop;applyDesktop(web);web.reload();BrowserState.store(this@BrowserService)})
                         DropdownMenuItem(text={Text("Yakınlaştırma +")},onClick={s.zoom=(s.zoom+10).coerceAtMost(180);web.settings.textZoom=s.zoom;BrowserState.store(this@BrowserService)})
                         DropdownMenuItem(text={Text("Yakınlaştırma −")},onClick={s.zoom=(s.zoom-10).coerceAtLeast(50);web.settings.textZoom=s.zoom;BrowserState.store(this@BrowserService)})
                         DropdownMenuItem(text={Text("Boyut +")},onClick={s.width=(s.width+.05f).coerceAtMost(1f);s.height=(s.height+.08f).coerceAtMost(.95f);layout();BrowserState.store(this@BrowserService)})
                         DropdownMenuItem(text={Text("Boyut −")},onClick={s.width=(s.width-.05f).coerceAtLeast(.65f);s.height=(s.height-.08f).coerceAtLeast(.35f);layout();BrowserState.store(this@BrowserService)})
                         DropdownMenuItem(text={Text("Şeffaflık")},onClick={s.opacity=if(s.opacity>.7f).55f else 1f;layout();BrowserState.store(this@BrowserService)})
-                        DropdownMenuItem(text={Text("Oturumlar ve ayarlar")},onClick={menuOpen=false;showManager(true)})
+                        DropdownMenuItem(text={Text("Pencereyi kapat"),color=Color(0xFFFF8189))},onClick={menuOpen=false;remove(this@BrowserWindow)})
                     }}
                 }
-                if(s.progress in 1..99)LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxWidth().height(2.dp))
-                if(s.error.isNotBlank())Text(s.error,color=phaseColor(Phase.ERROR),fontSize=10.sp,maxLines=2)
+                if(s.progress in 1..99)LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxWidth().height(1.dp))
             }
         }
         @Composable private fun ManagerPanel(){
@@ -585,8 +648,8 @@ class BrowserService:Service() {
                     }
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(7.dp)){
                         if(tab==0){
-                            Button(onClick={if(windows.size<8){showManager(false);change(Mode.MINI);add(Session())}
-                                else Toast.makeText(this@BrowserService,"En fazla 8 canlı pencere",Toast.LENGTH_SHORT).show()},modifier=Modifier.fillMaxWidth()){Text("+ Yeni ChatGPT penceresi")}
+                            Button(onClick={if(windows.size<MAX_LIVE_SESSIONS){showManager(false);change(Mode.MINI);add(Session())}
+                                else Toast.makeText(this@BrowserService,"En fazla $MAX_LIVE_SESSIONS canlı pencere",Toast.LENGTH_SHORT).show()},modifier=Modifier.fillMaxWidth()){Text("+ Yeni ChatGPT penceresi")}
                             BrowserState.sessions.toList().forEach{session->
                                 Surface(shape=RoundedCornerShape(12.dp),color=Panel){
                                     Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically){
@@ -615,7 +678,7 @@ class BrowserService:Service() {
             }
         }
         @Composable private fun Tool(symbol:String,action:()->Unit){
-            Box(Modifier.size(38.dp).clickable(onClick=action),contentAlignment=Alignment.Center){Text(symbol,fontSize=22.sp,color=Accent)}
+            Box(Modifier.width(34.dp).height(44.dp).clickable(onClick=action),contentAlignment=Alignment.Center){Text(symbol,fontSize=22.sp,color=Accent)}
         }
     }
 }

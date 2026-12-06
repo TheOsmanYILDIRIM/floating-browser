@@ -31,6 +31,7 @@ class Session(val id: String = UUID.randomUUID().toString(), start: String = "ht
     var title by mutableStateOf("ChatGPT")
     var mode by mutableStateOf(Mode.FLOAT)
     var restoreMode=Mode.FLOAT
+    var lastUsed by mutableLongStateOf(0L)
     var phase by mutableStateOf(Phase.UNKNOWN)
     var progress by mutableIntStateOf(0)
     var mini = Position(1f,.35f)
@@ -83,22 +84,50 @@ object AppearanceSettings {
     }
 }
 fun miniTitle(title:String):String = title.trim().replace(Regex("(?i)\\s+[-–—|]\\s+ChatGPT$"),"").ifBlank{"Tarayıcı"}
+const val MAX_LIVE_SESSIONS=4
+fun orderedSessions(sessions:List<Session>):List<Session> = sessions.sortedByDescending{it.lastUsed}
+fun phasePollDelay(phase:Phase,mode:Mode):Long = when {
+    phase==Phase.BUSY || phase==Phase.ACTION -> 1200L
+    mode!=Mode.MINI -> 1800L
+    phase==Phase.UNKNOWN -> 2400L
+    else -> 5000L
+}
+data class DockGeometry(val main:Int,val slot:Int,val strip:Int,val width:Int,val height:Int,val count:Int) {
+    fun target(x:Float,y:Float):Int {
+        if(count<=1||y>=strip)return 0
+        return (1+((x-(width-(count-1)*slot)/2f)/slot).toInt()).coerceIn(1,count-1)
+    }
+    companion object {
+        fun create(main:Int,minSlot:Int,gap:Int,count:Int,maxWidth:Int,maxHeight:Int):DockGeometry {
+            val n=count.coerceAtLeast(1)
+            val m=main.coerceIn(1,minOf(maxWidth,maxHeight).coerceAtLeast(1))
+            val slot=maxOf(m/5+gap,minSlot).coerceAtMost((maxWidth/(n-1).coerceAtLeast(1)).coerceAtLeast(1))
+            val strip=if(n>1)minOf(slot,(maxHeight-m).coerceAtLeast(0))else 0
+            return DockGeometry(m,slot,strip,maxOf(m,(n-1)*slot).coerceAtMost(maxWidth),m+strip,n)
+        }
+    }
+}
 object BrowserState {
     val sessions = mutableStateListOf<Session>()
+    var dockPosition=Position(1f,.35f)
+    fun loadDock(c:Context){
+        val p=c.getSharedPreferences("sessions",0)
+        dockPosition=Position(p.getFloat("dockX",1f),p.getFloat("dockY",.35f))
+    }
     fun store(c: Context) {
         val a = JSONArray()
         sessions.forEach { s -> a.put(JSONObject().apply {
-            put("id",s.id); put("url",s.url); put("title",s.title); put("mode",s.mode.name); put("restoreMode",s.restoreMode.name)
+            put("lastUsed",s.lastUsed);put("id",s.id); put("url",s.url); put("title",s.title); put("mode",s.mode.name); put("restoreMode",s.restoreMode.name)
             put("mx",s.mini.x);put("my",s.mini.y);put("fx",s.floating.x);put("fy",s.floating.y)
             put("w",s.width);put("h",s.height);put("zoom",s.zoom);put("desktop",s.desktop);put("opacity",s.opacity)
         }) }
-        c.getSharedPreferences("sessions",0).edit().putString("items",a.toString()).apply()
+        c.getSharedPreferences("sessions",0).edit().putString("items",a.toString()).putFloat("dockX",dockPosition.x).putFloat("dockY",dockPosition.y).apply()
     }
     fun restore(c: Context): List<Session> = runCatching {
         val a=JSONArray(c.getSharedPreferences("sessions",0).getString("items","[]"))
         (0 until a.length()).map { i -> val o=a.getJSONObject(i)
             Session(o.getString("id"),o.getString("url")).apply {
-                title=o.optString("title","ChatGPT"); mode=Mode.valueOf(o.optString("mode","MINI"))
+                lastUsed=o.optLong("lastUsed",0L);title=o.optString("title","ChatGPT"); mode=Mode.valueOf(o.optString("mode","MINI"))
                 restoreMode=Mode.valueOf(o.optString("restoreMode","FLOAT")).let{if(it==Mode.MINI)Mode.FLOAT else it}
                 mini=Position(o.optDouble("mx",1.0).toFloat(),o.optDouble("my",.35).toFloat())
                 floating=Position(o.optDouble("fx",.5).toFloat(),o.optDouble("fy",.4).toFloat())
