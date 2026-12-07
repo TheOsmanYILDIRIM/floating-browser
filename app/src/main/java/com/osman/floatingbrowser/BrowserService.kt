@@ -289,7 +289,10 @@ class BrowserService:Service() {
             fileCallback=null;pickerOpen=false
             Picker.cancel(s.id)
             deliveringBatch?.delete();deliveringBatch=null
-            if(cb!=null)runCatching{cb.onReceiveValue(null)}
+            if(cb!=null){
+                runCatching{cb.onReceiveValue(null)}
+                if(attached&&!shuttingDown)refreshDock()
+            }
         }
         private fun releaseUploadFiles(){
             uploadedBatches.forEach{it.delete()}

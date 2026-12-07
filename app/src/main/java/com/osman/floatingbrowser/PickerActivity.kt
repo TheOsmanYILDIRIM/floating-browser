@@ -115,16 +115,16 @@ object Picker {
                     throw SecurityException("missing read grant")
                 var display:String?=null
                 var size:Long?=null
-                resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE),null,null,null)?.use{c->
+                runCatching { resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE),null,null,null)?.use{c->
                     if(c.moveToFirst()){
                         val n=c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         val z=c.getColumnIndex(OpenableColumns.SIZE)
                         if(n>=0&&!c.isNull(n))display=c.getString(n)
                         if(z>=0&&!c.isNull(z))size=c.getLong(z).takeIf{it>=0}
                     }
-                }
+                } }
                 if(size!=null&&!UploadPolicy.acceptsBytes(total,size!!))throw UploadLimitException()
-                val suffix=MimeTypeMap.getSingleton().getExtensionFromMimeType(resolver.getType(uri))
+                val suffix=runCatching{resolver.getType(uri)?.let{MimeTypeMap.getSingleton().getExtensionFromMimeType(it)}}.getOrNull()
                 var name=UploadPolicy.safeName(display,"file-"+(index+1))
                 if(!name.contains('.')&&!suffix.isNullOrBlank())name+="."+suffix
                 val item=File(dir,index.toString())
