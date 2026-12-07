@@ -183,11 +183,16 @@ class BrowserService:Service() {
     inner class BrowserWindow(val s:Session) {
         private val owner=WindowOwner()
         private val root=object:FrameLayout(overlayContext){
+            override fun startActionModeForChild(originalView:View,callback:ActionMode.Callback):ActionMode? =
+                beginSelectionMode(originalView,callback,ActionMode.TYPE_PRIMARY)
+            override fun startActionModeForChild(originalView:View,callback:ActionMode.Callback,type:Int):ActionMode? =
+                beginSelectionMode(originalView,callback,type)
             override fun dispatchTouchEvent(event:MotionEvent):Boolean {
                 if(MediaPermissionFlow.current!=null)return false
                 if(event.action==MotionEvent.ACTION_OUTSIDE){
                     // IME windows sit above overlays; an outside event can be a keyboard tap.
                     if(keyboard>0 || imeVisible())return false
+                    if(selectionMode!=null||linkMenu!=null){closeContextMenus();return false}
                     val target=AutomationSettings.value.outside(s.mode,menuOpen)
                     if(target!=null)change(target)
                     else if(!menuOpen&&focused){setFocus(false);layout()}
@@ -199,7 +204,8 @@ class BrowserService:Service() {
             }
             override fun dispatchKeyEvent(event:KeyEvent):Boolean {
                 if(event.keyCode==KeyEvent.KEYCODE_BACK && event.action==KeyEvent.ACTION_UP && s.mode!=Mode.MINI && keyboard==0){
-                    if(managerOpen)showManager(false)else if(web.canGoBack())web.goBack()else change(Mode.MINI)
+                    if(selectionMode!=null||linkMenu!=null)closeContextMenus()
+                    else if(managerOpen)showManager(false)else if(web.canGoBack())web.goBack()else change(Mode.MINI)
                     return true
                 }
                 return super.dispatchKeyEvent(event)
@@ -214,6 +220,62 @@ class BrowserService:Service() {
         private var pageEpoch=0L
         private var pollPending=false
         private var web=WebView(overlayContext)
+        private var selectionMode:OverlaySelectionMode?=null
+        private var linkMenu:View?=null
+        private var popupSource:String?=null
+        private var popupParentId:String?=null
+        private var popupRouting=false
+        private fun beginSelectionMode(anchor:View,callback:ActionMode.Callback,type:Int):ActionMode? {
+            if(s.mode==Mode.MINI||!attached)return null
+            closeContextMenus()
+            val mode=OverlaySelectionMode(root,anchor,callback,type,bottomBar){finished->
+                if(selectionMode===finished)selectionMode=null
+            }
+            selectionMode=mode
+            if(!mode.start()){if(selectionMode===mode)selectionMode=null;return null}
+            return mode
+        }
+        private fun closeContextMenus(){
+            selectionMode?.finish();selectionMode=null
+            linkMenu?.let{root.removeView(it)};linkMenu=null
+        }
+        private fun copyLink(url:String){
+            val clipboard=getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Bağlantı",url))
+            Toast.makeText(this@BrowserService,"Bağlantı kopyalandı",Toast.LENGTH_SHORT).show()
+        }
+        private fun showLinkMenu(url:String){
+            closeContextMenus()
+            val panel=ContextMenuPanel(root,web,bottomBar)
+            panel.addAction("Tarayıcıda aç"){closeContextMenus();openExternal(url)}
+            panel.addAction("Bağlantıyı kopyala"){closeContextMenus();copyLink(url)}
+            panel.addAction("İptal"){closeContextMenus()}
+            linkMenu=panel.show()
+        }
+        private fun openExternal(url:String):Boolean {
+            if(!ExternalBrowser.open(this@BrowserService,url)){
+                Toast.makeText(this@BrowserService,"Uygun tarayıcı bulunamadı.",Toast.LENGTH_LONG).show()
+                return false
+            }
+            closeContextMenus()
+            if(s.mode!=Mode.MINI)change(Mode.MINI)
+            return true
+        }
+        private fun routePopup(url:String):Boolean {
+            val source=popupSource?:return false
+            if(popupRouting)return true
+            if(url=="about:blank")return false
+            if(!NavigationPolicy.external(source,url,true)){popupSource=null;popupParentId=null;return false}
+            popupRouting=true
+            web.stopLoading()
+            val parent=popupParentId?.let{windows[it]}
+            val opened=(parent?:this).openExternal(url)
+            root.post {
+                if(windows[s.id]===this@BrowserWindow)remove(this@BrowserWindow)
+                if(!opened&&parent!=null&&windows[parent.s.id]===parent)selectWindow(parent.s.id)
+            }
+            return true
+        }
         private var attached=false
         private var focused=false
         private var menuOpen by mutableStateOf(false)
@@ -345,7 +407,7 @@ class BrowserService:Service() {
         private fun showManager(show:Boolean){
             managerOpen=show
             manager.visibility=if(show&&s.mode!=Mode.MINI)View.VISIBLE else View.GONE
-            if(show){menuOpen=false;web.clearFocus()}
+            if(show){closeContextMenus();menuOpen=false;web.clearFocus()}
         }
         private fun imeVisible():Boolean = Build.VERSION.SDK_INT>=30&&root.rootWindowInsets?.isVisible(AndroidInsets.Type.ime())==true
         private fun scheduleIme(){
@@ -519,14 +581,20 @@ class BrowserService:Service() {
             v.webViewClient=object:WebViewClient(){
                 override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean {
                     val u=request.url
-                    if(u.scheme=="https")return false
+                    if(!request.isForMainFrame)return u.scheme !in setOf("http","https","about","blob","data")
+                    if(routePopup(u.toString()))return true
+                    if(NavigationPolicy.external(view.url?:s.url,u.toString(),request.hasGesture())){
+                        // Never replace the current live chat, even if no browser is installed.
+                        openExternal(u.toString());return true
+                    }
+                    if(u.scheme=="https"||u.toString()=="about:blank")return false
                     if(u.scheme=="http"){view.loadUrl("https://"+u.toString().substringAfter("://"));return true}
-                    if(request.isForMainFrame&&request.hasGesture()&&u.scheme in setOf("mailto","tel")){
+                    if(request.hasGesture()&&u.scheme in setOf("mailto","tel")){
                         runCatching{startActivity(Intent(Intent.ACTION_VIEW,u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;closeContextMenus();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)}}
                 override fun onPageFinished(view:WebView,url:String?){
                     if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)
@@ -538,7 +606,7 @@ class BrowserService:Service() {
                 }
                 override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
                     if(view!==web)return true
-                    cancelMediaRequest();mediaApproved.clear();pageEpoch++;pollPending=false;content.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
+                    closeContextMenus();cancelMediaRequest();mediaApproved.clear();pageEpoch++;pollPending=false;content.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
                     web=WebView(overlayContext);configureWeb(web);content.addView(web,if(bottomBar)0 else content.childCount,LinearLayout.LayoutParams(-1,0,1f));return true
                 }
             }
@@ -550,7 +618,17 @@ class BrowserService:Service() {
                 }
                 override fun onCreateWindow(view:WebView,isDialog:Boolean,isUserGesture:Boolean,resultMsg:Message):Boolean{
                     if(!isUserGesture)return false
-                    val child=add(Session(start="https://chatgpt.com/"),false)?:return false
+                    val source=view.url?:s.url
+                    val hit=view.hitTestResult
+                    val target=hit?.extra
+                    if(hit?.type==WebView.HitTestResult.SRC_ANCHOR_TYPE&&target!=null&&NavigationPolicy.external(source,target,true)){
+                        openExternal(target)
+                        return false
+                    }
+                    // Unknown popup target: preserve internal sign-in/popups and route external URLs
+                    // on their first main-frame navigation rather than consuming a live session.
+                    val child=add(Session(start=source),false)?:return false
+                    child.popupSource=source;child.popupParentId=s.id
                     (resultMsg.obj as WebView.WebViewTransport).webView=child.web;resultMsg.sendToTarget();return true
                 }
                 override fun onCloseWindow(window:WebView){remove(this@BrowserWindow)}
@@ -577,6 +655,14 @@ class BrowserService:Service() {
                     v.evaluateJavascript("window.__floatingDownload && window.__floatingDownload("+JSONObject.quote(url)+","+JSONObject.quote(name)+")",null)
                 }else downloads.http(url,ua,disp,mime)
             }
+            v.isLongClickable=true
+            v.setOnLongClickListener{
+                val hit=v.hitTestResult
+                val url=hit?.extra
+                if(hit?.type==WebView.HitTestResult.SRC_ANCHOR_TYPE&&url!=null&&NavigationPolicy.webUrl(url)){
+                    showLinkMenu(url);true
+                }else false // Chromium retains native selection handles and editing callbacks.
+            }
             v.setOnTouchListener{_,event->if(event.action==MotionEvent.ACTION_DOWN){lastGesture=SystemClock.elapsedRealtime();if(!focused)focus(this)};false}
         }
         private fun applyDesktop(v:WebView){
@@ -601,7 +687,7 @@ class BrowserService:Service() {
         }
         fun change(mode:Mode,requestFocus:Boolean=true){
             if(mode==s.mode)return
-            if(mode==Mode.MINI)cancelMediaRequest()
+            if(mode==Mode.MINI){closeContextMenus();cancelMediaRequest()}
             root.removeCallbacks(miniFrame);miniFrameScheduled=false;miniActive=false;pendingDockId=null
             if(mode==Mode.MINI){menuOpen=false;showManager(false);wasMode=s.mode;s.restoreMode=wasMode; if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
             s.mode=mode
@@ -694,7 +780,7 @@ class BrowserService:Service() {
             if(s.mode==Mode.MINI)s.mini=p else s.floating=p
             layout()
         }
-        fun dispose(){cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
+        fun dispose(){closeContextMenus();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
             chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();content.removeView(web);web.destroy();clearCaptureTypes(s.id);owner.dispose()}
         @Composable private fun Mini(){
             val sessions=recent()
@@ -760,6 +846,7 @@ class BrowserService:Service() {
                     Tool("−"){change(Mode.MINI)}
                     Box{Tool("⋯"){menuOpen=true};DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false}){
                         DropdownMenuItem(text={Text("Adresi düzenle")},onClick={menuOpen=false;editing=true})
+                        DropdownMenuItem(text={Text("Tarayıcıda aç")},onClick={menuOpen=false;openExternal(s.url)})
                         DropdownMenuItem(text={Text("Yenile")},onClick={menuOpen=false;if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()})
                         DropdownMenuItem(text={Text(if(s.mode==Mode.FULL)"Yüzen pencere" else "Tam ekran")},onClick={menuOpen=false;change(if(s.mode==Mode.FULL)Mode.FLOAT else Mode.FULL)})
                         DropdownMenuItem(text={Text("Yeni pencere")},onClick={menuOpen=false;add(Session())})
