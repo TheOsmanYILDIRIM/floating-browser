@@ -22,7 +22,10 @@
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
             <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="https"/><data android:scheme="http"/></intent-filter>
         </activity>
-        <activity android:name=".PickerActivity" android:exported="false" android:theme="@style/PickerTheme"/>
+        <activity android:name=".PickerActivity" android:exported="false" android:excludeFromRecents="true" android:theme="@style/AppTheme"/>
+        <provider android:name=".UploadFileProvider" android:authorities="${applicationId}.uploads" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/upload_paths"/>
+        </provider>
         <activity android:name=".MediaPermissionActivity" android:exported="false" android:excludeFromRecents="true" android:theme="@style/AppTheme"/>
         <service android:name=".BrowserService" android:exported="false" android:foregroundServiceType="specialUse|microphone|camera">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started visible floating browser sessions and active webpage response monitoring"/>

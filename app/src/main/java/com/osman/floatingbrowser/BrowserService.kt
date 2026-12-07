@@ -97,7 +97,7 @@ class BrowserService:Service() {
         }finally{switching=false;refreshDock()}
     }
     private fun autoExpand(id:String){
-        if(MediaPermissionFlow.current!=null||windows.values.any{it.s.mode!=Mode.MINI})return
+        if(MediaPermissionFlow.current!=null||Picker.active||windows.values.any{it.s.mode!=Mode.MINI})return
         val host=recent().firstOrNull()?.id?.let{windows[it]}
         if(host?.deferDockExpansion(id)==true)return
         selectWindow(id,false)
@@ -170,7 +170,7 @@ class BrowserService:Service() {
         if(windows.isEmpty())stopSelf() else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);windows.values.forEach{it.layout()}}
-    override fun onDestroy(){shuttingDown=true;MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){shuttingDown=true;Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -188,10 +188,11 @@ class BrowserService:Service() {
             override fun startActionModeForChild(originalView:View,callback:ActionMode.Callback,type:Int):ActionMode? =
                 beginSelectionMode(originalView,callback,type)
             override fun dispatchTouchEvent(event:MotionEvent):Boolean {
-                if(MediaPermissionFlow.current!=null)return false
+                if(MediaPermissionFlow.current!=null||Picker.active)return false
                 if(event.action==MotionEvent.ACTION_OUTSIDE){
                     // IME windows sit above overlays; an outside event can be a keyboard tap.
                     if(keyboard>0 || imeVisible())return false
+                    if(pickerOpen)return false
                     if(selectionMode!=null||linkMenu!=null){closeContextMenus();return false}
                     val target=AutomationSettings.value.outside(s.mode,menuOpen)
                     if(target!=null)change(target)
@@ -280,6 +281,51 @@ class BrowserService:Service() {
         private var focused=false
         private var menuOpen by mutableStateOf(false)
         private var pickerOpen=false
+        private var fileCallback:ValueCallback<Array<Uri>>?=null
+        private var deliveringBatch:UploadBatch?=null
+        private val uploadedBatches=mutableListOf<UploadBatch>()
+        private fun cancelFilePicker(){
+            val cb=fileCallback
+            fileCallback=null;pickerOpen=false
+            Picker.cancel(s.id)
+            deliveringBatch?.delete();deliveringBatch=null
+            if(cb!=null)runCatching{cb.onReceiveValue(null)}
+        }
+        private fun releaseUploadFiles(){
+            uploadedBatches.forEach{it.delete()}
+            uploadedBatches.clear()
+        }
+        private fun deliverFiles(view:WebView,epoch:Long,callback:ValueCallback<Array<Uri>>,batch:UploadBatch?){
+            if(fileCallback!==callback){batch?.delete();return}
+            deliveringBatch=batch
+            if(shuttingDown||!attached||view!==web||epoch!=pageEpoch){
+                cancelFilePicker();return
+            }
+            // The original WebView stays expanded. Restore its overlay after the picker
+            // Activity, then let Chromium receive stable private content URIs.
+            refreshDock()
+            val deadline=SystemClock.elapsedRealtime()+1800L
+            val complete=object:Runnable {
+                override fun run(){
+                    if(fileCallback!==callback)return
+                    if(!attached||view!==web||epoch!=pageEpoch||s.mode==Mode.MINI){
+                        cancelFilePicker();return
+                    }
+                    if(batch!=null&&!root.hasWindowFocus()&&SystemClock.elapsedRealtime()<deadline){
+                        root.postDelayed(this,80);return
+                    }
+                    pickerOpen=false;fileCallback=null;deliveringBatch=null
+                    if(batch!=null)uploadedBatches.add(batch)
+                    runCatching{callback.onReceiveValue(batch?.uris)}
+                        .onFailure{
+                            if(batch!=null){uploadedBatches.remove(batch);batch.delete()}
+                            Toast.makeText(this@BrowserService,"Dosya WebView'a aktarılamadı.",Toast.LENGTH_LONG).show()
+                        }
+                    refreshDock()
+                }
+            }
+            root.postDelayed(complete,120)
+        }
         private var mediaRequest:PermissionRequest?=null
         private var mediaGrantRollback:(()->Unit)?=null
         private val mediaApproved=mutableSetOf<String>()
@@ -445,7 +491,7 @@ class BrowserService:Service() {
             }
         }
         private fun applyPhase(p:Phase){
-            val target=AutomationSettings.value.completion(s.phase,p,s.mode,wasMode,pickerOpen||Picker.callback!=null)
+            val target=AutomationSettings.value.completion(s.phase,p,s.mode,wasMode,pickerOpen||Picker.active)
             s.phase=p
             if(target!=null&&attached)autoExpand(s.id)
         }
@@ -466,7 +512,7 @@ class BrowserService:Service() {
             val origin=MediaPolicy.origin(request.origin.toString())
             val current=MediaPolicy.origin(v.url?:"")
             if(!attached||v!==web||s.mode==Mode.MINI||!focused||managerOpen||pickerOpen||
-                mediaRequest!=null||MediaPermissionFlow.current!=null||Picker.callback!=null||
+                mediaRequest!=null||MediaPermissionFlow.current!=null||Picker.active||
                 permissions==null||origin==null||origin!=current){
                 request.deny()
                 if(attached&&s.mode!=Mode.MINI)mediaError("SITE_REQUEST_DENIED")
@@ -594,7 +640,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;closeContextMenus();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)}}
                 override fun onPageFinished(view:WebView,url:String?){
                     if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)
@@ -606,7 +652,7 @@ class BrowserService:Service() {
                 }
                 override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
                     if(view!==web)return true
-                    closeContextMenus();cancelMediaRequest();mediaApproved.clear();pageEpoch++;pollPending=false;content.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
+                    closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();pageEpoch++;pollPending=false;content.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
                     web=WebView(overlayContext);configureWeb(web);content.addView(web,if(bottomBar)0 else content.childCount,LinearLayout.LayoutParams(-1,0,1f));return true
                 }
             }
@@ -636,13 +682,25 @@ class BrowserService:Service() {
                 override fun onPermissionRequestCanceled(request:PermissionRequest){cancelMediaRequest(request,true)}
                 override fun onGeolocationPermissionsShowPrompt(origin:String,callback:GeolocationPermissions.Callback){callback.invoke(origin,false,false)}
                 override fun onShowFileChooser(view:WebView,filePathCallback:ValueCallback<Array<Uri>>,params:FileChooserParams):Boolean {
-                    if(MediaPermissionFlow.current!=null){filePathCallback.onReceiveValue(null);return true}
-                    Picker.complete(null);Picker.callback=filePathCallback
-                    val old=s.mode;pickerOpen=true;change(Mode.MINI)
-                    Picker.finished={pickerOpen=false;if(attached)change(old)}
-                    runCatching{startActivity(Intent(this@BrowserService,PickerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        .putExtra("types",params.acceptTypes).putExtra("multiple",params.mode==FileChooserParams.MODE_OPEN_MULTIPLE))}
-                        .onFailure{Picker.complete(null)}
+                    if(!attached||view!==web||s.mode==Mode.MINI||managerOpen||pickerOpen||Picker.active||
+                        MediaPermissionFlow.current!=null||params.mode !in setOf(FileChooserParams.MODE_OPEN,FileChooserParams.MODE_OPEN_MULTIPLE)){
+                        filePathCallback.onReceiveValue(null);return true
+                    }
+                    closeContextMenus();menuOpen=false
+                    pickerOpen=true;fileCallback=filePathCallback
+                    val epoch=pageEpoch
+                    val ticket=Picker.begin(s.id){batch->deliverFiles(view,epoch,filePathCallback,batch)}
+                    if(ticket==null){cancelFilePicker();return true}
+                    runCatching{
+                        (overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)
+                        startActivity(Intent(this@BrowserService,PickerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            .putExtra("ticket",ticket).putExtra("types",params.acceptTypes)
+                            .putExtra("multiple",params.mode==FileChooserParams.MODE_OPEN_MULTIPLE))
+                        refreshDock()
+                    }.onFailure{
+                        cancelFilePicker();refreshDock()
+                        Toast.makeText(this@BrowserService,"Dosya seçici açılamadı.",Toast.LENGTH_LONG).show()
+                    }
                     return true
                 }
             }
@@ -687,7 +745,7 @@ class BrowserService:Service() {
         }
         fun change(mode:Mode,requestFocus:Boolean=true){
             if(mode==s.mode)return
-            if(mode==Mode.MINI){closeContextMenus();cancelMediaRequest()}
+            if(mode==Mode.MINI){closeContextMenus();cancelFilePicker();cancelMediaRequest()}
             root.removeCallbacks(miniFrame);miniFrameScheduled=false;miniActive=false;pendingDockId=null
             if(mode==Mode.MINI){menuOpen=false;showManager(false);wasMode=s.mode;s.restoreMode=wasMode; if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
             s.mode=mode
@@ -701,7 +759,7 @@ class BrowserService:Service() {
             val mode=s.mode
             dockShown=mode==Mode.MINI&&dockHost(s.id)
             dockGeometry=DockGeometry.create(dp(AppearanceSettings.value.miniSize),dp(26),dp(7),recent().size,w,h)
-            val permissionUi=MediaPermissionFlow.current!=null
+            val permissionUi=MediaPermissionFlow.current!=null||Picker.active
             lp.alpha=if(permissionUi)0f else if(dockShown)AppearanceSettings.value.miniOpacity else if(mode==Mode.MINI)0f else 1f
             lp.flags=if(permissionUi||mode==Mode.MINI&&!dockShown)lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             lp.flags=if(permissionUi||!focused||mode==Mode.MINI)lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
@@ -767,7 +825,7 @@ class BrowserService:Service() {
                     val pending=pendingDockId
                     miniActive=false;pendingDockId=null
                     if(!miniMoved&&e.actionMasked==MotionEvent.ACTION_UP)tapSessionId?.let{selectWindow(it)}
-                    else if(pending!=null&&windows[pending]?.s?.phase==Phase.READY&&AutomationSettings.value.expandOnReady&&Picker.callback==null)autoExpand(pending)
+                    else if(pending!=null&&windows[pending]?.s?.phase==Phase.READY&&AutomationSettings.value.expandOnReady&&!Picker.active)autoExpand(pending)
                 }
             }
             return true
@@ -780,8 +838,8 @@ class BrowserService:Service() {
             if(s.mode==Mode.MINI)s.mini=p else s.floating=p
             layout()
         }
-        fun dispose(){closeContextMenus();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
-            chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();content.removeView(web);web.destroy();clearCaptureTypes(s.id);owner.dispose()}
+        fun dispose(){closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
+            chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();content.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
         @Composable private fun Mini(){
             val sessions=recent()
             val current=sessions.firstOrNull()?:return
