@@ -33,7 +33,11 @@ object ExternalBrowser {
         val probe=Intent(Intent.ACTION_VIEW,Uri.parse("https://example.invalid/")).addCategory(Intent.CATEGORY_BROWSABLE)
         val browserMain=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)
         val browserPackages=(pm.queryIntentActivities(browserMain,0).map{it.activityInfo.packageName}+
-            pm.queryIntentActivities(probe,PackageManager.MATCH_DEFAULT_ONLY).filter{it.handleAllWebDataURI}.map{it.activityInfo.packageName})
+            pm.queryIntentActivities(probe,PackageManager.MATCH_DEFAULT_ONLY).map{it.activityInfo.packageName}.filter{pkg->
+                // A generic HTTPS handler must also resolve a second unrelated domain.
+                Intent(Intent.ACTION_VIEW,Uri.parse("https://example.org/")).addCategory(Intent.CATEGORY_BROWSABLE)
+                    .setPackage(pkg).resolveActivity(pm)!=null
+            })
             .distinct().filter{it!=context.packageName}
         val preferred=pm.resolveActivity(probe,PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
         val candidates=browserPackages.map{pkg->
