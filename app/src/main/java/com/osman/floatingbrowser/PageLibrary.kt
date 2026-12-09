@@ -34,21 +34,6 @@ import java.io.File
 import java.net.URI
 import java.util.Locale
 
-object PageZoom {
-    const val MIN=50
-    const val MAX=200
-    fun clamp(value:Int)=value.coerceIn(MIN,MAX)
-    // CSS zoom scales images, controls, boxes and text together, including zoom-out.
-    // Preserve the site's own inline zoom and restore it at 100%.
-    fun script(value:Int):String = """(()=>{const root=document.documentElement;if(!root)return;
-      const pct=${clamp(value)};
-      if(pct===100){const old=window.__fbZoomOriginal;if(old&&old.root===root){
-        if(old.value)root.style.setProperty('zoom',old.value,old.priority);else root.style.removeProperty('zoom');
-        delete window.__fbZoomOriginal;}return;}
-      if(!window.__fbZoomOriginal||window.__fbZoomOriginal.root!==root)window.__fbZoomOriginal={root,value:root.style.getPropertyValue('zoom'),priority:root.style.getPropertyPriority('zoom')};
-      root.style.setProperty('zoom',String(pct/100),'important');
-    })()"""
-}
 object LibraryPolicy {
     const val MAX_HISTORY=300
     const val MAX_FAVORITES=500

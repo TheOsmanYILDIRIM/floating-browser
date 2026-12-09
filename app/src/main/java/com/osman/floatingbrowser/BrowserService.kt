@@ -228,14 +228,12 @@ class BrowserService:Service() {
         private var pageEpoch=0L
         private var pollPending=false
         private var web=WebView(overlayContext)
+        private val pageViewport=ZoomViewport(overlayContext)
         private var archiveSaving by mutableStateOf(false)
         private fun setPageZoom(percent:Int){
             s.zoom=PageZoom.clamp(percent)
-            applyPageZoom(web)
+            pageViewport.setPageZoom(s.zoom)
             BrowserState.store(this@BrowserService)
-        }
-        private fun applyPageZoom(view:WebView){
-            if(view===web)view.evaluateJavascript(PageZoom.script(s.zoom),null)
         }
         private fun saveCurrentPage(){
             val url=web.url?:return
@@ -459,7 +457,9 @@ class BrowserService:Service() {
             bubble.setContent{FloatTheme{Mini()}}
             content.addView(chrome,LinearLayout.LayoutParams(-1,-2))
             configureWeb(web)
-            content.addView(web,LinearLayout.LayoutParams(-1,0,1f))
+            pageViewport.addView(web,FrameLayout.LayoutParams(-1,-1))
+            pageViewport.setPageZoom(s.zoom)
+            content.addView(pageViewport,LinearLayout.LayoutParams(-1,0,1f))
             root.addView(content,FrameLayout.LayoutParams(1,1))
             manager.setContent{FloatTheme{ManagerPanel()}}
             manager.visibility=View.GONE
@@ -686,13 +686,11 @@ class BrowserService:Service() {
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         s.url=url;BrowserState.store(this@BrowserService)
                         PageLibrary.visit(this@BrowserService,url,view.title.orEmpty())
-                        applyPageZoom(view)
                     }
                 }
                 override fun onPageFinished(view:WebView,url:String?){
                     if(view===web&&url?.startsWith("https://")==true&&view.url==url&&!popupRouting){s.url=url;BrowserState.store(this@BrowserService)
                         PageLibrary.visit(this@BrowserService,url,view.title.orEmpty())
-                        applyPageZoom(view)
                         if(supportedBridge(Uri.parse(url)))view.evaluateJavascript(script,null)
                     };CookieManager.getInstance().flush()
                 }
@@ -701,8 +699,8 @@ class BrowserService:Service() {
                 }
                 override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
                     if(view!==web)return true
-                    closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();pageEpoch++;pollPending=false;content.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
-                    web=WebView(overlayContext);configureWeb(web);content.addView(web,if(bottomBar)0 else content.childCount,LinearLayout.LayoutParams(-1,0,1f));return true
+                    closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();pageEpoch++;pollPending=false;pageViewport.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
+                    web=WebView(overlayContext);configureWeb(web);pageViewport.addView(web,FrameLayout.LayoutParams(-1,-1));return true
                 }
             }
             v.webChromeClient=object:WebChromeClient(){
@@ -889,7 +887,7 @@ class BrowserService:Service() {
             layout()
         }
         fun dispose(){closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
-            chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();content.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
+            chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();pageViewport.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
         @Composable private fun Mini(){
             val sessions=recent()
             val current=sessions.firstOrNull()?:return
