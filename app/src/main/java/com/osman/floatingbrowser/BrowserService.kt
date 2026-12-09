@@ -103,7 +103,7 @@ class BrowserService:Service() {
         selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();AutomationSettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this)
+    override fun onCreate(){super.onCreate();AutomationSettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -138,6 +138,8 @@ class BrowserService:Service() {
         when(intent?.action){
             "open"->{if(windows.isEmpty())restoreWindows()
                 add(Session(start=intent.getStringExtra("url")?:"https://chatgpt.com/"))}
+            "library"->{if(windows.isEmpty())restoreWindows()
+                intent.getStringExtra("url")?.let(::openLibraryLink)}
             "restore"->if(windows.isEmpty())restoreWindows()
             "expand"->intent.getStringExtra("id")?.let(::selectWindow)
             "close"->windows[intent.getStringExtra("id")]?.let{remove(it)}
@@ -146,6 +148,11 @@ class BrowserService:Service() {
         }
         if(windows.isEmpty())stopSelf() else notifyForeground()
         return if(windows.isEmpty()) START_NOT_STICKY else START_STICKY
+    }
+    private fun openLibraryLink(url:String){
+        if(!LibraryPolicy.recordable(url))return
+        val existing=windows.values.firstOrNull{it.s.url==url}
+        if(existing!=null)selectWindow(existing.s.id)else add(Session(start=url))
     }
     private fun restoreWindows(){
         val restored=BrowserState.restore(this)
@@ -221,6 +228,37 @@ class BrowserService:Service() {
         private var pageEpoch=0L
         private var pollPending=false
         private var web=WebView(overlayContext)
+        private var archiveSaving by mutableStateOf(false)
+        private fun setPageZoom(percent:Int){
+            s.zoom=PageZoom.clamp(percent)
+            applyPageZoom(web)
+            BrowserState.store(this@BrowserService)
+        }
+        private fun applyPageZoom(view:WebView){
+            if(view===web)view.evaluateJavascript(PageZoom.script(s.zoom),null)
+        }
+        private fun saveCurrentPage(){
+            val url=web.url?:return
+            if(!LibraryPolicy.recordable(url)||archiveSaving)return
+            if(!PageLibrary.canSave(this@BrowserService)){
+                Toast.makeText(this@BrowserService,"Kayıt alanı dolu. Önce eski bir kaydı sil.",Toast.LENGTH_LONG).show();return
+            }
+            val id=java.util.UUID.randomUUID().toString()
+            val file=PageLibrary.archiveFile(this@BrowserService,id)?:return
+            val title=s.title
+            archiveSaving=true
+            runCatching{
+                web.saveWebArchive(file.absolutePath,false){result->
+                    archiveSaving=false
+                    val ok=result!=null&&file.isFile&&PageLibrary.addArchive(this@BrowserService,id,url,title)
+                    if(!ok)file.delete()
+                    Toast.makeText(this@BrowserService,if(ok)"Sayfa çevrimdışı kaydedildi." else "Sayfa kaydedilemedi veya kayıt sınırı aşıldı.",Toast.LENGTH_LONG).show()
+                }
+            }.onFailure{
+                archiveSaving=false;file.delete()
+                Toast.makeText(this@BrowserService,"Sayfa kaydedilemedi.",Toast.LENGTH_LONG).show()
+            }
+        }
         private var selectionMode:OverlaySelectionMode?=null
         private var linkMenu:View?=null
         private var popupSource:String?=null
@@ -380,7 +418,7 @@ class BrowserService:Service() {
                                 val o=JSONObject(raw)
                                 if(o.optString("url")==v.url){
                                     val title=o.optString("title")
-                                    if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService)}
+                                    if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService);PageLibrary.updateTitle(this@BrowserService,url.orEmpty(),s.title)}
                                     applyPhase(Phase.valueOf(o.getString("phase")))
                                 }
                             }
@@ -594,7 +632,7 @@ class BrowserService:Service() {
                 mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 javaScriptCanOpenWindowsAutomatically=false;setSupportMultipleWindows(true)
                 useWideViewPort=true;loadWithOverviewMode=true;builtInZoomControls=true;displayZoomControls=false
-                textZoom=s.zoom;mediaPlaybackRequiresUserGesture=true
+                textZoom=100;mediaPlaybackRequiresUserGesture=true
             }
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(v,true)
@@ -644,9 +682,17 @@ class BrowserService:Service() {
                     return true
                 }
                 override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
-                override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)}}
+                override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
+                    if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
+                        s.url=url;BrowserState.store(this@BrowserService)
+                        PageLibrary.visit(this@BrowserService,url,view.title.orEmpty())
+                        applyPageZoom(view)
+                    }
+                }
                 override fun onPageFinished(view:WebView,url:String?){
-                    if(url?.startsWith("https://")==true){s.url=url;BrowserState.store(this@BrowserService)
+                    if(view===web&&url?.startsWith("https://")==true&&view.url==url&&!popupRouting){s.url=url;BrowserState.store(this@BrowserService)
+                        PageLibrary.visit(this@BrowserService,url,view.title.orEmpty())
+                        applyPageZoom(view)
                         if(supportedBridge(Uri.parse(url)))view.evaluateJavascript(script,null)
                     };CookieManager.getInstance().flush()
                 }
@@ -664,6 +710,7 @@ class BrowserService:Service() {
                 override fun onReceivedTitle(view:WebView,title:String?){
                     val next=title?.take(100)?.takeIf{it.isNotBlank()}?:return
                     if(s.title!=next){s.title=next;BrowserState.store(this@BrowserService)}
+                    if(view===web)PageLibrary.updateTitle(this@BrowserService,view.url.orEmpty(),next)
                 }
                 override fun onCreateWindow(view:WebView,isDialog:Boolean,isUserGesture:Boolean,resultMsg:Message):Boolean{
                     if(!isUserGesture)return false
@@ -906,19 +953,24 @@ class BrowserService:Service() {
                     Tool("▤"){showManager(!managerOpen)}
                     Tool("−"){change(Mode.MINI)}
                     Box{Tool("⋯"){menuOpen=true};DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false}){
-                        DropdownMenuItem(text={Text("Adresi düzenle")},onClick={menuOpen=false;editing=true})
+                        Row(Modifier.width(236.dp).padding(horizontal=10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+                            TextButton(onClick={setPageZoom(s.zoom-10)},enabled=s.zoom>PageZoom.MIN){Text("−",fontSize=22.sp)}
+                            Column(Modifier.weight(1f).clickable{setPageZoom(100)},horizontalAlignment=Alignment.CenterHorizontally){
+                                Text("${s.zoom}%",fontWeight=FontWeight.SemiBold)
+                                Text("Sıfırla",fontSize=10.sp,color=Accent)
+                            }
+                            TextButton(onClick={setPageZoom(s.zoom+10)},enabled=s.zoom<PageZoom.MAX){Text("+",fontSize=22.sp)}
+                        }
+                        HorizontalDivider()
+                        val favorite=PageLibrary.favorites.any{it.url==s.url}
+                        DropdownMenuItem(text={Text(if(favorite)"★ Favorilerden çıkar" else "☆ Favorilere ekle")},enabled=LibraryPolicy.recordable(s.url),
+                            onClick={menuOpen=false;PageLibrary.toggleFavorite(this@BrowserService,s.url,s.title)})
+                        DropdownMenuItem(text={Text(if(archiveSaving)"Kaydediliyor…" else "Sayfayı çevrimdışı kaydet")},enabled=!archiveSaving&&LibraryPolicy.recordable(s.url),onClick={menuOpen=false;saveCurrentPage()})
                         DropdownMenuItem(text={Text("Tarayıcıda aç")},onClick={menuOpen=false;openExternal(s.url)})
                         DropdownMenuItem(text={Text("Yenile")},onClick={menuOpen=false;if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()})
                         DropdownMenuItem(text={Text(if(s.mode==Mode.FULL)"Yüzen pencere" else "Tam ekran")},onClick={menuOpen=false;change(if(s.mode==Mode.FULL)Mode.FLOAT else Mode.FULL)})
-                        DropdownMenuItem(text={Text("Yeni pencere")},onClick={menuOpen=false;add(Session())})
-                        DropdownMenuItem(text={Text("Oturumlar ve ayarlar")},onClick={menuOpen=false;showManager(true)})
-                        HorizontalDivider()
                         DropdownMenuItem(text={Text("Masaüstü: "+if(s.desktop)"açık" else "kapalı")},onClick={menuOpen=false;s.desktop=!s.desktop;applyDesktop(web);web.reload();BrowserState.store(this@BrowserService)})
-                        DropdownMenuItem(text={Text("Yakınlaştırma +")},onClick={s.zoom=(s.zoom+10).coerceAtMost(180);web.settings.textZoom=s.zoom;BrowserState.store(this@BrowserService)})
-                        DropdownMenuItem(text={Text("Yakınlaştırma −")},onClick={s.zoom=(s.zoom-10).coerceAtLeast(50);web.settings.textZoom=s.zoom;BrowserState.store(this@BrowserService)})
-                        DropdownMenuItem(text={Text("Boyut +")},onClick={s.width=(s.width+.05f).coerceAtMost(1f);s.height=(s.height+.08f).coerceAtMost(.95f);layout();BrowserState.store(this@BrowserService)})
-                        DropdownMenuItem(text={Text("Boyut −")},onClick={s.width=(s.width-.05f).coerceAtLeast(.65f);s.height=(s.height-.08f).coerceAtLeast(.35f);layout();BrowserState.store(this@BrowserService)})
-                        DropdownMenuItem(text={Text("Şeffaflık")},onClick={s.opacity=if(s.opacity>.7f).55f else 1f;layout();BrowserState.store(this@BrowserService)})
+                        HorizontalDivider()
                         DropdownMenuItem(text={Text("Pencereyi kapat",color=Color(0xFFFF8189))},onClick={menuOpen=false;remove(this@BrowserWindow)})
                     }}
                 }
@@ -936,11 +988,15 @@ class BrowserService:Service() {
                         TextButton(onClick={showManager(false)}){Text("Bitti")}
                     }
                     var tab by remember{mutableIntStateOf(0)}
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                         FilterChip(selected=tab==0,onClick={tab=0},label={Text("Oturumlar")})
                         FilterChip(selected=tab==1,onClick={tab=1},label={Text("Ayarlar")})
+                        FilterChip(selected=tab==2,onClick={tab=2},label={Text("Kitaplık")})
                     }
-                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(7.dp)){
+                    if(tab==2)LibraryPanel(this@BrowserService,Modifier.weight(1f),
+                        onOpen={showManager(false);openLibraryLink(it)},
+                        onArchive={id->showManager(false);change(Mode.MINI);PageLibrary.openArchive(this@BrowserService,id)})
+                    else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(7.dp)){
                         if(tab==0){
                             Button(onClick={if(windows.size<MAX_LIVE_SESSIONS){showManager(false);change(Mode.MINI);add(Session())}
                                 else Toast.makeText(this@BrowserService,"En fazla $MAX_LIVE_SESSIONS canlı pencere",Toast.LENGTH_SHORT).show()},modifier=Modifier.fillMaxWidth()){Text("+ Yeni ChatGPT penceresi")}
@@ -966,6 +1022,16 @@ class BrowserService:Service() {
                                 AutomationSettings.save(this@BrowserService,AutomationSettings.value.copy(expandOnReady=it))
                             }
                             AppearanceControls(this@BrowserService)
+                            Text("Bu pencere",fontWeight=FontWeight.Medium,fontSize=13.sp)
+                            var w by remember{mutableFloatStateOf(s.width)}
+                            var h by remember{mutableFloatStateOf(s.height)}
+                            var opacity by remember{mutableFloatStateOf(s.opacity)}
+                            Text("Genişlik: ${(w*100).toInt()}%",fontSize=12.sp)
+                            Slider(value=w,onValueChange={w=it},valueRange=.65f..1f,onValueChangeFinished={s.width=w;layout();BrowserState.store(this@BrowserService)})
+                            Text("Yükseklik: ${(h*100).toInt()}%",fontSize=12.sp)
+                            Slider(value=h,onValueChange={h=it},valueRange=.35f.. .95f,onValueChangeFinished={s.height=h;layout();BrowserState.store(this@BrowserService)})
+                            Text("Pencere opaklığı: ${(opacity*100).toInt()}%",fontSize=12.sp)
+                            Slider(value=opacity,onValueChange={opacity=it},valueRange=.45f..1f,onValueChangeFinished={s.opacity=opacity;layout();BrowserState.store(this@BrowserService)})
                             Text("Mikrofon ve kamera",fontSize=13.sp,color=Accent,modifier=Modifier.padding(8.dp))
                             Text("Siteler erişim istediğinde ayrı ayrı onaylanır.",fontSize=12.sp,color=Color.Gray,modifier=Modifier.padding(horizontal=8.dp))
                             TextButton(onClick={

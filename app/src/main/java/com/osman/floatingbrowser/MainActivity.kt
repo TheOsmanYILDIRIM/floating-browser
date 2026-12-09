@@ -41,11 +41,24 @@ class MainActivity:ComponentActivity() {
         super.onCreate(savedInstanceState)
         AutomationSettings.load(this)
         AppearanceSettings.load(this)
+        PageLibrary.load(this)
         pending=intent.dataString
         setContent { FloatTheme {
             var address by remember { mutableStateOf("https://chatgpt.com/") }
+            var library by remember{mutableStateOf<String?>(null)}
+            androidx.activity.compose.BackHandler(library!=null){library=null}
             Surface(color=Ink,modifier=Modifier.fillMaxSize()) {
-                LazyColumn(contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp),
+                if(library!=null){
+                    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)){
+                        Row(verticalAlignment=Alignment.CenterVertically){
+                            TextButton(onClick={library=null}){Text("‹ Ana menü")}
+                            Text("Kitaplık",fontSize=20.sp,fontWeight=FontWeight.SemiBold)
+                        }
+                        LibraryPanel(this@MainActivity,Modifier.weight(1f),initial=library?:"Favoriler",
+                            onOpen={url->if(allowed){dispatch("library",url);moveTaskToBack(true)}else open(url)},
+                            onArchive={PageLibrary.openArchive(this@MainActivity,it)})
+                    }
+                }else LazyColumn(contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp),
                     modifier=Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
                     item {
                         Text("FLOATING",fontSize=11.sp,letterSpacing=3.sp,color=Accent,fontWeight=FontWeight.SemiBold)
@@ -67,6 +80,26 @@ class MainActivity:ComponentActivity() {
                             AssistChip(onClick={open("https://chatgpt.com/")},label={Text("ChatGPT")})
                             AssistChip(onClick={open("https://colab.research.google.com/")},label={Text("Colab")})
                             AssistChip(onClick={open("https://github.com/")},label={Text("GitHub")})
+                        }
+                    }
+                    item {
+                        Text("KİTAPLIK",fontSize=11.sp,letterSpacing=2.sp,color=Color(0xFF9C9FA8))
+                        Surface(shape=RoundedCornerShape(16.dp),color=Panel){
+                            Column {
+                                listOf("Favoriler" to "★","Kayıtlı sayfalar" to "▤","Geçmiş" to "◷").forEachIndexed{i,(label,symbol)->
+                                    if(i>0)HorizontalDivider(Modifier.padding(horizontal=14.dp),color=Color(0xFF33353B))
+                                    Row(Modifier.fillMaxWidth().clickable{library=label}.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+                                        Text(symbol,color=Accent,fontSize=20.sp)
+                                        Spacer(Modifier.width(12.dp))
+                                        Text(label,Modifier.weight(1f),fontWeight=FontWeight.Medium)
+                                        Text("›",color=Accent,fontSize=20.sp)
+                                    }
+                                }
+                                TextButton(onClick={
+                                    val url=normalizeUrl(address)
+                                    if(LibraryPolicy.recordable(url))PageLibrary.toggleFavorite(this@MainActivity,url,url)
+                                }){Text("Adres kutusundaki sayfayı favorile")}
+                            }
                         }
                     }
                     item {

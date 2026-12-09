@@ -132,7 +132,7 @@ object BrowserState {
                 mini=Position(o.optDouble("mx",1.0).toFloat(),o.optDouble("my",.35).toFloat())
                 floating=Position(o.optDouble("fx",.5).toFloat(),o.optDouble("fy",.4).toFloat())
                 width=o.optDouble("w",.9).toFloat();height=o.optDouble("h",.7).toFloat()
-                zoom=o.optInt("zoom",100).coerceIn(50,180); desktop=o.optBoolean("desktop")
+                zoom=PageZoom.clamp(o.optInt("zoom",100)); desktop=o.optBoolean("desktop")
                 opacity=o.optDouble("opacity",1.0).toFloat().coerceIn(.45f,1f)
             }
         }
