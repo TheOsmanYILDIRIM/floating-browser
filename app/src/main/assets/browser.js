@@ -134,7 +134,7 @@
      const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]');
      const candidates=Array.from((area||document).querySelectorAll('[data-testid="send-button"],#composer-submit-button,button[aria-label="Send message"],button[aria-label="Send prompt"],button[aria-label="Gönder"],button[aria-label="Mesaj gönder"]'));
      return candidates.find(b=>visible(b)&&!b.disabled&&b.getAttribute?.("aria-disabled")!=="true"&&
-       /^(send-button|send message|send prompt|gönder|mesaj gönder)$/i.test(b.getAttribute?.("data-testid")||b.getAttribute?.("aria-label")||""))||null;
+       [b.getAttribute?.("data-testid"),b.getAttribute?.("aria-label")].some(label=>/^(send-button|send message|send prompt|gönder|mesaj gönder)$/i.test(label||"")))||null;
    }
    function sameReply(expectedUrl,expectedRevision){
      return location.href===expectedUrl&&revision===expectedRevision&&last==="READY"&&
@@ -148,7 +148,7 @@
      const e=composer();
      if(!e)return "NO_COMPOSER";
      const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]')||document;
-     if(draft(e)||area.querySelector?.('[data-testid*="attachment"],[data-testid="file-preview"],[data-testid*="upload"],input[type="file"][value]:not([value=""])'))return "DRAFT_EXISTS";
+     if(draft(e)||area.querySelector?.('[data-testid="attachment-preview"],[data-testid="file-preview"],[data-testid="upload-preview"],[data-testid="file-attachment"],[data-testid="remove-attachment"],input[type="file"][value]:not([value=""])'))return "DRAFT_EXISTS";
      const msg=text.trim();
      try{
        e.focus();

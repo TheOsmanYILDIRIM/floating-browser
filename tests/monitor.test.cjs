@@ -16,7 +16,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
    if(s==='[role="alert"]')return state==='ERROR'?[el]:[];
    if(s==='[role="dialog"] button')return state==='ACTION'?[{...el,innerText:'Confirm'}]:[];
    if(s.includes('prompt-textarea'))return ['UNKNOWN','UNKNOWN_REPLY','UNKNOWN_TERMINAL'].includes(state)?[]:[el];
-   if((s==='[data-message-author-role]'&&['UNKNOWN_REPLY','UNKNOWN_TERMINAL'].includes(state))||(s==='[data-message-role]'&&state==='NEW_REPLY'))return [{...el,innerText:'A new assistant response',textContent:'A new assistant response',getAttribute:k=>k==='data-message-author-role'&&state!=='NEW_REPLY'||k==='data-message-role'&&state==='NEW_REPLY'?'assistant':'msg-1',closest:()=>({querySelector:()=>state==='UNKNOWN_TERMINAL'?el:null})}];
+   if((s==='[data-message-author-role]'&&['UNKNOWN_REPLY','UNKNOWN_TERMINAL'].includes(state))||(s==='[data-message-role]'&&state==='NEW_REPLY'))return [{...el,innerText:'A new assistant response',textContent:'A new assistant response',getAttribute:k=>k==='data-message-author-role'&&state!=='NEW_REPLY'||k==='data-message-role'&&state==='NEW_REPLY'?'assistant':k==='data-message-id'?'msg-1':null,closest:()=>({querySelector:()=>state==='UNKNOWN_TERMINAL'?el:null})}];
    if(s.includes('form[data-chatgpt-composer] button')&&state==='NEW_STOP')return [{...el,innerText:'',getAttribute:k=>k==='aria-label'?'Stop':null}];
    if(s.includes('data-stream-active')&&state==='STREAM_ATTR')return [el];
    return[];
@@ -70,4 +70,46 @@ test('new message-role transcript produces a completed reply once',()=>{
  assert.equal(f.readReply().revision,1);
  assert.equal(f.prepare('https://chatgpt.com/c/other',1,'Devam et'),'STALE');
  f.loc.href='https://chatgpt.com/c/2';f.tick();assert.equal(f.readReply(),null);
+});
+
+function sendFixture(){
+ let state="idle",time=0,id=0,clicks=0,insertions=0;
+ const timers=new Map();
+ const loc={hostname:"chatgpt.com",href:"https://chatgpt.com/c/1",origin:"https://chatgpt.com"};
+ const attrs=(obj)=>k=>obj[k]??null;
+ const visible=()=>[{}];
+ const reply={id:"a1",getClientRects:visible,getAttribute:attrs({"data-message-role":"assistant"}),innerText:"Yeni cevap",textContent:"Yeni cevap"};
+ const user={id:"u2",getClientRects:visible,getAttribute:attrs({"data-message-role":"user"}),innerText:"",textContent:""};
+ let attachment=false,buttonEnabled=true;
+ const send={getClientRects:visible,get disabled(){return !buttonEnabled},getAttribute:attrs({"data-testid":"composer-submit-button","aria-label":"Send message"}),click(){clicks++;user.innerText=user.textContent=editor.innerText;editor.innerText="";state="sent"}};
+ const area={querySelectorAll:()=>[send],querySelector:()=>attachment?{}:null};
+ const editor={tagName:"DIV",getClientRects:visible,getAttribute:attrs({}),innerText:"",focus(){},closest:()=>area};
+ const w={};w.top=w;
+ const doc={documentElement:{},title:"Test",addEventListener(){},querySelectorAll(s){
+   if(s==="[data-message-role]")return state==="idle"||state==="busy"?[]:state==="sent"?[reply,user]:[reply];
+   if(s.includes("stop-button"))return state==="busy"?[{getClientRects:visible}]:[];
+   if(s.includes("prompt-textarea"))return [editor];
+   return [];
+ },execCommand(cmd,ui,text){if(cmd!=="insertText")return false;insertions++;editor.innerText=text;return true}};
+ class Anchor{click(){}}
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,HTMLAnchorElement:Anchor,
+   MutationObserver:class{observe(){}},setInterval(){return 1},setTimeout(fn,ms){timers.set(++id,{fn,at:time+ms});return id},clearTimeout(i){timers.delete(i)}});
+ function advance(ms){const end=time+ms;while(true){const hit=[...timers.entries()].filter(([,x])=>x.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!hit)break;timers.delete(hit[0]);time=hit[1].at;hit[1].fn()}time=end}
+ state="busy";w.__floatingPhase();state="reply";w.__floatingPhase();advance(1800);
+ const r=w.__floatingReadReply();
+ return {r,w,editor,loc,setAttachment(v){attachment=v},setButton(v){buttonEnabled=v},counts:()=>({clicks,insertions}),prepare:(msg)=>w.__floatingQuickPrepare(loc.href,r.revision,msg)};
+}
+test("quick send verifies exact draft and clicks only once",()=>{
+ const f=sendFixture();assert.equal(f.r.text,"Yeni cevap");assert.equal(f.prepare("Devam et"),"PREPARED");
+ f.setButton(false);assert.equal(f.w.__floatingQuickCommit(),"WAIT_BUTTON");assert.equal(f.counts().clicks,0);
+ f.setButton(true);assert.equal(f.w.__floatingQuickCommit(),"WAIT");assert.equal(f.w.__floatingQuickCommit(),"STALE");
+ assert.equal(f.w.__floatingQuickStatus(),"SENT");assert.deepEqual(f.counts(),{clicks:1,insertions:1});
+});
+test("quick send does not overwrite draft or attachment",()=>{
+ const f=sendFixture();f.editor.innerText="Kendi taslağım";assert.equal(f.prepare("Devam et"),"DRAFT_EXISTS");
+ f.editor.innerText="";f.setAttachment(true);assert.equal(f.prepare("Devam et"),"DRAFT_EXISTS");assert.deepEqual(f.counts(),{clicks:0,insertions:0});
+});
+test("quick send refuses a changed draft after insertion",()=>{
+ const f=sendFixture();assert.equal(f.prepare("Devam et"),"PREPARED");f.editor.innerText="Başka metin";
+ assert.equal(f.w.__floatingQuickCommit(),"STALE");assert.equal(f.counts().clicks,0);
 });
