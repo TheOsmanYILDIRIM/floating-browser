@@ -60,6 +60,32 @@ class BrowserService:Service() {
     private lateinit var overlayContext:Context
     private val appearanceListener=SharedPreferences.OnSharedPreferenceChangeListener{_,_->windows.values.toList().forEach{it.applyAppearance()}}
     private var switching=false
+    private var replyPopup:ReplyPopup?=null
+    private var replyPopupId:String?=null
+    private fun closeReplyPopup(){
+        val old=replyPopup;replyPopup=null;replyPopupId=null
+        old?.close()
+    }
+    private fun showReplyPopup(id:String,reply:CompletedReply,automatic:Boolean){
+        val target=windows[id]?:return
+        if(shuttingDown||Picker.active||MediaPermissionFlow.current!=null||
+            windows.values.any{it.s.mode!=Mode.MINI}||!target.matchesReply(reply))return
+        if(replyPopup!=null&&automatic)return
+        closeReplyPopup()
+        val popup=ReplyPopup(overlayContext,wm,bounds(),reply,target.s.title,
+            onClose={closeReplyPopup()},
+            onOpen={closeReplyPopup();selectWindow(id)},
+            onSend={message,done->target.sendQuickReply(reply,message,done)})
+        replyPopup=popup;replyPopupId=id
+        if(!popup.show()){closeReplyPopup();Toast.makeText(this,"Yanıt penceresi açılamadı.",Toast.LENGTH_SHORT).show()}
+    }
+    private fun openDockSession(id:String){
+        val target=windows[id]?:return
+        val reply=target.completedReply
+        if(ReplySettings.value.mode==ReplyMode.POPUP&&reply!=null&&target.matchesReply(reply))
+            showReplyPopup(id,reply,false)
+        else selectWindow(id)
+    }
     private val mediaSessions=mutableMapOf<String,Int>()
     private var foregroundTypes:Int?=null
     private var shuttingDown=false
@@ -88,6 +114,7 @@ class BrowserService:Service() {
     private fun refreshDock(){if(!switching)windows.values.toList().forEach{it.layout()}}
     private fun selectWindow(id:String,requestFocus:Boolean=true){
         val target=windows[id]?:return
+        closeReplyPopup()
         switching=true
         try{
             windows.values.toList().filter{it!==target&&it.s.mode!=Mode.MINI}.forEach{it.change(Mode.MINI)}
@@ -103,7 +130,7 @@ class BrowserService:Service() {
         selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();AutomationSettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
+    override fun onCreate(){super.onCreate();AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -173,11 +200,11 @@ class BrowserService:Service() {
         }catch(e:Exception){
             windows.remove(s.id);BrowserState.sessions.remove(s);w.dispose();refreshDock();Toast.makeText(this,"Pencere açılamadı",Toast.LENGTH_SHORT).show();null}
     }
-    private fun remove(w:BrowserWindow){windows.remove(w.s.id);BrowserState.sessions.remove(w.s);w.dispose();BrowserState.store(this)
+    private fun remove(w:BrowserWindow){if(replyPopupId==w.s.id)closeReplyPopup();windows.remove(w.s.id);BrowserState.sessions.remove(w.s);w.dispose();BrowserState.store(this)
         if(windows.isEmpty())stopSelf() else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
-    override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);windows.values.forEach{it.layout()}}
-    override fun onDestroy(){shuttingDown=true;Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeReplyPopup();windows.values.forEach{it.layout()}}
+    override fun onDestroy(){shuttingDown=true;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -227,6 +254,85 @@ class BrowserService:Service() {
         private var bottomBar=false
         private var pageEpoch=0L
         private var pollPending=false
+        var completedReply:CompletedReply?=null
+            private set
+        private var readRevision=-1
+        private var readUrl=""
+        private var quickSending=false
+        fun matchesReply(reply:CompletedReply):Boolean =
+            attached&&s.mode==Mode.MINI&&s.phase==Phase.READY&&completedReply==reply&&web.url==reply.url&&chatHost(Uri.parse(reply.url).host)
+        private fun clearCompletedReply(){
+            completedReply=null;readRevision=-1;readUrl=""
+            if(replyPopupId==s.id)closeReplyPopup()
+        }
+        private fun readCompletedReply(revision:Int,url:String){
+            if(revision<=0||readRevision==revision&&readUrl==url)return
+            readRevision=revision;readUrl=url
+            val v=web;val epoch=pageEpoch
+            v.evaluateJavascript("typeof window.__floatingReadReply==='function'?window.__floatingReadReply():null"){raw->
+                if(!attached||v!==web||pageEpoch!=epoch||v.url!=url||s.phase!=Phase.READY)return@evaluateJavascript
+                val reply=runCatching{
+                    val o=JSONObject(raw?:"null")
+                    if(o.optString("url")!=url||o.optInt("revision")!=revision)null
+                    else CompletedReply(url,revision,o.getString("text").take(32000),o.optBoolean("truncated"))
+                }.getOrNull()
+                if(reply==null||reply.text.isBlank())return@evaluateJavascript
+                completedReply=reply
+                if(s.mode==Mode.MINI&&ReplySettings.value.mode==ReplyMode.POPUP)showReplyPopup(s.id,reply,true)
+            }
+        }
+        fun sendQuickReply(reply:CompletedReply,message:String,done:(String)->Unit){
+            if(!matchesReply(reply)||quickSending||message.isBlank()||message.length>4000){done("Sohbet değişti veya başka gönderim sürüyor.");return}
+            val v=web;val epoch=pageEpoch
+            quickSending=true
+            val started=SystemClock.elapsedRealtime()
+            fun current()=attached&&v===web&&pageEpoch==epoch&&v.url==reply.url
+            fun finish(error:String){
+                quickSending=false
+                if(error.isEmpty()){
+                    if(current()){
+                        s.phase=Phase.BUSY;completedReply=null
+                        if(replyPopupId==s.id)closeReplyPopup()
+                        root.removeCallbacks(phasePoll);root.post(phasePoll)
+                    }
+                }
+                done(error)
+            }
+            fun status(raw:String?)=runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull().orEmpty()
+            fun evaluate(code:String,callback:(String)->Unit){
+                if(!current()){finish("Sohbet değişti. Mesajı sohbetten kontrol et.");return}
+                v.evaluateJavascript(code){raw->if(current())callback(status(raw))else finish("Sohbet değişti. Mesajı sohbetten kontrol et.")}
+            }
+            val confirm=object:Runnable{
+                override fun run(){
+                    evaluate("window.__floatingQuickStatus()"){state->
+                        when {
+                            state=="SENT"->finish("")
+                            state=="WAIT"&&SystemClock.elapsedRealtime()-started<9000L->root.postDelayed(this,300)
+                            else->finish("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.")
+                        }
+                    }
+                }
+            }
+            val commit=object:Runnable{
+                override fun run(){
+                    evaluate("window.__floatingQuickCommit()"){state->
+                        when {
+                            state=="WAIT"->root.postDelayed(confirm,300)
+                            state=="WAIT_BUTTON"&&SystemClock.elapsedRealtime()-started<2500L->root.postDelayed(this,150)
+                            else->finish("Gönder düğmesi hazır değil. Taslak sohbet içinde kalmış olabilir.")
+                        }
+                    }
+                }
+            }
+            evaluate("typeof window.__floatingQuickPrepare==='function'?window.__floatingQuickPrepare("+JSONObject.quote(reply.url)+","+reply.revision+","+JSONObject.quote(message)+"):'STALE'"){state->
+                when(state){
+                    "PREPARED"->root.postDelayed(commit,160)
+                    "DRAFT_EXISTS"->finish("Sohbette mevcut taslak veya ek var. Önce sohbeti aç.")
+                    else->finish("Mesaj hazırlanamadı. Sohbeti açarak kontrol et.")
+                }
+            }
+        }
         private var web=WebView(overlayContext)
         private val pageViewport=ZoomViewport(overlayContext)
         private var archiveSaving by mutableStateOf(false)
@@ -417,7 +523,10 @@ class BrowserService:Service() {
                                 if(o.optString("url")==v.url){
                                     val title=o.optString("title")
                                     if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService);PageLibrary.updateTitle(this@BrowserService,url.orEmpty(),s.title)}
-                                    applyPhase(Phase.valueOf(o.getString("phase")))
+                                    val phase=Phase.valueOf(o.getString("phase"))
+                                    if(!quickSending)applyPhase(phase)
+                                    if(phase==Phase.READY&&!quickSending&&ReplySettings.value.mode==ReplyMode.POPUP)
+                                        readCompletedReply(o.optInt("revision"),url.orEmpty())
                                 }
                             }
                         }
@@ -534,7 +643,8 @@ class BrowserService:Service() {
         private fun applyPhase(p:Phase){
             val target=AutomationSettings.value.completion(s.phase,p,s.mode,wasMode,pickerOpen||Picker.active)
             s.phase=p
-            if(target!=null&&attached)autoExpand(s.id)
+            if(p!=Phase.READY&&completedReply!=null)clearCompletedReply()
+            if(target!=null&&attached&&ReplySettings.value.mode==ReplyMode.EXPAND)autoExpand(s.id)
         }
         private fun cancelMediaRequest(request:PermissionRequest?=null,canceledByWeb:Boolean=false){
             val active=mediaRequest?:return
@@ -681,7 +791,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         s.url=url;BrowserState.store(this@BrowserService)
@@ -699,7 +809,7 @@ class BrowserService:Service() {
                 }
                 override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
                     if(view!==web)return true
-                    closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();pageEpoch++;pollPending=false;pageViewport.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
+                    closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCompletedReply();pageEpoch++;pollPending=false;pageViewport.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
                     web=WebView(overlayContext);configureWeb(web);pageViewport.addView(web,FrameLayout.LayoutParams(-1,-1));return true
                 }
             }
@@ -872,7 +982,7 @@ class BrowserService:Service() {
                     }
                     val pending=pendingDockId
                     miniActive=false;pendingDockId=null
-                    if(!miniMoved&&e.actionMasked==MotionEvent.ACTION_UP)tapSessionId?.let{selectWindow(it)}
+                    if(!miniMoved&&e.actionMasked==MotionEvent.ACTION_UP)tapSessionId?.let{openDockSession(it)}
                     else if(pending!=null&&windows[pending]?.s?.phase==Phase.READY&&AutomationSettings.value.expandOnReady&&!Picker.active)autoExpand(pending)
                 }
             }
@@ -1016,9 +1126,7 @@ class BrowserService:Service() {
                             AutomationToggle("Dışarı dokununca küçült","Kayıtlı mini konumu.",a.minimizeOutside){
                                 AutomationSettings.save(this@BrowserService,AutomationSettings.value.copy(minimizeOutside=it))
                             }
-                            AutomationToggle("Yanıt bitince genişlet","ChatGPT tamamlandığında.",a.expandOnReady){
-                                AutomationSettings.save(this@BrowserService,AutomationSettings.value.copy(expandOnReady=it))
-                            }
+                            ReplyControls(this@BrowserService)
                             AppearanceControls(this@BrowserService)
                             Text("Bu pencere",fontWeight=FontWeight.Medium,fontSize=13.sp)
                             var w by remember{mutableFloatStateOf(s.width)}

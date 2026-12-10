@@ -16,7 +16,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
    if(s==='[role="alert"]')return state==='ERROR'?[el]:[];
    if(s==='[role="dialog"] button')return state==='ACTION'?[{...el,innerText:'Confirm'}]:[];
    if(s.includes('prompt-textarea'))return ['UNKNOWN','UNKNOWN_REPLY','UNKNOWN_TERMINAL'].includes(state)?[]:[el];
-   if(s==='[data-message-author-role]'&&['UNKNOWN_REPLY','UNKNOWN_TERMINAL'].includes(state))return [{...el,textContent:'A new assistant response',getAttribute:k=>k==='data-message-author-role'?'assistant':'msg-1',closest:()=>({querySelector:()=>state==='UNKNOWN_TERMINAL'?el:null})}];
+   if((s==='[data-message-author-role]'&&['UNKNOWN_REPLY','UNKNOWN_TERMINAL'].includes(state))||(s==='[data-message-role]'&&state==='NEW_REPLY'))return [{...el,innerText:'A new assistant response',textContent:'A new assistant response',getAttribute:k=>k==='data-message-author-role'&&state!=='NEW_REPLY'||k==='data-message-role'&&state==='NEW_REPLY'?'assistant':'msg-1',closest:()=>({querySelector:()=>state==='UNKNOWN_TERMINAL'?el:null})}];
    if(s.includes('form[data-chatgpt-composer] button')&&state==='NEW_STOP')return [{...el,innerText:'',getAttribute:k=>k==='aria-label'?'Stop':null}];
    if(s.includes('data-stream-active')&&state==='STREAM_ATTR')return [el];
    return[];
@@ -27,7 +27,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
+ return{out,loc,mediaErrors,readReply:()=>w.__floatingReadReply(),prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
 test('only confirmed idle after active generation is ready',()=>{
  const f=fixture();assert.deepEqual(f.out,['IDLE']);f.change('BUSY');f.change('UNKNOWN');f.advance(2000);
@@ -62,4 +62,12 @@ test('WebView microphone manifest declares normal audio-routing permission',()=>
  const manifest=fs.readFileSync('app/src/main/AndroidManifest.xml','utf8');
  assert.match(manifest,/android:name="android.permission.MODIFY_AUDIO_SETTINGS"/);
  assert.match(manifest,/android:name="android.permission.RECORD_AUDIO"/);
+});
+
+test('new message-role transcript produces a completed reply once',()=>{
+ const f=fixture();f.change('BUSY');f.change('NEW_REPLY');f.advance(1800);
+ const r=f.readReply();assert.equal(r.text,'A new assistant response');assert.equal(r.revision,1);
+ assert.equal(f.readReply().revision,1);
+ assert.equal(f.prepare('https://chatgpt.com/c/other',1,'Devam et'),'STALE');
+ f.loc.href='https://chatgpt.com/c/2';f.tick();assert.equal(f.readReply(),null);
 });

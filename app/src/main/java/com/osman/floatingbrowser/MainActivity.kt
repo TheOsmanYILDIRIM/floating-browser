@@ -40,6 +40,7 @@ class MainActivity:ComponentActivity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         AutomationSettings.load(this)
+        ReplySettings.load(this)
         AppearanceSettings.load(this)
         PageLibrary.load(this)
         pending=intent.dataString
@@ -112,9 +113,7 @@ class MainActivity:ComponentActivity() {
                                     AutomationSettings.save(this@MainActivity,a.copy(minimizeOutside=it))
                                 }
                                 HorizontalDivider(Modifier.padding(horizontal=16.dp),color=Color(0xFF33353B))
-                                AutomationToggle("Yanıt bitince genişlet","ChatGPT tamamlandığında son pencere boyutuna dön.",a.expandOnReady) {
-                                    AutomationSettings.save(this@MainActivity,a.copy(expandOnReady=it))
-                                }
+                                ReplyControls(this@MainActivity)
                                 HorizontalDivider(Modifier.padding(horizontal=16.dp),color=Color(0xFF33353B))
                                 AppearanceControls(this@MainActivity)
                                 HorizontalDivider(Modifier.padding(horizontal=16.dp),color=Color(0xFF33353B))
