@@ -547,7 +547,7 @@ class BrowserService:Service() {
         private var downloadAllowedUntil=0L
         private fun supportedBridge(uri:Uri):Boolean = uri.scheme=="https" && (uri.port==-1||uri.port==443) &&
             (chatHost(uri.host)||uri.host=="colab.research.google.com")
-        private val downloads=Downloads(this@BrowserService){s.error=it;Toast.makeText(this@BrowserService,it,Toast.LENGTH_LONG).show()}
+        private val downloads=Downloads(this@BrowserService){Toast.makeText(this@BrowserService,it,Toast.LENGTH_LONG).show()}
         private val script=assets.open("browser.js").bufferedReader().use{it.readText()}
         private val lp=WindowManager.LayoutParams(1,1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
@@ -769,7 +769,9 @@ class BrowserService:Service() {
                                 code in setOf("NotAllowedError","NotReadableError","NotFoundError","AbortError","OverconstrainedError","InvalidStateError","NotSupportedError","SecurityError","TypeError","UnknownError"))
                                 mediaError(code)
                         }else {
-                            if(o.optString("kind")=="begin" && SystemClock.elapsedRealtime()>maxOf(lastGesture+15000L,downloadAllowedUntil)){
+                            val now=SystemClock.elapsedRealtime()
+                            val authorized=(lastGesture>0L&&now-lastGesture<=15000L)||(downloadAllowedUntil>0L&&now<=downloadAllowedUntil)
+                            if(o.optString("kind")=="begin"&&!authorized){
                                 reply.postMessage(o.optString("ack")+"|0")
                                 Toast.makeText(this@BrowserService,"İndirmeyi tekrar dokunarak başlat.",Toast.LENGTH_SHORT).show()
                             }else downloads.messageAsync(o){ok->reply.postMessage(o.optString("ack")+"|"+if(ok)"1" else "0")}
@@ -813,7 +815,7 @@ class BrowserService:Service() {
                 }
                 override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
                     if(view!==web)return true
-                    closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCompletedReply();pageEpoch++;pollPending=false;pageViewport.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
+                    closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCompletedReply();pageEpoch++;pollPending=false;downloads.cancelAll();pageViewport.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
                     web=WebView(overlayContext);configureWeb(web);pageViewport.addView(web,FrameLayout.LayoutParams(-1,-1));return true
                 }
             }

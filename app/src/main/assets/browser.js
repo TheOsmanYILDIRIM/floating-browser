@@ -197,7 +197,7 @@
  const CHUNK=192*1024,WINDOW=4;
  async function transfer(url,name){
    const id=Date.now()+"-"+(++sequence);
-   let reader=null,begin=null,queue=[],offset=0;
+   let reader=null,begin=null,queue=[],offset=0,controller=null;
    // Rejections are observed immediately while the bounded pipeline is still filling.
    const settle=p=>p.then(()=>null,error=>error);
    async function drain(){const e=await queue.shift();if(e)throw e;}
@@ -213,21 +213,62 @@
      if(target.protocol!=="blob:"&&target.protocol!=="data:"&&target.origin!==location.origin)throw Error("cross-origin");
      // Fetch immediately in the click stack before the page can revoke its blob URL.
      // Reserve the native transfer before waiting for slow HTTP headers.
-     const responsePromise=fetch(url,{credentials:"same-origin"});
+     controller=new AbortController();
+     const responsePromise=fetch(url,{credentials:"same-origin",signal:controller.signal});
      begin=settle(send({kind:"begin",id,name:name||"download.bin",mime:"application/octet-stream"}));
-     const response=await responsePromise;
+     // Cancel the request immediately if native cannot reserve a destination.
+     const response=await Promise.race([responsePromise,begin.then(error=>{if(error)throw error;return responsePromise;})]);
      const beginError=await begin;if(beginError)throw beginError;
      if(!response.ok)throw Error("HTTP "+response.status);
      await send({kind:"meta",id,mime:response.headers.get("content-type")||"application/octet-stream"});
      // A CORS-approved signed storage redirect is safe to stream. Fetch does not
      // forward same-origin credentials to the new origin.
      const length=response.headers.get("content-length");
-     const expected=(target.protocol==="blob:"||target.protocol==="data:")&&length!==null&&Number.isSafeInteger(Number(length))&&Number(length)>=0?Number(length):-1;
+     const encoding=response.headers.get("content-encoding");
+     const sameResponse=!response.redirected||new URL(response.url).origin===location.origin;
+     const identity=(sameResponse&&!encoding)||encoding?.toLowerCase()==="identity";
+     const reliableLength=target.protocol==="blob:"||target.protocol==="data:"||identity;
+     const expected=reliableLength&&length!==null&&Number.isSafeInteger(Number(length))&&Number(length)>=0?Number(length):-1;
+     const etag=response.headers.get("etag")||"";
+     // Only resume a byte-identical HTTP representation with a strong validator.
+     const resumable=target.protocol==="https:"&&identity&&expected>0&&/^"[^"\r\n]+"$/.test(etag);
      if(!response.body)throw Error("network");
      reader=response.body.getReader();
-     const buffer=new Uint8Array(CHUNK);let used=0;
+     const buffer=new Uint8Array(CHUNK);let used=0,attempts=0;
+     async function resume(){
+       const received=offset+used;
+       if(!resumable||received>=expected||attempts>=3)return false;
+       try{reader.releaseLock();}catch(_){}
+       while(attempts<3){
+         attempts++;
+         await new Promise(resolve=>setTimeout(resolve,attempts*1200));
+         let r;
+         try{r=await fetch(url,{credentials:"same-origin",signal:controller.signal,
+             headers:{"Range":"bytes="+received+"-","If-Range":etag}});}catch(_){continue;}
+         const cr=r.headers.get("content-range");
+         const validEncoding=r.headers.get("content-encoding");
+         const same=!r.redirected||new URL(r.url).origin===location.origin;
+         if(r.status===206&&cr==="bytes "+received+"-"+(expected-1)+"/"+expected&&
+            r.headers.get("etag")===etag&&((same&&!validEncoding)||validEncoding?.toLowerCase()==="identity")&&r.body){
+           reader=r.body.getReader();return true;
+         }
+         try{await r.body?.cancel();}catch(_){}
+         return false;
+       }
+       return false;
+     }
      while(true){
-       const {value,done}=await reader.read();if(done)break;
+       let result;
+       try{result=await reader.read();}
+       catch(e){if(await resume())continue;throw e;}
+       const {value,done}=result;
+       if(done){
+         if(expected>=0&&offset+used!==expected){
+           if(await resume())continue;
+           throw Error("size mismatch");
+         }
+         break;
+       }
        for(let i=0;i<value.length;){
          const n=Math.min(CHUNK-used,value.length-i);buffer.set(value.subarray(i,i+n),used);used+=n;i+=n;
          if(used===CHUNK){await chunk(buffer);used=0;}
@@ -238,6 +279,7 @@
      if(expected>=0&&expected!==offset)throw Error("size mismatch");
      await send({kind:"end",id,total:offset,expected});
    }catch(e){
+     controller?.abort();
      if(reader)try{await reader.cancel();}catch(_){}
      if(begin)await begin;
      await Promise.all(queue);
