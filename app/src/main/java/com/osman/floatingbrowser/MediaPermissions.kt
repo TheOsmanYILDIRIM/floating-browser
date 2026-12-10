@@ -35,6 +35,19 @@ object MediaPolicy {
     }.getOrNull()
 }
 
+object RememberedMedia {
+    private fun prefs(c:android.content.Context)=c.getSharedPreferences("site_media_permissions",0)
+    fun allows(c:android.content.Context,origin:String,permissions:List<String>):Boolean =
+        permissions.isNotEmpty()&&MediaPolicy.origin(origin)==origin&&permissions.all{prefs(c).getBoolean(origin+"|"+it,false)}
+    fun remember(c:android.content.Context,origin:String,permissions:List<String>){
+        if(MediaPolicy.origin(origin)!=origin)return
+        val e=prefs(c).edit()
+        permissions.filter{it==Manifest.permission.CAMERA||it==Manifest.permission.RECORD_AUDIO}.forEach{e.putBoolean(origin+"|"+it,true)}
+        e.apply()
+    }
+    fun clear(c:android.content.Context){prefs(c).edit().clear().apply()}
+}
+
 // A single in-memory, expiring, document-scoped request. All methods run on the UI thread.
 object MediaPermissionFlow {
     data class Pending(val id:String,val owner:String,val origin:String,val permissions:List<String>,
@@ -71,6 +84,7 @@ class MediaPermissionActivity:Activity(){
     private val ticket get()=intent.getStringExtra("ticket").orEmpty()
     private var approved=false
     private var waiting=false
+    private var rememberChoice=false
     private var resumed=false
     private var dialog:AlertDialog?=null
     private val close:()->Unit={if(!isFinishing)finish()}
@@ -81,23 +95,29 @@ class MediaPermissionActivity:Activity(){
         MediaPermissionFlow.closeUi=close
         approved=savedInstanceState?.getBoolean("approved")?:false
         waiting=savedInstanceState?.getBoolean("waiting")?:false
+        rememberChoice=savedInstanceState?.getBoolean("rememberChoice")?:false
+        if(!approved&&RememberedMedia.allows(this,p.origin,p.permissions)){
+            approve(p,false)
+        }
         if(!approved){
             val labels=p.permissions.map{if(it==Manifest.permission.CAMERA)"Kamera" else "Mikrofon"}
             dialog=AlertDialog.Builder(this)
                 .setTitle(labels.joinToString(" ve ")+" izni")
                 .setMessage(p.origin+" sitesine "+labels.joinToString(" ve ").lowercase(Locale.forLanguageTag("tr"))+
-                    " erişimi verilsin mi? Bu izin açık belge için geçerlidir. Sayfayı yeniden yükleyerek veya kapatarak erişimi sonlandırabilirsin.")
+                    " erişimi verilsin mi? Her zaman seçeneği yalnızca bu site ve istenen cihazlar için hatırlanır. Android izni yine gereklidir.")
                 .setNegativeButton("Reddet"){_,_->MediaPermissionFlow.finish(ticket,false)}
-                .setPositiveButton("Bu kez izin ver"){_,_->
-                    approved=true
-                    val missing=p.permissions.filter{checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED}
-                    if(missing.isNotEmpty()){waiting=true;requestPermissions(missing.toTypedArray(),41)}
-                    else window.decorView.post{maybeComplete()}
-                }
+                .setPositiveButton("Her zaman izin ver"){_,_->approve(p,true)}
+                .setNeutralButton("Bu kez"){_,_->approve(p,false)}
                 .setOnCancelListener{MediaPermissionFlow.finish(ticket,false)}
                 .create()
             dialog?.show()
         }
+    }
+    private fun approve(p:MediaPermissionFlow.Pending,remember:Boolean){
+        approved=true;rememberChoice=remember
+        val missing=p.permissions.filter{checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED}
+        if(missing.isNotEmpty()){waiting=true;requestPermissions(missing.toTypedArray(),41)}
+        else window.decorView.post{maybeComplete()}
     }
     override fun onResume(){super.onResume();resumed=true;window.decorView.post{maybeComplete()}}
     override fun onPause(){resumed=false;super.onPause()}
@@ -107,6 +127,7 @@ class MediaPermissionActivity:Activity(){
         val p=MediaPermissionFlow.current?.takeIf{it.id==ticket}
         if(p==null){finish();return}
         val allowed=p.permissions.all{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
+        if(allowed&&rememberChoice)RememberedMedia.remember(this,p.origin,p.permissions)
         if(!MediaPermissionFlow.finish(ticket,allowed)&&allowed)
             Toast.makeText(this,"Kamera veya mikrofon erişimi başlatılamadı.",Toast.LENGTH_LONG).show()
         finish()
@@ -115,7 +136,7 @@ class MediaPermissionActivity:Activity(){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         if(requestCode==41){waiting=false;window.decorView.post{maybeComplete()}}
     }
-    override fun onSaveInstanceState(outState:Bundle){super.onSaveInstanceState(outState);outState.putBoolean("approved",approved);outState.putBoolean("waiting",waiting)}
+    override fun onSaveInstanceState(outState:Bundle){super.onSaveInstanceState(outState);outState.putBoolean("approved",approved);outState.putBoolean("waiting",waiting);outState.putBoolean("rememberChoice",rememberChoice)}
     override fun onDestroy(){
         if(MediaPermissionFlow.closeUi===close)MediaPermissionFlow.closeUi=null
         if(isFinishing)MediaPermissionFlow.finish(ticket,false)

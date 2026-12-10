@@ -193,23 +193,57 @@
  let sequence=0,ackCounter=0;
  const pending=new Map();
  if(bridge())bridge().onmessage=e=>{const [key,ok]=String(e.data).split("|");const waiter=pending.get(key);if(waiter){pending.delete(key);clearTimeout(waiter.timeout);ok==="1"?waiter.resolve():waiter.reject(Error("transfer rejected"));}};
- const send=o=>new Promise((resolve,reject)=>{const ack=String(++ackCounter);const timeout=setTimeout(()=>{pending.delete(ack);reject(Error("transfer timeout"));},15000);pending.set(ack,{resolve,reject,timeout});post({...o,ack});});
+ const send=o=>new Promise((resolve,reject)=>{if(!bridge()){reject(Error("transfer rejected"));return;}const ack=String(++ackCounter);const timeout=setTimeout(()=>{pending.delete(ack);reject(Error("transfer timeout"));},120000);pending.set(ack,{resolve,reject,timeout});post({...o,ack});});
+ const CHUNK=192*1024,WINDOW=4;
  async function transfer(url,name){
    const id=Date.now()+"-"+(++sequence);
+   let reader=null,begin=null,queue=[],offset=0;
+   // Rejections are observed immediately while the bounded pipeline is still filling.
+   const settle=p=>p.then(()=>null,error=>error);
+   async function drain(){const e=await queue.shift();if(e)throw e;}
+   async function chunk(bytes){
+     let pieces=[];
+     for(let j=0;j<bytes.length;j+=8192)pieces.push(String.fromCharCode.apply(null,bytes.subarray(j,j+8192)));
+     const data=btoa(pieces.join(""));
+     queue.push(settle(send({kind:"chunk",id,offset,data})));offset+=bytes.length;
+     if(queue.length>=WINDOW)await drain();
+   }
    try{
      const target=new URL(url,location.href);
      if(target.protocol!=="blob:"&&target.protocol!=="data:"&&target.origin!==location.origin)throw Error("cross-origin");
-     const response=await fetch(url,{credentials:"same-origin"});
+     // Fetch immediately in the click stack before the page can revoke its blob URL.
+     // Reserve the native transfer before waiting for slow HTTP headers.
+     const responsePromise=fetch(url,{credentials:"same-origin"});
+     begin=settle(send({kind:"begin",id,name:name||"download.bin",mime:"application/octet-stream"}));
+     const response=await responsePromise;
+     const beginError=await begin;if(beginError)throw beginError;
      if(!response.ok)throw Error("HTTP "+response.status);
-     if(response.redirected&&new URL(response.url).origin!==location.origin)throw Error("cross-origin redirect");
-     const mime=response.headers.get("content-type")||"application/octet-stream";
-     await send({kind:"begin",id,name:name||"download.bin",mime});
-     const reader=response.body.getReader();
-     while(true){const {value,done}=await reader.read();if(done)break;
-       for(let i=0;i<value.length;i+=32768){let chunk=value.subarray(i,i+32768),s="";for(let j=0;j<chunk.length;j++)s+=String.fromCharCode(chunk[j]);await send({kind:"chunk",id,data:btoa(s)});}
+     await send({kind:"meta",id,mime:response.headers.get("content-type")||"application/octet-stream"});
+     // A CORS-approved signed storage redirect is safe to stream. Fetch does not
+     // forward same-origin credentials to the new origin.
+     const length=response.headers.get("content-length");
+     const expected=(target.protocol==="blob:"||target.protocol==="data:")&&length!==null&&Number.isSafeInteger(Number(length))&&Number(length)>=0?Number(length):-1;
+     if(!response.body)throw Error("network");
+     reader=response.body.getReader();
+     const buffer=new Uint8Array(CHUNK);let used=0;
+     while(true){
+       const {value,done}=await reader.read();if(done)break;
+       for(let i=0;i<value.length;){
+         const n=Math.min(CHUNK-used,value.length-i);buffer.set(value.subarray(i,i+n),used);used+=n;i+=n;
+         if(used===CHUNK){await chunk(buffer);used=0;}
+       }
      }
-     await send({kind:"end",id});
-   }catch(e){post({kind:"abort",id});}
+     if(used)await chunk(buffer.subarray(0,used));
+     while(queue.length)await drain();
+     if(expected>=0&&expected!==offset)throw Error("size mismatch");
+     await send({kind:"end",id,total:offset,expected});
+   }catch(e){
+     if(reader)try{await reader.cancel();}catch(_){}
+     if(begin)await begin;
+     await Promise.all(queue);
+     const reason=e?.name==="TypeError"?"network":String(e?.message||"network").slice(0,60);
+     post({kind:"abort",id,reason});
+   }finally{try{reader?.releaseLock();}catch(_){}}
  }
  function handle(a){if(!a||!a.href)return false;const url=a.href;
    if(url.startsWith("blob:")||url.startsWith("data:")||(a.hasAttribute("download")&&new URL(url,location.href).origin===location.origin)){

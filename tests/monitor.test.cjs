@@ -113,3 +113,10 @@ test("quick send refuses a changed draft after insertion",()=>{
  const f=sendFixture();assert.equal(f.prepare("Devam et"),"PREPARED");f.editor.innerText="Başka metin";
  assert.equal(f.w.__floatingQuickCommit(),"STALE");assert.equal(f.counts().clicks,0);
 });
+
+test('large download protocol uses a bounded pipeline and reserves before headers',()=>{
+ assert.match(source,/CHUNK=192\*1024,WINDOW=4/);
+ assert.match(source,/120000/);
+ assert.ok(source.indexOf('begin=settle(send({kind:"begin"')<source.indexOf('const response=await responsePromise'));
+ assert.match(source,/kind:"end",id,total:offset,expected/);
+});

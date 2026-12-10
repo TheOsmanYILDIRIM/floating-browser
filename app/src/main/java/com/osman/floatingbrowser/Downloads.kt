@@ -15,13 +15,24 @@ import android.util.Base64
 import org.json.JSONObject
 
 class Downloads(private val c:Context, private val fail:(String)->Unit) {
-    private data class Transfer(val uri:Uri?,val file:File?,val output:OutputStream,var count:Long=0)
+    private data class Transfer(val uri:Uri?,val file:File?,val output:OutputStream,var count:Long=0,var lastActivity:Long=android.os.SystemClock.elapsedRealtime())
     private val active=HashMap<String,Transfer>()
     private val io=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val main=android.os.Handler(android.os.Looper.getMainLooper())
+    private val watchdog=java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+    init{
+        watchdog.scheduleWithFixedDelay({
+            if(!io.isShutdown)runCatching{io.execute{
+                val now=android.os.SystemClock.elapsedRealtime()
+                active.filterValues{now-it.lastActivity>10*60*1000L}.keys.toList().forEach{id->
+                    cancel(id);main.post{fail("İndirme: 10 dakika boyunca veri gelmedi.")}
+                }
+            }}
+        },60,60,java.util.concurrent.TimeUnit.SECONDS)
+    }
     fun messageAsync(o:JSONObject,reply:(Boolean)->Unit) {
         if(io.isShutdown){reply(false);return}
-        io.execute{val ok=message(o);main.post{runCatching{reply(ok)}}}
+        runCatching{io.execute{val ok=message(o);main.post{runCatching{reply(ok)}}}}.onFailure{reply(false)}
     }
     fun http(url:String,ua:String?,disposition:String?,mime:String?) {
         runCatching {
@@ -49,20 +60,41 @@ class Downloads(private val c:Context, private val fail:(String)->Unit) {
                             put(MediaStore.Downloads.DISPLAY_NAME,name);put(MediaStore.Downloads.MIME_TYPE,mime)
                             put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);put(MediaStore.Downloads.IS_PENDING,1)
                         })?:error("Dosya oluşturulamadı")
-                        val out=c.contentResolver.openOutputStream(uri)?:run{c.contentResolver.delete(uri,null,null);error("Dosya açılamadı")}
+                        val out=try{c.contentResolver.openOutputStream(uri)?.buffered(256*1024)?:error("Dosya açılamadı")}
+                            catch(e:Exception){c.contentResolver.delete(uri,null,null);throw e}
                         active[id]=Transfer(uri,null,out)
                     } else {
                         val folder=Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);folder.mkdirs()
                         var f=File(folder,name);var n=1;while(f.exists()){f=File(folder,"${n++}_"+name)}
-                        active[id]=Transfer(null,f,f.outputStream())
+                        active[id]=Transfer(null,f,f.outputStream().buffered(256*1024))
                     }
                 }
-                "chunk" -> {val t=active[id]?:error("Geçersiz aktarım");val b=o.getString("data");require(b.length<=100_000)
-                    val data=Base64.decode(b,Base64.DEFAULT);t.count+=data.size;require(t.count<=512L*1024*1024);t.output.write(data)}
-                "end" -> {val t=active[id]?:error("Geçersiz aktarım");t.output.close()
-                    t.uri?.let{c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)},null,null)}
-                    active.remove(id);main.post{android.widget.Toast.makeText(c,"Dosya kaydedildi",android.widget.Toast.LENGTH_SHORT).show()}}
-                "abort" -> {cancel(id);main.post{fail("Dosya aktarımı kesildi")}}
+                "meta" -> {
+                    val t=active[id]?:error("Geçersiz aktarım")
+                    val mime=o.optString("mime").substringBefore(';').trim().take(120)
+                    if(mime.matches(Regex("[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+")))
+                        t.uri?.let{c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.MIME_TYPE,mime)},null,null)}
+                    t.lastActivity=android.os.SystemClock.elapsedRealtime()
+                }
+                "chunk" -> {
+                    val t=active[id]?:error("Geçersiz aktarım")
+                    val b=o.getString("data");require(b.length<=DownloadProtocol.MAX_BASE64){"Parça çok büyük"}
+                    val data=Base64.decode(b,Base64.DEFAULT)
+                    require(DownloadProtocol.validChunk(t.count,o.optLong("offset",-1),data.size)){"Dosya parça sırası geçersiz"}
+                    t.output.write(data);t.count+=data.size;t.lastActivity=android.os.SystemClock.elapsedRealtime()
+                }
+                "end" -> {
+                    val t=active[id]?:error("Geçersiz aktarım")
+                    require(DownloadProtocol.complete(t.count,o.optLong("total",-1),o.optLong("expected",-1))){"Dosya boyutu uyuşmuyor"}
+                    t.output.close()
+                    t.uri?.let{require(c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)},null,null)>0){"Dosya yayınlanamadı"}}
+                    active.remove(id);main.post{android.widget.Toast.makeText(c,"Dosya kaydedildi",android.widget.Toast.LENGTH_SHORT).show()}
+                }
+                "abort" -> {
+                    val existed=active.containsKey(id);cancel(id)
+                    if(existed||o.optString("reason")!="transfer rejected")
+                        main.post{fail("İndirme: "+DownloadProtocol.errorLabel(o.optString("reason")))}
+                }
                 else -> error("Bilinmeyen aktarım")
             }
             true
@@ -70,5 +102,21 @@ class Downloads(private val c:Context, private val fail:(String)->Unit) {
     }
     private fun cancel(id:String){active.remove(id)?.let{t->runCatching{t.output.close()};t.uri?.let{runCatching{c.contentResolver.delete(it,null,null)}};t.file?.delete()}}
     fun cancelAll(){if(!io.isShutdown)io.execute{active.keys.toList().forEach(::cancel)}}
-    fun close(){cancelAll();io.shutdown()}
+    fun close(){watchdog.shutdownNow();cancelAll();io.shutdown()}
+}
+
+object DownloadProtocol {
+    const val CHUNK_BYTES=192*1024
+    const val MAX_BASE64=CHUNK_BYTES*4/3
+    fun validChunk(count:Long,offset:Long,size:Int)=count>=0&&offset==count&&size in 1..CHUNK_BYTES&&count<=Long.MAX_VALUE-size
+    fun complete(count:Long,total:Long,expected:Long)=count>=0&&count==total&&(expected==-1L||expected==count)
+    fun errorLabel(reason:String)=when{
+        reason=="transfer timeout"->"Dosya aktarımında zaman aşımı."
+        reason=="transfer rejected"->"Dosya yazma işlemi reddedildi."
+        reason=="size mismatch"->"İndirilen veri eksik."
+        reason=="cross-origin"->"Bu dosya adresine erişilemiyor."
+        reason=="network"->"Ağ bağlantısı veya dosya bağlantısı kesildi."
+        reason.matches(Regex("HTTP [1-5][0-9]{2}"))->reason
+        else->"Dosya aktarımı tamamlanamadı."
+    }
 }

@@ -474,6 +474,7 @@ class BrowserService:Service() {
         private var mediaRequest:PermissionRequest?=null
         private var mediaGrantRollback:(()->Unit)?=null
         private val mediaApproved=mutableSetOf<String>()
+        fun forgetMediaApproval(){mediaApproved.clear()}
         private var lastMediaErrorAt=0L
         private fun mediaError(code:String){
             android.util.Log.w("FloatingBrowser","Media: "+code)
@@ -675,7 +676,9 @@ class BrowserService:Service() {
                 permissions.all{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}}
             val requiredMask=(if(resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE))ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
                 (if(resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE))ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
-            if(valid()&&MediaPolicy.canReuse(mediaApproved,resources.toList(),mediaSessions[s.id]?:0,requiredMask)&&root.hasWindowFocus()){
+            val remembered=RememberedMedia.allows(this@BrowserService,origin,permissions)
+            val previouslyApproved=if(remembered)mediaApproved+resources.toList() else mediaApproved
+            if(valid()&&MediaPolicy.canReuse(previouslyApproved,resources.toList(),mediaSessions[s.id]?:0,requiredMask)&&root.hasWindowFocus()){
                 runCatching{request.grant(resources)}.onFailure{mediaError("WEBVIEW_GRANT_FAILED")}
                 return
             }
@@ -755,7 +758,7 @@ class BrowserService:Service() {
                     val current=Uri.parse(view.url?:"")
                     if(!isMainFrame||!supportedBridge(origin)||!supportedBridge(current)||origin.host!=current.host)return@addWebMessageListener
                     val raw=message.data?:return@addWebMessageListener
-                    if(raw.length>105000)return@addWebMessageListener
+                    if(view!==web||raw.length>DownloadProtocol.MAX_BASE64+2048)return@addWebMessageListener
                     runCatching{val o=JSONObject(raw)
                         if(o.optString("kind")=="phase"){
                             // Status is consumed from a single ordered native snapshot path.
@@ -768,6 +771,7 @@ class BrowserService:Service() {
                         }else {
                             if(o.optString("kind")=="begin" && SystemClock.elapsedRealtime()>maxOf(lastGesture+15000L,downloadAllowedUntil)){
                                 reply.postMessage(o.optString("ack")+"|0")
+                                Toast.makeText(this@BrowserService,"İndirmeyi tekrar dokunarak başlat.",Toast.LENGTH_SHORT).show()
                             }else downloads.messageAsync(o){ok->reply.postMessage(o.optString("ack")+"|"+if(ok)"1" else "0")}
                         }
                     }.onFailure{s.error="Sayfa mesajı işlenemedi"}
@@ -1139,7 +1143,12 @@ class BrowserService:Service() {
                             Text("Pencere opaklığı: ${(opacity*100).toInt()}%",fontSize=12.sp)
                             Slider(value=opacity,onValueChange={opacity=it},valueRange=.45f..1f,onValueChangeFinished={s.opacity=opacity;layout();BrowserState.store(this@BrowserService)})
                             Text("Mikrofon ve kamera",fontSize=13.sp,color=Accent,modifier=Modifier.padding(8.dp))
-                            Text("Siteler erişim istediğinde ayrı ayrı onaylanır.",fontSize=12.sp,color=Color.Gray,modifier=Modifier.padding(horizontal=8.dp))
+                            Text("Siteye özel tek seferlik veya kalıcı izin.",fontSize=12.sp,color=Color.Gray,modifier=Modifier.padding(horizontal=8.dp))
+                            TextButton(onClick={
+                                RememberedMedia.clear(this@BrowserService)
+                                windows.values.forEach{it.forgetMediaApproval()}
+                                Toast.makeText(this@BrowserService,"Hatırlanan izinler silindi. Mevcut erişimi durdurmak için sayfayı yenile.",Toast.LENGTH_LONG).show()
+                            }){Text("Hatırlanan site izinlerini temizle")}
                             TextButton(onClick={
                                 change(Mode.MINI)
                                 runCatching{startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
