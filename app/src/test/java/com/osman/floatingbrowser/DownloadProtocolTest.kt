@@ -35,8 +35,20 @@ class DownloadProtocolTest {
         val badge=DownloadBadge.terminal("file",1000L)
         assertEquals("file",badge.id)
         assertTrue(badge.visible(1000L))
-        assertTrue(badge.visible(5499L))
-        assertFalse(badge.visible(5500L))
+        assertTrue(badge.visible(8999L))
+        assertFalse(badge.visible(9000L))
         assertFalse(badge.visible(99999L))
+    }
+    @Test fun freshCompletionTakesPriorityOverActiveProgress(){
+        val active=DownloadRow("a","active.zip")
+        val done=DownloadRow("b","done.zip",phase=DownloadPhase.DONE)
+        val rows=listOf(active,done)
+        val badge=DownloadBadge.terminal("b",1000L)
+        assertEquals(done,DownloadBadge.select(rows,badge,1000L))
+        assertEquals(active,DownloadBadge.select(rows,badge,9000L))
+        assertEquals(active,DownloadBadge.select(rows,null,1000L))
+        assertNull(DownloadBadge.select(listOf(done),null,1000L))
+        assertNull(DownloadBadge.select(listOf(done),badge,9000L))
+        assertEquals(active,DownloadBadge.select(listOf(active),badge,1000L))
     }
 }
