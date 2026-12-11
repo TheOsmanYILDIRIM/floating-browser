@@ -41,6 +41,14 @@ data class DownloadRow(val id:String,val name:String,val mime:String="",val phas
     val bytes:Long=0,val total:Long=-1,val detail:String="",val uri:String?=null,val dm:Long?=null,val media:String?=null){
     val fraction:Float? get()=if(total>0)(bytes.toDouble()/total).coerceIn(0.0,1.0).toFloat()else null
 }
+// Terminal notifications are transient; download history is persistent and independent.
+internal data class DownloadBadge(val id:String,val until:Long){
+    fun visible(now:Long)=now<until
+    companion object{
+        const val DISPLAY_MS=4500L
+        fun terminal(id:String,now:Long)=DownloadBadge(id,now+DISPLAY_MS)
+    }
+}
 object DownloadCenter {
     val rows=mutableStateListOf<DownloadRow>()
     private val callbacks=mutableMapOf<String,()->Unit>()
@@ -50,6 +58,16 @@ object DownloadCenter {
     private var loaded=false
     private lateinit var app:Context
     private var polling=false
+    private var terminalBadge:DownloadBadge?=null
+    internal fun badge(now:Long):DownloadBadge?=terminalBadge?.takeIf{it.visible(now)}
+    private fun markTerminal(id:String){
+        terminalBadge=DownloadBadge.terminal(id,android.os.SystemClock.elapsedRealtime())
+    }
+    fun acknowledgeBadge(){
+        if(terminalBadge==null)return
+        terminalBadge=null
+        listeners.toList().forEach{it()}
+    }
     private fun prefs(c:Context)=c.getSharedPreferences("download_center",0)
     fun load(c:Context){
         if(loaded)return
@@ -101,7 +119,9 @@ object DownloadCenter {
         changed(true);return true
     }
     fun notice(c:Context,name:String,reason:String){
-        load(c);rows.add(0,DownloadRow(UUID.randomUUID().toString(),name.take(180),phase=DownloadPhase.FAILED,detail=reason.take(180)));changed(true)
+        load(c);val id=UUID.randomUUID().toString()
+        rows.add(0,DownloadRow(id,name.take(180),phase=DownloadPhase.FAILED,detail=reason.take(180)))
+        markTerminal(id);changed(true)
     }
     fun system(c:Context,id:Long,name:String,mime:String,media:String?){
         load(c);rows.add(0,DownloadRow("dm:"+id,name.take(180),mime.take(120),dm=id,media=media));changed(true)
@@ -115,7 +135,7 @@ object DownloadCenter {
             uri=uri?.toString()?:old.uri,media=media?:old.media,mime=mime?.take(120)?:old.mime)
         if(old==next)return
         rows[index]=next
-        if(!phase.active)callbacks.remove(id)
+        if(!phase.active){callbacks.remove(id);markTerminal(id)}
         changed(!phase.active||old.phase!=phase)
     }
     fun cancel(c:Context,id:String){
@@ -139,7 +159,9 @@ object DownloadCenter {
     fun forget(c:Context,id:String){
         load(c);val r=rows.firstOrNull{it.id==id}?:return
         if(r.phase.active)return
-        rows.removeAll{it.id==id};changed(true)
+        rows.removeAll{it.id==id}
+        if(terminalBadge?.id==id)terminalBadge=null
+        changed(true)
     }
     private fun schedule(){
         if(polling||!loaded||rows.none{it.dm!=null&&it.phase==DownloadPhase.RUNNING})return
@@ -173,7 +195,7 @@ object DownloadCenter {
         },1000)
     }
     fun open(c:Context){
-        load(c);runCatching{c.startActivity(Intent(c,DownloadActivity::class.java).addFlags(if(c is android.app.Activity)0 else Intent.FLAG_ACTIVITY_NEW_TASK))}
+        load(c);acknowledgeBadge();runCatching{c.startActivity(Intent(c,DownloadActivity::class.java).addFlags(if(c is android.app.Activity)0 else Intent.FLAG_ACTIVITY_NEW_TASK))}
     }
     fun openFile(c:Context,r:DownloadRow){
         if(r.phase!=DownloadPhase.DONE)return
@@ -206,7 +228,7 @@ internal class DownloadBar(private val c:Context,private val wm:WindowManager,pr
     private val view=TextView(c).apply{
         gravity=Gravity.CENTER;setTextColor(android.graphics.Color.WHITE);textSize=12f
         setPadding(dp(12),dp(5),dp(12),dp(5));maxLines=1
-        setOnClickListener{open()}
+        setOnClickListener{DownloadCenter.acknowledgeBadge();open()}
     }
     private var attached=false
     private val lp=WindowManager.LayoutParams(-2,dp(32),WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -214,11 +236,17 @@ internal class DownloadBar(private val c:Context,private val wm:WindowManager,pr
         gravity=Gravity.TOP or Gravity.RIGHT
         if(Build.VERSION.SDK_INT>=30)setFitInsetsTypes(0)
     }
+    private val handler=Handler(Looper.getMainLooper())
+    private val expire=Runnable{sync()}
     private val listener:()->Unit={sync()}
     init{DownloadCenter.listen(listener);sync()}
     fun sync(){
+        handler.removeCallbacks(expire)
         val active=DownloadCenter.rows.filter{it.phase.active}
-        val r=active.firstOrNull()?:DownloadCenter.rows.firstOrNull()
+        val now=android.os.SystemClock.elapsedRealtime()
+        val badge=DownloadCenter.badge(now)
+        val r=active.firstOrNull()?:badge?.let{b->DownloadCenter.rows.firstOrNull{it.id==b.id}}
+        if(badge!=null)handler.postDelayed(expire,(badge.until-now).coerceAtLeast(1L))
         if(r==null||!allowed()){
             if(attached){runCatching{wm.removeViewImmediate(view)};attached=false}
             return
@@ -237,11 +265,11 @@ internal class DownloadBar(private val c:Context,private val wm:WindowManager,pr
         else runCatching{wm.updateViewLayout(view,lp)}
     }
     fun raise(){if(attached){runCatching{wm.removeViewImmediate(view)};attached=false};sync()}
-    fun close(){DownloadCenter.unlisten(listener);if(attached)runCatching{wm.removeViewImmediate(view)};attached=false}
+    fun close(){handler.removeCallbacks(expire);DownloadCenter.unlisten(listener);if(attached)runCatching{wm.removeViewImmediate(view)};attached=false}
 }
 class DownloadActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:android.os.Bundle?){
-        super.onCreate(savedInstanceState);DownloadCenter.load(this)
+        super.onCreate(savedInstanceState);DownloadCenter.load(this);DownloadCenter.acknowledgeBadge()
         setContent{FloatTheme{
             Surface(color=Ink,modifier=Modifier.fillMaxSize()){
                 Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp)){

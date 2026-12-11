@@ -26,4 +26,12 @@ class DownloadProtocolTest {
         assertTrue(DownloadProtocol.complete(offset,offset,offset))
         assertFalse(DownloadProtocol.complete(offset,offset,offset+1))
     }
+    @Test fun terminalBadgeExpiresWithoutChangingDownloadHistory(){
+        val badge=DownloadBadge.terminal("file",1000L)
+        assertEquals("file",badge.id)
+        assertTrue(badge.visible(1000L))
+        assertTrue(badge.visible(5499L))
+        assertFalse(badge.visible(5500L))
+        assertFalse(badge.visible(99999L))
+    }
 }
