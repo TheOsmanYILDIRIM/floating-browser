@@ -232,14 +232,49 @@
  });
  // Keep legacy text frames small; binary uses larger bounded frames with fewer acknowledgements.
  const CHUNK=binary?768*1024:192*1024,WINDOW=binary?2:4;
+ // Keep a few original Blob references, not copies. Revoking the public URL still
+ // takes effect immediately; a short local grace period lets an authorized download
+ // listener use the already-created Blob even if its URL was revoked in the click stack.
+ const recentBlobs=new Map();
+ function dropBlob(key){
+   const entry=recentBlobs.get(key);
+   if(entry){clearTimeout(entry.timer);recentBlobs.delete(key);}
+ }
+ function retainBlob(key,blob,ms){
+   dropBlob(key);
+   // Bound idle retained references by count and aggregate bytes. A single large Blob
+   // is allowed, so this does not impose a maximum downloadable file size.
+   const limit=256*1024*1024;
+   let retained=0;for(const e of recentBlobs.values())retained+=e.blob.size;
+   while(recentBlobs.size>=8||(recentBlobs.size&&retained+blob.size>limit)){
+     const oldest=recentBlobs.keys().next().value;retained-=recentBlobs.get(oldest).blob.size;dropBlob(oldest);
+   }
+   const entry={blob,timer:0};recentBlobs.set(key,entry);
+   entry.timer=setTimeout(()=>{if(recentBlobs.get(key)===entry)dropBlob(key);},ms);
+ }
+ if(bridge()&&typeof Blob==="function"&&typeof URL.createObjectURL==="function"&&typeof URL.revokeObjectURL==="function"){
+   try{
+     const create=URL.createObjectURL,revoke=URL.revokeObjectURL;
+     URL.createObjectURL=function(...args){
+       const key=Reflect.apply(create,this,args);
+       try{if(args[0] instanceof Blob)retainBlob(key,args[0],60000);}catch(_){}
+       return key;
+     };
+     URL.revokeObjectURL=function(...args){
+       const result=Reflect.apply(revoke,this,args);
+       try{const key=String(args[0]),entry=recentBlobs.get(key);if(entry)retainBlob(key,entry.blob,15000);}catch(_){}
+       return result;
+     };
+   }catch(_){}
+ }
  const liveTransfers=new Map();
  window.__floatingCancelDownload=id=>{const task=liveTransfers.get(id);if(task){task.cancelled=true;task.controller?.abort();return true;}return false;};
  async function transfer(url,name,previewTicket=""){
    const id=Date.now()+"-"+(++sequence);
    let reader=null,begin=null,queue=[],offset=0,controller=null,stage="headers";
    const task={cancelled:false,controller:null};liveTransfers.set(id,task);
-   let webBytes=0,sentBytes=0,requests=0,httpStatus=0,diagReady=false,reportedAt=0,diagStage="headers",previousFailure="";
-   const metrics=()=>({webBytes,sentBytes,requests,httpStatus,stage:diagStage,previousFailure});
+   let webBytes=0,sentBytes=0,requests=0,httpStatus=0,diagReady=false,reportedAt=0,diagStage="headers",previousFailure="",source="unknown";
+   const metrics=()=>({webBytes,sentBytes,requests,httpStatus,stage:diagStage,previousFailure,source});
    function report(next,force=false){
      diagStage=next;
      const now=Date.now();
@@ -286,14 +321,36 @@
    try{
      const target=new URL(url,location.href);
      if(target.protocol!=="blob:"&&target.protocol!=="data:"&&target.origin!==location.origin)throw Error("cross-origin");
-     // Fetch immediately in the click stack before the page can revoke its blob URL.
-     // Reserve the native transfer before waiting for slow HTTP headers.
+     const held=target.protocol==="blob:"?recentBlobs.get(target.href)?.blob:null;
+     source=held?"blob-direct":target.protocol==="blob:"?"blob-url":target.protocol==="data:"?"data":"https";
+     // Capture the original Blob synchronously. If it is unavailable, start the
+     // normal fetch in the click stack before the page can revoke the URL.
      check();newController();
-     let responsePromise=request({});
-     responsePromise.catch(()=>{});
+     let responsePromise=held?null:request({});
+     responsePromise?.catch(()=>{});
      begin=settle(send({kind:"begin",id,name:name||"download.bin",mime:"application/octet-stream",previewTicket}));
      const beginError=await begin;if(beginError)throw beginError;
-     diagReady=true;report("headers",true);
+     diagReady=true;report(held?"body":"headers",true);
+     if(held){
+       stage="body";
+       const mime=held.type||"application/octet-stream",expected=held.size;
+       if(/\.(zip|7z|rar|mp4|webm|mov|mp3|wav|png|jpe?g|gif|webp|apk|pdf)$/i.test(name||"")&&
+          /^text\/html(?:;|$)/i.test(mime))throw Error("unexpected response");
+       check();await send({kind:"meta",id,mime,expected});
+       for(let at=0;at<expected;){
+         check();
+         const size=Math.min(CHUNK,expected-at);
+         const data=new Uint8Array(await networkWait(held.slice(at,at+size).arrayBuffer()));
+         check();if(data.length!==size)throw Error("size mismatch");
+         webBytes+=data.length;at+=data.length;report("body");
+         await chunk(data);
+       }
+       report("bridge",true);
+       while(queue.length)await drain();
+       check();report("finalizing",true);
+       await send({kind:"end",id,total:offset,expected,...metrics()});
+       return;
+     }
      for(let attempt=0;;attempt++){
        try{
      stage="headers";
@@ -388,7 +445,7 @@
      if(reader)try{await reader.cancel();}catch(_){}
      if(begin)await begin;
      await Promise.all(queue);
-     const reason=task.cancelled?"cancelled":e?.name==="TypeError"?"network "+stage:String(e?.message||"network").slice(0,60);
+     const reason=task.cancelled?"cancelled":e?.name==="TypeError"?(source==="blob-url"&&stage==="headers"?"blob unavailable":source==="blob-direct"?"blob read failure":"network "+stage):String(e?.message||"network").slice(0,60);
      post({kind:"abort",id,reason,...metrics()});
    }finally{liveTransfers.delete(id);try{reader?.releaseLock();}catch(_){}}
  }

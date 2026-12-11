@@ -37,7 +37,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
     }
     private fun observe(t:Transfer,o:JSONObject){
         t.diag.observe(o.optString("stage"),o.optLong("webBytes",-1),o.optLong("sentBytes",-1),
-            o.optInt("requests",-1),o.optInt("httpStatus",-1),o.optString("previousFailure"))
+            o.optInt("requests",-1),o.optInt("httpStatus",-1),o.optString("previousFailure"),o.optString("source"))
     }
     private fun finish(id:String,phase:DownloadPhase,detail:String){
         val t=active[id]?:return
@@ -208,7 +208,9 @@ internal class DownloadDiagnostics {
     private var requests=0
     private var httpStatus=0
     private var previousFailure=""
-    fun observe(next:String,web:Long,sent:Long,attempts:Int,status:Int,failure:String){
+    private var source="unknown"
+    fun observe(next:String,web:Long,sent:Long,attempts:Int,status:Int,failure:String,origin:String="unknown"){
+        if(origin in setOf("blob-direct","blob-url","data","https"))source=origin
         if(next in setOf("headers","response","body","bridge","range","retry","finalizing"))stage=next
         if(web>=webBytes)webBytes=web
         if(sent in sentBytes..webBytes)sentBytes=sent
@@ -222,7 +224,10 @@ internal class DownloadDiagnostics {
             "bridge"->"Köprü onayı bekleniyor";"range"->"Kısmi yanıt bekleniyor";"retry"->"Yeniden deneniyor"
             "finalizing"->"Dosya tamamlanıyor";"done"->"Tamamlandı";"write"->"Dosya yazma hatası";else->"Bilinmiyor"
         }
-        return "$name · ${seconds}s · İstek: $requests · HTTP: ${if(httpStatus==0)"—" else httpStatus}\n"+
+        val route=when(source){
+            "blob-direct"->"Yerel Blob (doğrudan)";"blob-url"->"Geçici Blob bağlantısı";"data"->"Data URL";"https"->"HTTPS";else->"Bilinmiyor"
+        }
+        return "$route · $name · ${seconds}s · İstek: $requests · HTTP: ${if(httpStatus==0)"—" else httpStatus}\n"+
             "Ağ RX (uygulama UID, yaklaşık): ${DownloadCenter.bytes(uidRx)} · Cihaz toplam RX: ${DownloadCenter.bytes(deviceRx)}\n"+
             "WebView okudu: ${DownloadCenter.bytes(webBytes)} · Köprüye gönderildi: ${DownloadCenter.bytes(sentBytes)}\n"+
             "Dosyaya yazıldı (tampon dahil): ${DownloadCenter.bytes(written)} · Tüm denemeler: ${DownloadCenter.bytes(writtenTotal)}"+
@@ -259,6 +264,8 @@ object DownloadProtocol {
         reason=="cross-origin"->"Bu dosya adresine erişilemiyor."
         reason=="network timeout"->"Sunucudan 60 saniye boyunca veri gelmedi."
         reason=="unexpected response"->"Dosya yerine bir web sayfası döndü. Bağlantıyı yenileyip tekrar deneyin."
+        reason=="blob unavailable"->"Geçici dosya bağlantısı geçersiz veya bu belgeye ait değil."
+        reason=="blob read failure"->"Yerel Blob verisi okunamadı."
         reason=="network headers"->"Dosya yanıtı alınamadı (ağ, bağlantı süresi veya CORS)."
         reason=="network body"->"Dosya verisi gelirken ağ bağlantısı kesildi."
         reason=="network"->"Ağ bağlantısı veya dosya bağlantısı kesildi."

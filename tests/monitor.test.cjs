@@ -121,7 +121,7 @@ test('large download protocol uses a bounded pipeline and reserves before header
  assert.match(source,/kind:"end",id,total:offset,expected/);
 });
 
-async function downloadFixture({size=5*1024*1024+137,breakAt=0,truncate=false,blob=false,rejectChunk=false,firstFails=false,noEtag=false,cancelAt=0,binary=false,stallFirst=false,html=false,allFail=false}={}){
+async function downloadFixture({size=5*1024*1024+137,breakAt=0,truncate=false,blob=false,rejectChunk=false,firstFails=false,noEtag=false,cancelAt=0,binary=false,stallFirst=false,html=false,allFail=false,captured=false,revoked=false}={}){
  const data=Buffer.alloc(size);
  for(let i=0;i<data.length;i++)data[i]=(i*31+(i>>>8))&255;
  const loc={hostname:"colab.research.google.com",href:"https://colab.research.google.com/test",origin:"https://colab.research.google.com"};
@@ -166,18 +166,24 @@ async function downloadFixture({size=5*1024*1024+137,breakAt=0,truncate=false,bl
    if(o.kind==="end")assert.equal(o.total,received);
  }};
  const w={FloatingBridge:bridge};w.top=w;class Anchor{click(){}}
+ class PageURL extends URL {}
+ let objectUrlRevoked=false;
+ PageURL.createObjectURL=()=> "blob:"+loc.origin+"/captured";
+ PageURL.revokeObjectURL=()=>{objectUrlRevoked=true;};
  vm.runInNewContext(binary?source.replace("/* NATIVE_BINARY */ false","true"):source,{window:w,location:loc,navigator:{},document:{addEventListener(){}},HTMLAnchorElement:Anchor,
-   URL,AbortController,Uint8Array,Date,btoa:s=>{assert.ok(!binary,"Base64 must not be used in binary mode");return Buffer.from(s,"binary").toString("base64")},
+   URL:PageURL,Blob,AbortController,Uint8Array,Date,btoa:s=>{assert.ok(!binary,"Base64 must not be used in binary mode");return Buffer.from(s,"binary").toString("base64")},
    setTimeout:(fn,ms)=>setTimeout(fn,ms===120000?10000:ms===60000?40:Math.min(ms,5)),clearTimeout,
    fetch:(url,opt)=>{
-     if(!opt.headers){fetchCount++;return fetchCount===1?initialHeaders:allFail?Promise.reject(new TypeError("failed")):Promise.resolve(response(0,false));}
+     if(!opt.headers){fetchCount++;if(objectUrlRevoked)return Promise.reject(new TypeError("revoked URL"));return fetchCount===1?initialHeaders:allFail?Promise.reject(new TypeError("failed")):Promise.resolve(response(0,false));}
      const start=Number(opt.headers.Range.match(/bytes=(\d+)-/)[1]);
      assert.equal(opt.headers["If-Range"],'"stable"');ranges.push(start);
      return Promise.resolve(response(start,false));
    }});
- const promise=w.__floatingDownload(blob?"blob:"+loc.origin+"/id":loc.origin+"/file","test.zip");
+ let url=blob?"blob:"+loc.origin+"/id":loc.origin+"/file";
+ if(captured){url=PageURL.createObjectURL(new Blob([data],{type:html?"text/html":"application/zip"}));if(revoked)PageURL.revokeObjectURL(url);}
+ const promise=w.__floatingDownload(url,"test.zip");
  assert.equal(records[0],"begin");
- if(firstFails||allFail)rejectHeaders(new TypeError("first request failed"));else if(!stallFirst)resolveHeaders(response(0,breakAt>0));
+ if(!captured){if(firstFails||allFail)rejectHeaders(new TypeError("first request failed"));else if(!stallFirst)resolveHeaders(response(0,breakAt>0));}
  await promise;
  return {records,output:Buffer.concat(output),data,ranges,maxOutstanding,fetchCount,reasons,binaryCount,metrics};
 }
@@ -244,4 +250,19 @@ test("diagnostics preserve cumulative read and sent bytes across clean retries",
 test("diagnostics distinguish read bytes from queued bytes on a truncated blob",async()=>{
  const f=await downloadFixture({binary:true,blob:true,truncate:true,size:100000});const m=f.metrics.at(-1);
  assert.equal(m.kind,"abort");assert.equal(m.stage,"body");assert.equal(m.webBytes,99999);assert.equal(m.sentBytes,0);
+});
+
+test("revoked original Blob downloads 24 MiB without any second fetch",async()=>{
+ const f=await downloadFixture({binary:true,captured:true,revoked:true,size:24*1024*1024+137});const m=f.metrics.at(-1);
+ assert.equal(m.kind,"end");assert.equal(m.source,"blob-direct");assert.equal(m.requests,0);assert.equal(m.httpStatus,0);
+ assert.equal(f.fetchCount,0);assert.equal(m.webBytes,f.data.length);assert.deepEqual(f.output,f.data);
+});
+test("revoked original Blob works over legacy Base64 and cancellation is honored",async()=>{
+ const f=await downloadFixture({captured:true,revoked:true});assert.equal(f.fetchCount,0);assert.deepEqual(f.output,f.data);
+ const c=await downloadFixture({binary:true,captured:true,revoked:true,cancelAt:768*1024});
+ assert.equal(c.fetchCount,0);assert.deepEqual(c.reasons,["cancelled"]);assert.ok(!c.records.includes("end"));
+});
+test("uncaptured Blob failure is labeled separately from HTTP failure",async()=>{
+ const f=await downloadFixture({binary:true,blob:true,allFail:true});const m=f.metrics.at(-1);
+ assert.equal(m.source,"blob-url");assert.equal(m.reason,"blob unavailable");assert.equal(m.requests,1);assert.equal(m.webBytes,0);
 });
