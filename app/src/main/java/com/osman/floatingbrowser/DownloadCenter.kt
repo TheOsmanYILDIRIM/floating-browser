@@ -38,7 +38,7 @@ enum class DownloadPhase(val label:String){
     val active get()=this==RUNNING||this==CANCELLING
 }
 data class DownloadRow(val id:String,val name:String,val mime:String="",val phase:DownloadPhase=DownloadPhase.RUNNING,
-    val bytes:Long=0,val total:Long=-1,val detail:String="",val uri:String?=null,val dm:Long?=null,val media:String?=null){
+    val bytes:Long=0,val total:Long=-1,val detail:String="",val uri:String?=null,val dm:Long?=null,val media:String?=null,val diagnostic:String=""){
     val fraction:Float? get()=if(total>0)(bytes.toDouble()/total).coerceIn(0.0,1.0).toFloat()else null
 }
 // Terminal notifications are transient; download history is persistent and independent.
@@ -81,7 +81,7 @@ object DownloadCenter {
                 if(phase.active&&dm==null)phase=DownloadPhase.FAILED
                 rows.add(DownloadRow(o.optString("id"),o.optString("name"),o.optString("mime"),phase,o.optLong("bytes"),o.optLong("total",-1),
                     if(phase==DownloadPhase.FAILED&&o.optString("phase")=="RUNNING")"Oturum kapandı" else o.optString("detail"),
-                    o.optString("uri").ifBlank{null},dm,o.optString("media").ifBlank{null}))
+                    o.optString("uri").ifBlank{null},dm,o.optString("media").ifBlank{null},o.optString("diagnostic")))
             }
         }
         // Import previously recorded completed media and system downloads once.
@@ -100,7 +100,7 @@ object DownloadCenter {
         if(!loaded)return
         val a=JSONArray()
         rows.forEach{r->a.put(JSONObject().put("id",r.id).put("name",r.name).put("mime",r.mime).put("phase",r.phase.name)
-            .put("bytes",r.bytes).put("total",r.total).put("detail",r.detail).put("uri",r.uri.orEmpty()).put("dm",r.dm?:-1).put("media",r.media.orEmpty()))}
+            .put("bytes",r.bytes).put("total",r.total).put("detail",r.detail).put("uri",r.uri.orEmpty()).put("dm",r.dm?:-1).put("media",r.media.orEmpty()).put("diagnostic",r.diagnostic))}
         prefs(app).edit().putString("items",a.toString()).apply()
     }
     private fun changed(persist:Boolean=false){
@@ -126,17 +126,26 @@ object DownloadCenter {
     fun system(c:Context,id:Long,name:String,mime:String,media:String?){
         load(c);rows.add(0,DownloadRow("dm:"+id,name.take(180),mime.take(120),dm=id,media=media));changed(true)
     }
-    fun update(c:Context,id:String,phase:DownloadPhase,detail:String="",bytes:Long?=null,total:Long?=null,uri:Uri?=null,media:String?=null,mime:String?=null){
+    fun update(c:Context,id:String,phase:DownloadPhase,detail:String="",bytes:Long?=null,total:Long?=null,uri:Uri?=null,media:String?=null,mime:String?=null,diagnostic:String?=null){
         load(c);val index=rows.indexOfFirst{it.id==id};if(index<0)return
         val old=rows[index]
         if(!old.phase.active)return
         if(old.phase==DownloadPhase.CANCELLING&&phase==DownloadPhase.RUNNING)return
         val next=old.copy(phase=phase,detail=detail.take(180),bytes=bytes?:old.bytes,total=total?:old.total,
-            uri=uri?.toString()?:old.uri,media=media?:old.media,mime=mime?.take(120)?:old.mime)
+            uri=uri?.toString()?:old.uri,media=media?:old.media,mime=mime?.take(120)?:old.mime,diagnostic=diagnostic?.take(1000)?:old.diagnostic)
         if(old==next)return
         rows[index]=next
         if(!phase.active){callbacks.remove(id);markTerminal(id)}
         changed(!phase.active||old.phase!=phase)
+    }
+    fun diagnose(c:Context,id:String,diagnostic:String){
+        load(c)
+        val index=rows.indexOfFirst{it.id==id}
+        if(index<0)return
+        val old=rows[index]
+        if(!old.phase.active||old.diagnostic==diagnostic)return
+        // Do not reset the status/progress badge or overwrite errors for periodic samples.
+        rows[index]=old.copy(diagnostic=diagnostic.take(1000))
     }
     fun cancel(c:Context,id:String){
         load(c);val r=rows.firstOrNull{it.id==id}?:return
@@ -298,6 +307,11 @@ class DownloadActivity:ComponentActivity(){
                                         else LinearProgressIndicator(Modifier.fillMaxWidth())
                                     }
                                     if(r.detail.isNotBlank())Text(r.detail,fontSize=11.sp,color=Color.Gray)
+                                    if(r.diagnostic.isNotBlank()){
+                                        Spacer(Modifier.height(6.dp))
+                                        Text("İndirme tanılama",fontSize=12.sp,color=Accent)
+                                        Text(r.diagnostic,fontSize=11.sp,color=Color(0xFFB6BAC4))
+                                    }
                                 }
                             }
                         }

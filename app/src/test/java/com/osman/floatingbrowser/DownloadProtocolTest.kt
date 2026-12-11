@@ -26,6 +26,11 @@ class DownloadProtocolTest {
         assertTrue(DownloadProtocol.complete(offset,offset,offset))
         assertFalse(DownloadProtocol.complete(offset,offset,offset+1))
     }
+    @Test fun trafficCounterDeltaHandlesUnsupportedAndReset(){
+        assertEquals(-1L,DownloadDiagnostics.delta(-1,100))
+        assertEquals(-1L,DownloadDiagnostics.delta(100,50))
+        assertEquals(300L,DownloadDiagnostics.delta(100,400))
+    }
     @Test fun terminalBadgeExpiresWithoutChangingDownloadHistory(){
         val badge=DownloadBadge.terminal("file",1000L)
         assertEquals("file",badge.id)

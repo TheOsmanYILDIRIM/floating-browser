@@ -238,6 +238,20 @@
    const id=Date.now()+"-"+(++sequence);
    let reader=null,begin=null,queue=[],offset=0,controller=null,stage="headers";
    const task={cancelled:false,controller:null};liveTransfers.set(id,task);
+   let webBytes=0,sentBytes=0,requests=0,httpStatus=0,diagReady=false,reportedAt=0,diagStage="headers",previousFailure="";
+   const metrics=()=>({webBytes,sentBytes,requests,httpStatus,stage:diagStage,previousFailure});
+   function report(next,force=false){
+     diagStage=next;
+     const now=Date.now();
+     if(!diagReady||(!force&&now-reportedAt<1000))return;
+     reportedAt=now;
+     try{post({kind:"diag",id,...metrics()});}catch(_){}
+   }
+   function safeFailure(e){
+     const reason=String(e?.message||"");
+     if(e?.name==="TypeError")return "network "+stage;
+     return /^(network timeout|network|size mismatch|transfer timeout|transfer rejected|unexpected response|cancelled|HTTP [1-5][0-9]{2})$/.test(reason)?reason:"other";
+   }
    const check=()=>{if(task.cancelled)throw Error("cancelled");};
    const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
    function newController(){
@@ -251,7 +265,10 @@
        Promise.resolve(p).then(v=>{clearTimeout(timer);resolve(v);},e=>{clearTimeout(timer);reject(e);});
      });
    }
-   const request=options=>networkWait(fetch(url,{credentials:"same-origin",signal:controller.signal,...options}));
+   const request=options=>{
+     requests++;httpStatus=0;report(options.headers?"range":"headers",true);
+     return networkWait(fetch(url,{credentials:"same-origin",signal:controller.signal,...options}));
+   };
    // Rejections are observed immediately while the bounded pipeline is still filling.
    const settle=p=>p.then(()=>null,error=>error);
    async function drain(){const e=await queue.shift();if(e)throw e;}
@@ -263,8 +280,8 @@
        for(let j=0;j<bytes.length;j+=8192)pieces.push(String.fromCharCode.apply(null,bytes.subarray(j,j+8192)));
        queue.push(settle(send({kind:"chunk",id,offset,data:btoa(pieces.join(""))})));
      }
-     offset+=bytes.length;
-     if(queue.length>=WINDOW)await drain();
+     offset+=bytes.length;sentBytes+=bytes.length;
+     if(queue.length>=WINDOW){report("bridge");await drain();report("body");}
    }
    try{
      const target=new URL(url,location.href);
@@ -276,10 +293,12 @@
      responsePromise.catch(()=>{});
      begin=settle(send({kind:"begin",id,name:name||"download.bin",mime:"application/octet-stream",previewTicket}));
      const beginError=await begin;if(beginError)throw beginError;
+     diagReady=true;report("headers",true);
      for(let attempt=0;;attempt++){
        try{
      stage="headers";
      const response=await responsePromise;
+     httpStatus=response.status;report("response",true);
      if(!response.ok)throw Error("HTTP "+response.status);
      const mime=response.headers.get("content-type")||"application/octet-stream";
      // An authentication/error document must not be published as a ZIP or media file.
@@ -298,7 +317,7 @@
      // Only resume a byte-identical HTTP representation with a strong validator.
      const resumable=target.protocol==="https:"&&identity&&expected>0&&/^"[^"\r\n]+"$/.test(etag);
      if(!response.body)throw Error("network");
-     stage="body";
+     stage="body";report("body",true);
      reader=response.body.getReader();
      const buffer=new Uint8Array(CHUNK);let used=0,attempts=0;
      async function resume(){
@@ -311,12 +330,13 @@
          let r;
          controller.abort();newController();
          try{r=await request({headers:{"Range":"bytes="+received+"-","If-Range":etag}});}catch(_){continue;}
+         httpStatus=r.status;report("range",true);
          const cr=r.headers.get("content-range");
          const validEncoding=r.headers.get("content-encoding");
          const same=!r.redirected||new URL(r.url).origin===location.origin;
          if(r.status===206&&cr==="bytes "+received+"-"+(expected-1)+"/"+expected&&
             r.headers.get("etag")===etag&&((same&&!validEncoding)||validEncoding?.toLowerCase()==="identity")&&r.body){
-           reader=r.body.getReader();return true;
+           reader=r.body.getReader();report("body",true);return true;
          }
          try{await r.body?.cancel();}catch(_){}
          return false;
@@ -335,20 +355,23 @@
          }
          break;
        }
+       webBytes+=value.length;report("body");
        for(let i=0;i<value.length;){
          const n=Math.min(CHUNK-used,value.length-i);buffer.set(value.subarray(i,i+n),used);used+=n;i+=n;
          if(used===CHUNK){await chunk(buffer);used=0;}
        }
      }
      if(used)await chunk(buffer.subarray(0,used));
+     report("bridge",true);
      while(queue.length)await drain();
      if(expected>=0&&expected!==offset)throw Error("size mismatch");
-     check();await send({kind:"end",id,total:offset,expected});
+     check();report("finalizing",true);await send({kind:"end",id,total:offset,expected,...metrics()});
      return;
        }catch(e){
          const reason=String(e?.message||"");
          const retryable=e?.name==="TypeError"||reason==="network"||reason==="network timeout"||reason==="size mismatch"||/^HTTP (408|429|5[0-9]{2})$/.test(reason);
          if(task.cancelled||target.protocol!=="https:"||attempt>=2||!retryable)throw e;
+         previousFailure=safeFailure(e);report("retry",true);
          controller.abort();
          if(reader){try{await reader.cancel();}catch(_){}try{reader.releaseLock();}catch(_){}reader=null;}
          const errors=await Promise.all(queue);queue=[];
@@ -366,7 +389,7 @@
      if(begin)await begin;
      await Promise.all(queue);
      const reason=task.cancelled?"cancelled":e?.name==="TypeError"?"network "+stage:String(e?.message||"network").slice(0,60);
-     post({kind:"abort",id,reason});
+     post({kind:"abort",id,reason,...metrics()});
    }finally{liveTransfers.delete(id);try{reader?.releaseLock();}catch(_){}}
  }
  function handle(a){if(!a||!a.href)return false;const url=a.href;

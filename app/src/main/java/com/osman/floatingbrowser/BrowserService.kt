@@ -819,7 +819,10 @@ class BrowserService:Service() {
                             if(o.optString("kind")=="begin"&&!authorized){
                                 reply.postMessage(o.optString("ack")+"|0")
                                 DownloadCenter.notice(this@BrowserService,o.optString("name","İndirme"),"İndirmeyi tekrar dokunarak başlat")
-                            }else downloads.messageAsync(o){ok->reply.postMessage(o.optString("ack")+"|"+if(ok)"1" else "0")}
+                            }else downloads.messageAsync(o){ok->
+                                val ack=o.optString("ack")
+                                if(ack.isNotBlank())reply.postMessage(ack+"|"+if(ok)"1" else "0")
+                            }
                         }
                     }.onFailure{s.error="Sayfa mesajı işlenemedi"}
                 }
