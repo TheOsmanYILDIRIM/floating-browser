@@ -115,7 +115,7 @@ test("quick send refuses a changed draft after insertion",()=>{
 });
 
 test('large download protocol uses a bounded pipeline and reserves before headers',()=>{
- assert.match(source,/CHUNK=192\*1024,WINDOW=4/);
+ assert.match(source,/CHUNK=binary\?768\*1024:192\*1024,WINDOW=binary\?2:4/);
  assert.match(source,/120000/);
  assert.ok(source.indexOf('begin=settle(send({kind:"begin"')<source.indexOf('const response=await responsePromise'));
  assert.match(source,/kind:"end",id,total:offset,expected/);
@@ -214,10 +214,10 @@ test("user cancellation aborts transfer without retry or publishing partial outp
 });
 
 test("raw ArrayBuffer streams exact bytes without Base64 and retains bounded acknowledgements",async()=>{
- const f=await downloadFixture({binary:true});assert.deepEqual(f.output,f.data);assert.equal(f.records.at(-1),"end");assert.ok(f.binaryCount>0);assert.equal(f.maxOutstanding,4);
+ const f=await downloadFixture({binary:true,size:24*1024*1024+137});assert.deepEqual(f.output,f.data);assert.equal(f.records.at(-1),"end");assert.equal(f.binaryCount,Math.ceil(f.data.length/(768*1024)));assert.equal(f.maxOutstanding,2);
 });
 test("binary range resume preserves bytes",async()=>{
- const f=await downloadFixture({binary:true,breakAt:700123});assert.deepEqual(f.ranges,[700123]);assert.deepEqual(f.output,f.data);assert.equal(f.records.at(-1),"end");
+ const f=await downloadFixture({binary:true,size:12*1024*1024+137,breakAt:10*1024*1024+123});assert.deepEqual(f.ranges,[10*1024*1024+123]);assert.deepEqual(f.output,f.data);assert.equal(f.records.at(-1),"end");
 });
 test("binary cancellation never publishes",async()=>{
  const f=await downloadFixture({binary:true,cancelAt:192*1024});assert.deepEqual(f.reasons,["cancelled"]);assert.ok(!f.records.includes("end"));assert.equal(f.fetchCount,1);

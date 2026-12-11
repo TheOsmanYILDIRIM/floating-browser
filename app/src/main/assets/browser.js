@@ -230,12 +230,13 @@
      }else post({...o,ack});
    }catch(_){pending.delete(ack);clearTimeout(timeout);reject(Error("transfer rejected"));}
  });
- const CHUNK=192*1024,WINDOW=4;
+ // Keep legacy text frames small; binary uses larger bounded frames with fewer acknowledgements.
+ const CHUNK=binary?768*1024:192*1024,WINDOW=binary?2:4;
  const liveTransfers=new Map();
  window.__floatingCancelDownload=id=>{const task=liveTransfers.get(id);if(task){task.cancelled=true;task.controller?.abort();return true;}return false;};
  async function transfer(url,name,previewTicket=""){
    const id=Date.now()+"-"+(++sequence);
-   let reader=null,begin=null,queue=[],offset=0,controller=null;
+   let reader=null,begin=null,queue=[],offset=0,controller=null,stage="headers";
    const task={cancelled:false,controller:null};liveTransfers.set(id,task);
    const check=()=>{if(task.cancelled)throw Error("cancelled");};
    const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -277,6 +278,7 @@
      const beginError=await begin;if(beginError)throw beginError;
      for(let attempt=0;;attempt++){
        try{
+     stage="headers";
      const response=await responsePromise;
      if(!response.ok)throw Error("HTTP "+response.status);
      const mime=response.headers.get("content-type")||"application/octet-stream";
@@ -296,6 +298,7 @@
      // Only resume a byte-identical HTTP representation with a strong validator.
      const resumable=target.protocol==="https:"&&identity&&expected>0&&/^"[^"\r\n]+"$/.test(etag);
      if(!response.body)throw Error("network");
+     stage="body";
      reader=response.body.getReader();
      const buffer=new Uint8Array(CHUNK);let used=0,attempts=0;
      async function resume(){
@@ -362,7 +365,7 @@
      if(reader)try{await reader.cancel();}catch(_){}
      if(begin)await begin;
      await Promise.all(queue);
-     const reason=task.cancelled?"cancelled":e?.name==="TypeError"?"network":String(e?.message||"network").slice(0,60);
+     const reason=task.cancelled?"cancelled":e?.name==="TypeError"?"network "+stage:String(e?.message||"network").slice(0,60);
      post({kind:"abort",id,reason});
    }finally{liveTransfers.delete(id);try{reader?.releaseLock();}catch(_){}}
  }

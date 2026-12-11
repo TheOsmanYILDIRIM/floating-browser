@@ -14,6 +14,8 @@ class DownloadProtocolTest {
         assertNull(DownloadProtocol.decodeBinary("FB1|bad id|0|1\nx".toByteArray()))
         assertNull(DownloadProtocol.decodeBinary("FB1|id|9223372036854775807|1\nx".toByteArray()))
         assertNull(DownloadProtocol.decodeBinary("FB1|id|0|1\n".toByteArray()))
+        assertNotNull(DownloadProtocol.decodeBinary("FB1|id|0|1\n".toByteArray()+ByteArray(768*1024)))
+        assertEquals(192*1024*4/3,DownloadProtocol.MAX_BASE64)
         assertNull(DownloadProtocol.decodeBinary("FB1|id|0|1\n".toByteArray()+ByteArray(DownloadProtocol.CHUNK_BYTES+1)))
     }
     @Test fun largeOffsetsAndExactEnd(){

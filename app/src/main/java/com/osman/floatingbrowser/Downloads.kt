@@ -116,6 +116,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                         Base64.decode(b,Base64.DEFAULT)
                     }
                     require(DownloadProtocol.validChunk(t.count,o.optLong("offset",-1),data.size)){"Dosya parça sırası geçersiz"}
+                    require(binary!=null||data.size<=DownloadProtocol.LEGACY_CHUNK_BYTES){"Eski aktarım parçası çok büyük"}
                     require(t.expected<0||data.size.toLong()<=t.expected-t.count){"Dosya boyutu aşıldı"}
                     t.output.write(data);t.count+=data.size;t.lastActivity=android.os.SystemClock.elapsedRealtime()
                     if(t.lastActivity-t.lastReport>=400L){
@@ -138,9 +139,10 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                     }
                 }
                 "abort" -> {
-                    val existed=active.containsKey(id);cancel(id)
-                    if(existed)state(id,if(o.optString("reason")=="cancelled")DownloadPhase.CANCELLED else DownloadPhase.FAILED,
-                        if(o.optString("reason")=="cancelled")"İptal edildi" else DownloadProtocol.errorLabel(o.optString("reason")))
+                    val transfer=active[id];cancel(id)
+                    if(transfer!=null)state(id,if(o.optString("reason")=="cancelled")DownloadPhase.CANCELLED else DownloadPhase.FAILED,
+                        if(o.optString("reason")=="cancelled")"İptal edildi" else DownloadProtocol.errorLabel(o.optString("reason")),
+                        bytes=transfer.count,total=transfer.expected)
                 }
                 else -> error("Bilinmeyen aktarım")
             }
@@ -159,8 +161,9 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
 }
 
 object DownloadProtocol {
-    const val CHUNK_BYTES=192*1024
-    const val MAX_BASE64=CHUNK_BYTES*4/3
+    const val CHUNK_BYTES=768*1024
+    const val LEGACY_CHUNK_BYTES=192*1024
+    const val MAX_BASE64=LEGACY_CHUNK_BYTES*4/3
     private const val MAX_HEADER=160
     data class BinaryChunk(val id:String,val offset:Long,val ack:String,val data:ByteArray)
     // One bounded, self-contained message: ASCII header + newline + raw bytes.
@@ -184,6 +187,8 @@ object DownloadProtocol {
         reason=="cross-origin"->"Bu dosya adresine erişilemiyor."
         reason=="network timeout"->"Sunucudan 60 saniye boyunca veri gelmedi."
         reason=="unexpected response"->"Dosya yerine bir web sayfası döndü. Bağlantıyı yenileyip tekrar deneyin."
+        reason=="network headers"->"Dosya yanıtı alınamadı (ağ, bağlantı süresi veya CORS)."
+        reason=="network body"->"Dosya verisi gelirken ağ bağlantısı kesildi."
         reason=="network"->"Ağ bağlantısı veya dosya bağlantısı kesildi."
         reason.matches(Regex("HTTP [1-5][0-9]{2}"))->reason
         else->"Dosya aktarımı tamamlanamadı."
