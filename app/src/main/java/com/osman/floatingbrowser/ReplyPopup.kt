@@ -58,7 +58,7 @@ object ReplySettings{
         AutomationSettings.save(c,AutomationSettings.value.copy(expandOnReady=value.mode==ReplyMode.EXPAND))
     }
 }
-data class CompletedReply(val url:String,val revision:Int,val text:String,val truncated:Boolean)
+data class CompletedReply(val url:String,val revision:Int,val text:String,val truncated:Boolean,val attachments:List<String> = emptyList())
 @Composable internal fun ReplyControls(c:Context){
     val p=ReplySettings.value
     Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp)){
@@ -90,7 +90,7 @@ private class ReplyOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistryOw
 }
 internal class ReplyPopup(private val context:Context,private val wm:WindowManager,private val bounds:Rect,
     private val reply:CompletedReply,private val title:String,
-    private val onClose:()->Unit,private val onOpen:()->Unit,private val onSend:(String,(String)->Unit)->Unit){
+    private val onClose:()->Unit,private val onOpen:()->Unit,private val onMedia:()->Unit,private val onAttachment:(Int)->Unit,private val onSend:(String,(String)->Unit)->Unit){
     private val owner=ReplyOwner()
     private val view=ComposeView(context)
     private var attached=false
@@ -155,6 +155,12 @@ internal class ReplyPopup(private val context:Context,private val wm:WindowManag
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical=10.dp)){
                         Text(reply.text,fontSize=13.sp,lineHeight=20.sp)
                         if(reply.truncated)Text("Yanıtın devamı sohbet içinde.",color=Accent,fontSize=11.sp)
+                        if(reply.attachments.isNotEmpty()){
+                            Text("Medya ekleri",fontWeight=FontWeight.SemiBold,fontSize=12.sp,color=Accent)
+                            reply.attachments.forEachIndexed{i,name->
+                                TextButton(onClick={onAttachment(i)},enabled=!busy){Text("▶ "+name,maxLines=2,overflow=TextOverflow.Ellipsis)}
+                            }
+                        }
                     }
                 }
                 HorizontalDivider()
@@ -169,6 +175,7 @@ internal class ReplyPopup(private val context:Context,private val wm:WindowManag
                         TextButton(onClick={keyboard?.hide();send(message)},enabled=!busy&&message.isNotBlank()){Text("Gönder")}
                     }else{
                         OutlinedButton(onClick={editFocus();editing=true},enabled=!busy,modifier=Modifier.weight(1f)){Text("Yanıt yaz")}
+                        TextButton(onClick=onMedia,enabled=!busy){Text("Ekler")}
                         TextButton(onClick={
                             (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Yanıt",reply.text))
                         }){Text("Kopyala")}

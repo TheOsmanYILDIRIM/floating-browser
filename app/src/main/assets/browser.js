@@ -113,6 +113,19 @@
      }
      return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision};
    };
+   function mediaAttachments(e){
+     const links=Array.from(e?.querySelectorAll?.('a[href]')||[]);
+     const items=[],seen=new Set();
+     for(const a of links){
+       const name=(a.download||a.innerText||a.textContent||"").trim().slice(0,160);
+       if(!/\.(mp4|webm|mov|m4v|mp3|wav|ogg|m4a|aac|flac|png|jpe?g|gif|webp|bmp|avif)(?:\s|$)/i.test(name))continue;
+       let target;try{target=new URL(a.href,location.href);}catch(_){continue;}
+       if(!(target.protocol==="blob:"&&target.origin===location.origin||target.protocol==="https:"&&target.origin===location.origin||target.protocol==="data:"&&/^data:(image|video|audio)\//i.test(a.href)))continue;
+       if(seen.has(a.href))continue;seen.add(a.href);
+       items.push({name,url:a.href});if(items.length>=12)break;
+     }
+     return items;
+   }
    window.__floatingReadReply=()=>{
      scan();
      const e=latestMessage(),ev=responseEvidence();
@@ -120,7 +133,14 @@
      const body=messageBody(e);
      const text=(body.innerText||body.textContent||"").trim();
      if(!text)return null;
-     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000};
+     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name)};
+   };
+   window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
+     scan();
+     if(location.href!==expectedUrl||revision!==expectedRevision||last!=="READY"||!completedSignature||responseEvidence().signature!==completedSignature)return false;
+     const a=mediaAttachments(latestMessage())[index];
+     if(!a||typeof ticket!=="string"||!ticket)return false;
+     transfer(a.url,a.name,ticket);return true;
    };
    function composer(){
      for(const selector of ['#prompt-textarea','form[data-chatgpt-composer] [contenteditable="true"]','textarea[name="prompt"]','form [contenteditable="true"][role="textbox"]']){
@@ -195,7 +215,7 @@
  if(bridge())bridge().onmessage=e=>{const [key,ok]=String(e.data).split("|");const waiter=pending.get(key);if(waiter){pending.delete(key);clearTimeout(waiter.timeout);ok==="1"?waiter.resolve():waiter.reject(Error("transfer rejected"));}};
  const send=o=>new Promise((resolve,reject)=>{if(!bridge()){reject(Error("transfer rejected"));return;}const ack=String(++ackCounter);const timeout=setTimeout(()=>{pending.delete(ack);reject(Error("transfer timeout"));},120000);pending.set(ack,{resolve,reject,timeout});post({...o,ack});});
  const CHUNK=192*1024,WINDOW=4;
- async function transfer(url,name){
+ async function transfer(url,name,previewTicket=""){
    const id=Date.now()+"-"+(++sequence);
    let reader=null,begin=null,queue=[],offset=0,controller=null;
    const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -217,7 +237,7 @@
      controller=new AbortController();
      let responsePromise=fetch(url,{credentials:"same-origin",signal:controller.signal});
      responsePromise.catch(()=>{});
-     begin=settle(send({kind:"begin",id,name:name||"download.bin",mime:"application/octet-stream"}));
+     begin=settle(send({kind:"begin",id,name:name||"download.bin",mime:"application/octet-stream",previewTicket}));
      const beginError=await begin;if(beginError)throw beginError;
      for(let attempt=0;;attempt++){
        try{

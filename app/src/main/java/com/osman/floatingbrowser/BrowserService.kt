@@ -75,6 +75,8 @@ class BrowserService:Service() {
         val popup=ReplyPopup(overlayContext,wm,bounds(),reply,target.s.title,
             onClose={closeReplyPopup()},
             onOpen={closeReplyPopup();selectWindow(id)},
+            onMedia={closeReplyPopup();MediaHistory.open(this)},
+            onAttachment={index->target.previewAttachment(reply,index)},
             onSend={message,done->target.sendQuickReply(reply,message,done)})
         replyPopup=popup;replyPopupId=id
         if(!popup.show()){closeReplyPopup();Toast.makeText(this,"Yanıt penceresi açılamadı.",Toast.LENGTH_SHORT).show()}
@@ -265,6 +267,17 @@ class BrowserService:Service() {
             completedReply=null;readRevision=-1;readUrl=""
             if(replyPopupId==s.id)closeReplyPopup()
         }
+        private var previewTicket=""
+        private var previewUntil=0L
+        fun previewAttachment(reply:CompletedReply,index:Int){
+            if(!matchesReply(reply)||index !in reply.attachments.indices)return
+            val ticket=java.util.UUID.randomUUID().toString()
+            previewTicket=ticket;previewUntil=SystemClock.elapsedRealtime()+15000L
+            web.evaluateJavascript("window.__floatingPreviewAttachment && window.__floatingPreviewAttachment("+JSONObject.quote(reply.url)+","+reply.revision+","+index+","+JSONObject.quote(ticket)+")"){raw->
+                if(raw=="true")Toast.makeText(this@BrowserService,"Medya hazırlanıyor…",Toast.LENGTH_SHORT).show()
+                else {if(previewTicket==ticket)previewTicket="";Toast.makeText(this@BrowserService,"Ek açılamadı. Sohbetten açmayı dene.",Toast.LENGTH_SHORT).show()}
+            }
+        }
         private fun readCompletedReply(revision:Int,url:String){
             if(revision<=0||readRevision==revision&&readUrl==url)return
             readRevision=revision;readUrl=url
@@ -274,7 +287,11 @@ class BrowserService:Service() {
                 val reply=runCatching{
                     val o=JSONObject(raw?:"null")
                     if(o.optString("url")!=url||o.optInt("revision")!=revision)null
-                    else CompletedReply(url,revision,o.getString("text").take(32000),o.optBoolean("truncated"))
+                    else {
+                        val a=o.optJSONArray("attachments")
+                        CompletedReply(url,revision,o.getString("text").take(32000),o.optBoolean("truncated"),
+                            (0 until minOf(a?.length()?:0,12)).map{a!!.optString(it).take(160)})
+                    }
                 }.getOrNull()
                 if(reply==null||reply.text.isBlank())return@evaluateJavascript
                 completedReply=reply
@@ -547,7 +564,10 @@ class BrowserService:Service() {
         private var downloadAllowedUntil=0L
         private fun supportedBridge(uri:Uri):Boolean = uri.scheme=="https" && (uri.port==-1||uri.port==443) &&
             (chatHost(uri.host)||uri.host=="colab.research.google.com")
-        private val downloads=Downloads(this@BrowserService){Toast.makeText(this@BrowserService,it,Toast.LENGTH_LONG).show()}
+        private val downloads=Downloads(this@BrowserService,{Toast.makeText(this@BrowserService,it,Toast.LENGTH_LONG).show()},{item->
+            if(attached&&s.mode==Mode.MINI&&replyPopupId==s.id){closeReplyPopup();MediaHistory.open(this@BrowserService,item)}
+            else Toast.makeText(this@BrowserService,"Medya hazır. Ekler bölümünden açabilirsin.",Toast.LENGTH_SHORT).show()
+        })
         private val script=assets.open("browser.js").bufferedReader().use{it.readText()}
         private val lp=WindowManager.LayoutParams(1,1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
@@ -770,7 +790,10 @@ class BrowserService:Service() {
                                 mediaError(code)
                         }else {
                             val now=SystemClock.elapsedRealtime()
-                            val authorized=(lastGesture>0L&&now-lastGesture<=15000L)||(downloadAllowedUntil>0L&&now<=downloadAllowedUntil)
+                            val requestedPreview=o.optString("kind")=="begin"&&previewTicket.isNotBlank()&&now<=previewUntil&&o.optString("previewTicket")==previewTicket
+                            if(requestedPreview)previewTicket=""
+                            o.put("preview",requestedPreview)
+                            val authorized=requestedPreview||(lastGesture>0L&&now-lastGesture<=15000L)||(downloadAllowedUntil>0L&&now<=downloadAllowedUntil)
                             if(o.optString("kind")=="begin"&&!authorized){
                                 reply.postMessage(o.optString("ack")+"|0")
                                 Toast.makeText(this@BrowserService,"İndirmeyi tekrar dokunarak başlat.",Toast.LENGTH_SHORT).show()
@@ -797,7 +820,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         s.url=url;BrowserState.store(this@BrowserService)
@@ -1080,6 +1103,7 @@ class BrowserService:Service() {
                         DropdownMenuItem(text={Text(if(favorite)"★ Favorilerden çıkar" else "☆ Favorilere ekle")},enabled=LibraryPolicy.recordable(s.url),
                             onClick={menuOpen=false;PageLibrary.toggleFavorite(this@BrowserService,s.url,s.title)})
                         DropdownMenuItem(text={Text(if(archiveSaving)"Kaydediliyor…" else "Sayfayı çevrimdışı kaydet")},enabled=!archiveSaving&&LibraryPolicy.recordable(s.url),onClick={menuOpen=false;saveCurrentPage()})
+                        DropdownMenuItem(text={Text("Medya / ekler")},onClick={menuOpen=false;change(Mode.MINI);MediaHistory.open(this@BrowserService)})
                         DropdownMenuItem(text={Text("Tarayıcıda aç")},onClick={menuOpen=false;openExternal(s.url)})
                         DropdownMenuItem(text={Text("Yenile")},onClick={menuOpen=false;if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()})
                         DropdownMenuItem(text={Text(if(s.mode==Mode.FULL)"Yüzen pencere" else "Tam ekran")},onClick={menuOpen=false;change(if(s.mode==Mode.FULL)Mode.FLOAT else Mode.FULL)})

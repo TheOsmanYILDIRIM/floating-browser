@@ -98,6 +98,12 @@ class MainActivity:ComponentActivity() {
                                         Text("›",color=Accent,fontSize=20.sp)
                                     }
                                 }
+                                HorizontalDivider(Modifier.padding(horizontal=14.dp),color=Color(0xFF33353B))
+                                Row(Modifier.fillMaxWidth().clickable{MediaHistory.open(this@MainActivity)}.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+                                    Text("▶",color=Accent,fontSize=20.sp);Spacer(Modifier.width(12.dp))
+                                    Text("Medya / ekler",Modifier.weight(1f),fontWeight=FontWeight.Medium)
+                                    Text("›",color=Accent,fontSize=20.sp)
+                                }
                                 TextButton(onClick={
                                     val url=normalizeUrl(address)
                                     if(LibraryPolicy.recordable(url))PageLibrary.toggleFavorite(this@MainActivity,url,url)

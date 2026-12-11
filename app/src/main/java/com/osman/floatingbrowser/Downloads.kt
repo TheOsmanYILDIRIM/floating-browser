@@ -13,8 +13,8 @@ import java.io.OutputStream
 import android.util.Base64
 import org.json.JSONObject
 
-class Downloads(private val c:Context, private val fail:(String)->Unit) {
-    private data class Transfer(val uri:Uri?,val file:File?,var output:OutputStream,var count:Long=0,var lastActivity:Long=android.os.SystemClock.elapsedRealtime())
+class Downloads(private val c:Context, private val fail:(String)->Unit,private val preview:(String)->Unit={}) {
+    private data class Transfer(val uri:Uri?,val file:File?,var output:OutputStream,val name:String,var mime:String,val preview:Boolean,var count:Long=0,var lastActivity:Long=android.os.SystemClock.elapsedRealtime())
     private val active=HashMap<String,Transfer>()
     private val io=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val main=android.os.Handler(android.os.Looper.getMainLooper())
@@ -43,7 +43,8 @@ class Downloads(private val c:Context, private val fail:(String)->Unit) {
             // DownloadManager is used only for ordinary public URLs. Authenticated page downloads
             // are performed within the source webpage and streamed through the scoped bridge.
             if(!ua.isNullOrBlank())r.addRequestHeader("User-Agent",ua)
-            (c.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(r)
+            val id=(c.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(r)
+            MediaHistory.add(c,name,mime.orEmpty(),null,id)
         }.onFailure{fail("İndirme başlatılamadı: "+it.message)}
     }
     private fun safe(name:String)=name.replace(Regex("[^\\p{L}\\p{N}._() -]"),"_").trim('.',' ').take(120).ifBlank{"download.bin"}
@@ -61,18 +62,20 @@ class Downloads(private val c:Context, private val fail:(String)->Unit) {
                         })?:error("Dosya oluşturulamadı")
                         val out=try{c.contentResolver.openOutputStream(uri)?.buffered(256*1024)?:error("Dosya açılamadı")}
                             catch(e:Exception){c.contentResolver.delete(uri,null,null);throw e}
-                        active[id]=Transfer(uri,null,out)
+                        active[id]=Transfer(uri,null,out,name,mime,o.optBoolean("preview"))
                     } else {
                         val folder=Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);folder.mkdirs()
                         var f=File(folder,name);var n=1;while(f.exists()){f=File(folder,"${n++}_"+name)}
-                        active[id]=Transfer(null,f,f.outputStream().buffered(256*1024))
+                        active[id]=Transfer(null,f,f.outputStream().buffered(256*1024),f.name,mime,o.optBoolean("preview"))
                     }
                 }
                 "meta" -> {
                     val t=active[id]?:error("Geçersiz aktarım")
                     val mime=o.optString("mime").substringBefore(';').trim().take(120)
-                    if(mime.matches(Regex("[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+")))
+                    if(mime.matches(Regex("[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+"))){
+                        t.mime=mime
                         t.uri?.let{c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.MIME_TYPE,mime)},null,null)}
+                    }
                     t.lastActivity=android.os.SystemClock.elapsedRealtime()
                 }
                 "restart" -> {
@@ -94,7 +97,13 @@ class Downloads(private val c:Context, private val fail:(String)->Unit) {
                     require(DownloadProtocol.complete(t.count,o.optLong("total",-1),o.optLong("expected",-1))){"Dosya boyutu uyuşmuyor"}
                     t.output.close()
                     t.uri?.let{require(c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)},null,null)>0){"Dosya yayınlanamadı"}}
-                    active.remove(id);main.post{android.widget.Toast.makeText(c,"Dosya kaydedildi",android.widget.Toast.LENGTH_SHORT).show()}
+                    active.remove(id)
+                    val uri=t.uri?:Uri.fromFile(t.file!!)
+                    main.post{
+                        val item=MediaHistory.add(c,t.name,t.mime,uri,null)
+                        if(t.preview&&item!=null)preview(item)
+                        else android.widget.Toast.makeText(c,"Dosya kaydedildi",android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }
                 "abort" -> {
                     val existed=active.containsKey(id);cancel(id)
