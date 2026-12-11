@@ -121,11 +121,11 @@ test('large download protocol uses a bounded pipeline and reserves before header
  assert.match(source,/kind:"end",id,total:offset,expected/);
 });
 
-async function downloadFixture({size=5*1024*1024+137,breakAt=0,truncate=false,blob=false,rejectChunk=false,firstFails=false,noEtag=false}={}){
+async function downloadFixture({size=5*1024*1024+137,breakAt=0,truncate=false,blob=false,rejectChunk=false,firstFails=false,noEtag=false,cancelAt=0}={}){
  const data=Buffer.alloc(size);
  for(let i=0;i<data.length;i++)data[i]=(i*31+(i>>>8))&255;
  const loc={hostname:"colab.research.google.com",href:"https://colab.research.google.com/test",origin:"https://colab.research.google.com"};
- const records=[],output=[],ranges=[];let outstanding=0,maxOutstanding=0,received=0,resolveHeaders,rejectHeaders,fetchCount=0;
+ const records=[],output=[],ranges=[],reasons=[];let outstanding=0,maxOutstanding=0,received=0,resolveHeaders,rejectHeaders,fetchCount=0;
  const initialHeaders=new Promise((resolve,reject)=>{resolveHeaders=resolve;rejectHeaders=reject});
  const headers=(items)=>({get:key=>items[key.toLowerCase()]??null});
  function response(start,fail){
@@ -143,9 +143,11 @@ async function downloadFixture({size=5*1024*1024+137,breakAt=0,truncate=false,bl
  const bridge={postMessage(raw){
    const o=JSON.parse(raw);records.push(o.kind);
    if(o.kind==="restart"){received=0;output.length=0;}
+   if(o.kind==="abort")reasons.push(o.reason);
    if(o.kind==="chunk"){outstanding++;maxOutstanding=Math.max(maxOutstanding,outstanding);
      assert.equal(o.offset,received);const bytes=Buffer.from(o.data,"base64");
      received+=bytes.length;output.push(bytes);
+     if(cancelAt&&received>=cancelAt)w.__floatingCancelDownload(o.id);
    }
    if(o.ack)setImmediate(()=>{
      if(o.kind==="chunk")outstanding--;
@@ -167,7 +169,7 @@ async function downloadFixture({size=5*1024*1024+137,breakAt=0,truncate=false,bl
  assert.equal(records[0],"begin");
  if(firstFails)rejectHeaders(new TypeError("first request failed"));else resolveHeaders(response(0,breakAt>0));
  await promise;
- return {records,output:Buffer.concat(output),data,ranges,maxOutstanding,fetchCount};
+ return {records,output:Buffer.concat(output),data,ranges,maxOutstanding,fetchCount,reasons};
 }
 test("large transfer streams exact bytes with bounded acknowledgements",async()=>{
  const f=await downloadFixture();assert.deepEqual(f.output,f.data);assert.equal(f.records.at(-1),"end");assert.equal(f.maxOutstanding,4);
@@ -193,4 +195,11 @@ test("interrupted server without ETag restarts a clean destination",async()=>{
  const f=await downloadFixture({breakAt:700123,noEtag:true});assert.equal(f.fetchCount,2);
  assert.equal(f.records.filter(x=>x==="restart").length,1);assert.deepEqual(f.output,f.data);
  assert.equal(f.records.at(-1),"end");
+});
+
+test("user cancellation aborts transfer without retry or publishing partial output",async()=>{
+ const f=await downloadFixture({cancelAt:192*1024});
+ assert.equal(f.fetchCount,1);assert.deepEqual(f.reasons,["cancelled"]);
+ assert.equal(f.records.at(-1),"abort");assert.ok(!f.records.includes("end"));
+ assert.ok(!f.records.includes("restart"));
 });

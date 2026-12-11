@@ -106,13 +106,13 @@ object DownloadCenter {
     fun system(c:Context,id:Long,name:String,mime:String,media:String?){
         load(c);rows.add(0,DownloadRow("dm:"+id,name.take(180),mime.take(120),dm=id,media=media));changed(true)
     }
-    fun update(c:Context,id:String,phase:DownloadPhase,detail:String="",bytes:Long?=null,total:Long?=null,uri:Uri?=null,media:String?=null){
+    fun update(c:Context,id:String,phase:DownloadPhase,detail:String="",bytes:Long?=null,total:Long?=null,uri:Uri?=null,media:String?=null,mime:String?=null){
         load(c);val index=rows.indexOfFirst{it.id==id};if(index<0)return
         val old=rows[index]
         if(!old.phase.active)return
         if(old.phase==DownloadPhase.CANCELLING&&phase==DownloadPhase.RUNNING)return
         val next=old.copy(phase=phase,detail=detail.take(180),bytes=bytes?:old.bytes,total=total?:old.total,
-            uri=uri?.toString()?:old.uri,media=media?:old.media)
+            uri=uri?.toString()?:old.uri,media=media?:old.media,mime=mime?.take(120)?:old.mime)
         if(old==next)return
         rows[index]=next
         if(!phase.active)callbacks.remove(id)
@@ -178,7 +178,13 @@ object DownloadCenter {
     fun openFile(c:Context,r:DownloadRow){
         if(r.phase!=DownloadPhase.DONE)return
         val media=r.media
-        if(media!=null&&MediaType.resolve(r.name,r.mime)!=null){MediaHistory.open(c,media);return}
+        if(media!=null){
+            val e=MediaHistory.entries(c).firstOrNull{it.id==media}
+            if(e!=null){
+                val resolved=MediaHistory.resolve(c,e)
+                if(resolved.uri!=null&&resolved.mime!=null){MediaHistory.open(c,media);return}
+            }
+        }
         val uri=r.uri?.let{Uri.parse(it)}?:r.dm?.let{(c.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).getUriForDownloadedFile(it)}
         if(uri==null){Toast.makeText(c,"Dosya bulunamadı.",Toast.LENGTH_SHORT).show();return}
         if(uri.scheme!="content"){Toast.makeText(c,"Dosya İndirilenler klasöründe.",Toast.LENGTH_SHORT).show();return}
@@ -219,7 +225,7 @@ internal class DownloadBar(private val c:Context,private val wm:WindowManager,pr
         }
         val color=when(r.phase){DownloadPhase.RUNNING,DownloadPhase.CANCELLING->0xFF334E7D;DownloadPhase.DONE->0xFF276247;DownloadPhase.FAILED->0xFF803D3D;DownloadPhase.CANCELLED->0xFF555961}
         view.background=GradientDrawable().apply{setColor(color.toInt());cornerRadius=dp(16).toFloat()}
-        val progress=r.fraction?.let{"%${(it*100).toInt()}"}?:DownloadCenter.bytes(r.bytes)
+        val progress=if(r.phase==DownloadPhase.CANCELLING)"İptal…" else r.fraction?.let{"%${(it*100).toInt()}"}?:DownloadCenter.bytes(r.bytes)
         view.text=if(active.isNotEmpty())"↓ ${if(active.size>1)"${active.size} · " else ""}$progress" else when(r.phase){
             DownloadPhase.DONE->"✓ İndi";DownloadPhase.FAILED->"! Hata";DownloadPhase.CANCELLED->"× İptal";else->r.phase.label
         }
@@ -230,6 +236,7 @@ internal class DownloadBar(private val c:Context,private val wm:WindowManager,pr
         if(!attached)runCatching{wm.addView(view,lp);attached=true}
         else runCatching{wm.updateViewLayout(view,lp)}
     }
+    fun raise(){if(attached){runCatching{wm.removeViewImmediate(view)};attached=false};sync()}
     fun close(){DownloadCenter.unlisten(listener);if(attached)runCatching{wm.removeViewImmediate(view)};attached=false}
 }
 class DownloadActivity:ComponentActivity(){

@@ -22,7 +22,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
         main.post{DownloadCenter.update(c,key(id),phase,detail,bytes,total,uri,media)}
     }
     private fun userCancel(id:String){
-        cancelWeb(id)
+        runCatching{cancelWeb(id)}
         if(!io.isShutdown)runCatching{io.execute{
             if(active.containsKey(id)){cancel(id);state(id,DownloadPhase.CANCELLED,"Kullanıcı iptal etti")}
         }}
@@ -129,7 +129,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                     val uri=t.uri?:Uri.fromFile(t.file!!)
                     main.post{
                         val item=MediaHistory.add(c,t.name,t.mime,uri,null)
-                        DownloadCenter.update(c,key(id),DownloadPhase.DONE,bytes=t.count,total=t.count,uri=uri,media=item)
+                        DownloadCenter.update(c,key(id),DownloadPhase.DONE,bytes=t.count,total=t.count,uri=uri,media=item,mime=t.mime)
                         if(t.preview&&item!=null)preview(item)
                     }
                 }

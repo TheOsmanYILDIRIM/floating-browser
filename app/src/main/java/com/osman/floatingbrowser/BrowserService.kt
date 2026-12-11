@@ -86,6 +86,7 @@ class BrowserService:Service() {
             onSend={message,done->target.sendQuickReply(reply,message,done)})
         replyPopup=popup;replyPopupId=id
         if(!popup.show()){closeReplyPopup();Toast.makeText(this,"Yanıt penceresi açılamadı.",Toast.LENGTH_SHORT).show()}
+        else downloadBar?.raise()
     }
     private fun openDockSession(id:String){
         val target=windows[id]?:return
@@ -205,6 +206,7 @@ class BrowserService:Service() {
         val w=BrowserWindow(s);windows[s.id]=w;BrowserState.sessions.add(s)
         return try{
             w.attach(load)
+            downloadBar?.raise()
             if(!restoring)selectWindow(s.id)
             BrowserState.store(this);notifyForeground();refreshDock();w
         }catch(e:Exception){
