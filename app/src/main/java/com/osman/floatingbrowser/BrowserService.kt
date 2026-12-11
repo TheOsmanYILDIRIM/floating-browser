@@ -57,6 +57,12 @@ private class WindowOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistryO
 class BrowserService:Service() {
     private val windows=LinkedHashMap<String,BrowserWindow>()
     private lateinit var wm:WindowManager
+    private var downloadBar:DownloadBar?=null
+    private fun showDownloads(){
+        closeReplyPopup()
+        windows.values.toList().filter{it.s.mode!=Mode.MINI}.forEach{it.change(Mode.MINI)}
+        DownloadCenter.open(this)
+    }
     private lateinit var overlayContext:Context
     private val appearanceListener=SharedPreferences.OnSharedPreferenceChangeListener{_,_->windows.values.toList().forEach{it.applyAppearance()}}
     private var switching=false
@@ -113,7 +119,7 @@ class BrowserService:Service() {
     }
     private fun recent()=orderedSessions(BrowserState.sessions.toList())
     private fun dockHost(id:String)=!switching&&windows.isNotEmpty()&&windows.values.all{it.s.mode==Mode.MINI}&&recent().firstOrNull()?.id==id
-    private fun refreshDock(){if(!switching)windows.values.toList().forEach{it.layout()}}
+    private fun refreshDock(){if(!switching){windows.values.toList().forEach{it.layout()};downloadBar?.sync()}}
     private fun selectWindow(id:String,requestFocus:Boolean=true){
         val target=windows[id]?:return
         closeReplyPopup()
@@ -139,6 +145,8 @@ class BrowserService:Service() {
             createDisplayContext(requireNotNull(display)).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null)
         }else this
         wm=overlayContext.getSystemService(WINDOW_SERVICE) as WindowManager
+        DownloadCenter.load(this)
+        downloadBar=DownloadBar(overlayContext,wm,{bounds()},{!shuttingDown&&MediaPermissionFlow.current==null&&!Picker.active},{showDownloads()})
         val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(NotificationChannel("live","Canlı tarayıcı",NotificationManager.IMPORTANCE_LOW))
         notifyForeground()
@@ -205,8 +213,8 @@ class BrowserService:Service() {
     private fun remove(w:BrowserWindow){if(replyPopupId==w.s.id)closeReplyPopup();windows.remove(w.s.id);BrowserState.sessions.remove(w.s);w.dispose();BrowserState.store(this)
         if(windows.isEmpty())stopSelf() else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
-    override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeReplyPopup();windows.values.forEach{it.layout()}}
-    override fun onDestroy(){shuttingDown=true;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
+    override fun onDestroy(){shuttingDown=true;downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -564,10 +572,9 @@ class BrowserService:Service() {
         private var downloadAllowedUntil=0L
         private fun supportedBridge(uri:Uri):Boolean = uri.scheme=="https" && (uri.port==-1||uri.port==443) &&
             (chatHost(uri.host)||uri.host=="colab.research.google.com")
-        private val downloads=Downloads(this@BrowserService,{Toast.makeText(this@BrowserService,it,Toast.LENGTH_LONG).show()},{item->
+        private val downloads=Downloads(this@BrowserService,{DownloadCenter.notice(this@BrowserService,"İndirme",it)},{item->
             if(attached&&s.mode==Mode.MINI&&replyPopupId==s.id){closeReplyPopup();MediaHistory.open(this@BrowserService,item)}
-            else Toast.makeText(this@BrowserService,"Medya hazır. Ekler bölümünden açabilirsin.",Toast.LENGTH_SHORT).show()
-        })
+        },{id->if(attached)web.evaluateJavascript("window.__floatingCancelDownload && window.__floatingCancelDownload("+JSONObject.quote(id)+")",null)})
         private val script=assets.open("browser.js").bufferedReader().use{it.readText()}
         private val lp=WindowManager.LayoutParams(1,1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
@@ -796,7 +803,7 @@ class BrowserService:Service() {
                             val authorized=requestedPreview||(lastGesture>0L&&now-lastGesture<=15000L)||(downloadAllowedUntil>0L&&now<=downloadAllowedUntil)
                             if(o.optString("kind")=="begin"&&!authorized){
                                 reply.postMessage(o.optString("ack")+"|0")
-                                Toast.makeText(this@BrowserService,"İndirmeyi tekrar dokunarak başlat.",Toast.LENGTH_SHORT).show()
+                                DownloadCenter.notice(this@BrowserService,o.optString("name","İndirme"),"İndirmeyi tekrar dokunarak başlat")
                             }else downloads.messageAsync(o){ok->reply.postMessage(o.optString("ack")+"|"+if(ok)"1" else "0")}
                         }
                     }.onFailure{s.error="Sayfa mesajı işlenemedi"}
@@ -1103,6 +1110,7 @@ class BrowserService:Service() {
                         DropdownMenuItem(text={Text(if(favorite)"★ Favorilerden çıkar" else "☆ Favorilere ekle")},enabled=LibraryPolicy.recordable(s.url),
                             onClick={menuOpen=false;PageLibrary.toggleFavorite(this@BrowserService,s.url,s.title)})
                         DropdownMenuItem(text={Text(if(archiveSaving)"Kaydediliyor…" else "Sayfayı çevrimdışı kaydet")},enabled=!archiveSaving&&LibraryPolicy.recordable(s.url),onClick={menuOpen=false;saveCurrentPage()})
+                        DropdownMenuItem(text={Text("İndirmeler")},onClick={menuOpen=false;showDownloads()})
                         DropdownMenuItem(text={Text("Medya / ekler")},onClick={menuOpen=false;change(Mode.MINI);MediaHistory.open(this@BrowserService)})
                         DropdownMenuItem(text={Text("Tarayıcıda aç")},onClick={menuOpen=false;openExternal(s.url)})
                         DropdownMenuItem(text={Text("Yenile")},onClick={menuOpen=false;if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()})

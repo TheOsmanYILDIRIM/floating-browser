@@ -13,9 +13,20 @@ import java.io.OutputStream
 import android.util.Base64
 import org.json.JSONObject
 
-class Downloads(private val c:Context, private val fail:(String)->Unit,private val preview:(String)->Unit={}) {
-    private data class Transfer(val uri:Uri?,val file:File?,var output:OutputStream,val name:String,var mime:String,val preview:Boolean,var count:Long=0,var lastActivity:Long=android.os.SystemClock.elapsedRealtime())
+class Downloads(private val c:Context, private val fail:(String)->Unit,private val preview:(String)->Unit={},private val cancelWeb:(String)->Unit={}) {
+    private data class Transfer(val uri:Uri?,val file:File?,var output:OutputStream,val name:String,var mime:String,val preview:Boolean,var count:Long=0,var lastActivity:Long=android.os.SystemClock.elapsedRealtime(),var expected:Long=-1,var lastReport:Long=0)
     private val active=HashMap<String,Transfer>()
+    private val scope=java.util.UUID.randomUUID().toString()
+    private fun key(id:String)=scope+":"+id
+    private fun state(id:String,phase:DownloadPhase,detail:String="",bytes:Long?=null,total:Long?=null,uri:Uri?=null,media:String?=null){
+        main.post{DownloadCenter.update(c,key(id),phase,detail,bytes,total,uri,media)}
+    }
+    private fun userCancel(id:String){
+        cancelWeb(id)
+        if(!io.isShutdown)runCatching{io.execute{
+            if(active.containsKey(id)){cancel(id);state(id,DownloadPhase.CANCELLED,"Kullanıcı iptal etti")}
+        }}
+    }
     private val io=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val main=android.os.Handler(android.os.Looper.getMainLooper())
     private val watchdog=java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
@@ -24,14 +35,23 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
             if(!io.isShutdown)runCatching{io.execute{
                 val now=android.os.SystemClock.elapsedRealtime()
                 active.filterValues{now-it.lastActivity>10*60*1000L}.keys.toList().forEach{id->
-                    cancel(id);main.post{fail("İndirme: 10 dakika boyunca veri gelmedi.")}
+                    cancel(id);state(id,DownloadPhase.FAILED,"10 dakika boyunca veri gelmedi")
                 }
             }}
         },60,60,java.util.concurrent.TimeUnit.SECONDS)
     }
     fun messageAsync(o:JSONObject,reply:(Boolean)->Unit) {
         if(io.isShutdown){reply(false);return}
-        runCatching{io.execute{val ok=message(o);main.post{runCatching{reply(ok)}}}}.onFailure{reply(false)}
+        val id=o.optString("id")
+        if(!id.matches(Regex("[a-zA-Z0-9-]{1,80}"))){reply(false);return}
+        if(o.optString("kind")=="begin"){
+            if(!DownloadCenter.begin(c,key(id),safe(o.optString("name","download.bin")),o.optString("mime"),null){userCancel(id)}){
+                reply(false);return
+            }
+        }
+        runCatching{io.execute{val ok=message(o);main.post{runCatching{reply(ok)}}}}.onFailure{
+            DownloadCenter.update(c,key(id),DownloadPhase.FAILED,"İndirme servisi kapandı");reply(false)
+        }
     }
     fun http(url:String,ua:String?,disposition:String?,mime:String?) {
         runCatching {
@@ -44,8 +64,9 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
             // are performed within the source webpage and streamed through the scoped bridge.
             if(!ua.isNullOrBlank())r.addRequestHeader("User-Agent",ua)
             val id=(c.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(r)
-            MediaHistory.add(c,name,mime.orEmpty(),null,id)
-        }.onFailure{fail("İndirme başlatılamadı: "+it.message)}
+            val media=MediaHistory.add(c,name,mime.orEmpty(),null,id)
+            DownloadCenter.system(c,id,name,mime.orEmpty(),media)
+        }.onFailure{DownloadCenter.notice(c,"İndirme başlatılamadı",it.message.orEmpty())}
     }
     private fun safe(name:String)=name.replace(Regex("[^\\p{L}\\p{N}._() -]"),"_").trim('.',' ').take(120).ifBlank{"download.bin"}
     private fun message(o:JSONObject):Boolean {
@@ -76,14 +97,17 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                         t.mime=mime
                         t.uri?.let{c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.MIME_TYPE,mime)},null,null)}
                     }
+                    t.expected=o.optLong("expected",-1).takeIf{it>=0}?:-1
                     t.lastActivity=android.os.SystemClock.elapsedRealtime()
+                    state(id,DownloadPhase.RUNNING,bytes=t.count,total=t.expected)
                 }
                 "restart" -> {
                     val t=active[id]?:error("Geçersiz aktarım")
                     t.output.close()
                     t.output=(if(t.uri!=null)c.contentResolver.openOutputStream(t.uri,"wt")?:error("Dosya açılamadı")
                         else t.file!!.outputStream()).buffered(256*1024)
-                    t.count=0;t.lastActivity=android.os.SystemClock.elapsedRealtime()
+                    t.count=0;t.expected=-1;t.lastActivity=android.os.SystemClock.elapsedRealtime()
+                    state(id,DownloadPhase.RUNNING,"Yeniden deneniyor",0,-1)
                 }
                 "chunk" -> {
                     val t=active[id]?:error("Geçersiz aktarım")
@@ -91,6 +115,10 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                     val data=Base64.decode(b,Base64.DEFAULT)
                     require(DownloadProtocol.validChunk(t.count,o.optLong("offset",-1),data.size)){"Dosya parça sırası geçersiz"}
                     t.output.write(data);t.count+=data.size;t.lastActivity=android.os.SystemClock.elapsedRealtime()
+                    if(t.lastActivity-t.lastReport>=400L){
+                        t.lastReport=t.lastActivity
+                        state(id,DownloadPhase.RUNNING,bytes=t.count,total=t.expected)
+                    }
                 }
                 "end" -> {
                     val t=active[id]?:error("Geçersiz aktarım")
@@ -101,22 +129,28 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                     val uri=t.uri?:Uri.fromFile(t.file!!)
                     main.post{
                         val item=MediaHistory.add(c,t.name,t.mime,uri,null)
+                        DownloadCenter.update(c,key(id),DownloadPhase.DONE,bytes=t.count,total=t.count,uri=uri,media=item)
                         if(t.preview&&item!=null)preview(item)
-                        else android.widget.Toast.makeText(c,"Dosya kaydedildi",android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }
                 "abort" -> {
                     val existed=active.containsKey(id);cancel(id)
-                    if(existed||o.optString("reason")!="transfer rejected")
-                        main.post{fail("İndirme: "+DownloadProtocol.errorLabel(o.optString("reason")))}
+                    if(existed)state(id,if(o.optString("reason")=="cancelled")DownloadPhase.CANCELLED else DownloadPhase.FAILED,
+                        if(o.optString("reason")=="cancelled")"İptal edildi" else DownloadProtocol.errorLabel(o.optString("reason")))
                 }
                 else -> error("Bilinmeyen aktarım")
             }
             true
-        }.getOrElse{cancel(id);main.post{fail("Dosya kaydedilemedi: "+it.message)};false}
+        }.getOrElse{
+            val existed=active.containsKey(id);cancel(id)
+            if(existed||o.optString("kind")=="begin")state(id,DownloadPhase.FAILED,"Dosya kaydedilemedi: "+it.message.orEmpty())
+            false
+        }
     }
     private fun cancel(id:String){active.remove(id)?.let{t->runCatching{t.output.close()};t.uri?.let{runCatching{c.contentResolver.delete(it,null,null)}};t.file?.delete()}}
-    fun cancelAll(){if(!io.isShutdown)io.execute{active.keys.toList().forEach(::cancel)}}
+    fun cancelAll(){if(!io.isShutdown)runCatching{io.execute{active.keys.toList().forEach{id->
+        cancel(id);state(id,DownloadPhase.FAILED,"Kaynak sayfa kapandı veya değişti")
+    }}}}
     fun close(){watchdog.shutdownNow();cancelAll();io.shutdown()}
 }
 

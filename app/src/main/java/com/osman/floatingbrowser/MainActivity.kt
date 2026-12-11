@@ -87,6 +87,7 @@ class MainActivity:ComponentActivity() {
                     }
                     item {
                         Text("KİTAPLIK",fontSize=11.sp,letterSpacing=2.sp,color=Color(0xFF9C9FA8))
+                        OutlinedButton(onClick={DownloadCenter.open(this@MainActivity)},modifier=Modifier.fillMaxWidth()){Text("↓ İndirmeler")}
                         Surface(shape=RoundedCornerShape(16.dp),color=Panel){
                             Column {
                                 listOf("Favoriler" to "★","Kayıtlı sayfalar" to "▤","Geçmiş" to "◷").forEachIndexed{i,(label,symbol)->
