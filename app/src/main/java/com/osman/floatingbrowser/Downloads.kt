@@ -14,7 +14,7 @@ import android.util.Base64
 import org.json.JSONObject
 
 class Downloads(private val c:Context, private val fail:(String)->Unit) {
-    private data class Transfer(val uri:Uri?,val file:File?,val output:OutputStream,var count:Long=0,var lastActivity:Long=android.os.SystemClock.elapsedRealtime())
+    private data class Transfer(val uri:Uri?,val file:File?,var output:OutputStream,var count:Long=0,var lastActivity:Long=android.os.SystemClock.elapsedRealtime())
     private val active=HashMap<String,Transfer>()
     private val io=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val main=android.os.Handler(android.os.Looper.getMainLooper())
@@ -74,6 +74,13 @@ class Downloads(private val c:Context, private val fail:(String)->Unit) {
                     if(mime.matches(Regex("[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+")))
                         t.uri?.let{c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.MIME_TYPE,mime)},null,null)}
                     t.lastActivity=android.os.SystemClock.elapsedRealtime()
+                }
+                "restart" -> {
+                    val t=active[id]?:error("Geçersiz aktarım")
+                    t.output.close()
+                    t.output=(if(t.uri!=null)c.contentResolver.openOutputStream(t.uri,"wt")?:error("Dosya açılamadı")
+                        else t.file!!.outputStream()).buffered(256*1024)
+                    t.count=0;t.lastActivity=android.os.SystemClock.elapsedRealtime()
                 }
                 "chunk" -> {
                     val t=active[id]?:error("Geçersiz aktarım")

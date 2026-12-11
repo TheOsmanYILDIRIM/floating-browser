@@ -117,21 +117,21 @@ test("quick send refuses a changed draft after insertion",()=>{
 test('large download protocol uses a bounded pipeline and reserves before headers',()=>{
  assert.match(source,/CHUNK=192\*1024,WINDOW=4/);
  assert.match(source,/120000/);
- assert.ok(source.indexOf('begin=settle(send({kind:"begin"')<source.indexOf('const response=await Promise.race'));
+ assert.ok(source.indexOf('begin=settle(send({kind:"begin"')<source.indexOf('const response=await responsePromise'));
  assert.match(source,/kind:"end",id,total:offset,expected/);
 });
 
-async function downloadFixture({size=5*1024*1024+137,breakAt=0,truncate=false,blob=false,rejectChunk=false}={}){
+async function downloadFixture({size=5*1024*1024+137,breakAt=0,truncate=false,blob=false,rejectChunk=false,firstFails=false,noEtag=false}={}){
  const data=Buffer.alloc(size);
  for(let i=0;i<data.length;i++)data[i]=(i*31+(i>>>8))&255;
  const loc={hostname:"colab.research.google.com",href:"https://colab.research.google.com/test",origin:"https://colab.research.google.com"};
- const records=[],output=[],ranges=[];let outstanding=0,maxOutstanding=0,received=0,resolveHeaders;
- const initialHeaders=new Promise(resolve=>resolveHeaders=resolve);
+ const records=[],output=[],ranges=[];let outstanding=0,maxOutstanding=0,received=0,resolveHeaders,rejectHeaders,fetchCount=0;
+ const initialHeaders=new Promise((resolve,reject)=>{resolveHeaders=resolve;rejectHeaders=reject});
  const headers=(items)=>({get:key=>items[key.toLowerCase()]??null});
  function response(start,fail){
    let pos=start;
    return {ok:true,status:start?206:200,redirected:false,url:loc.origin+"/file",
-     headers:headers({"content-type":"application/zip","content-length":String(size-start),"etag":'"stable"',"content-range":start?"bytes "+start+"-"+(size-1)+"/"+size:null}),
+     headers:headers({"content-type":"application/zip","content-length":String(size-start),"etag":noEtag?null:'"stable"',"content-range":start?"bytes "+start+"-"+(size-1)+"/"+size:null}),
      body:{getReader(){return {async read(){
        if(fail&&pos>=breakAt)throw new TypeError("network interruption");
        const end=truncate?size-1:size;
@@ -142,6 +142,7 @@ async function downloadFixture({size=5*1024*1024+137,breakAt=0,truncate=false,bl
  }
  const bridge={postMessage(raw){
    const o=JSON.parse(raw);records.push(o.kind);
+   if(o.kind==="restart"){received=0;output.length=0;}
    if(o.kind==="chunk"){outstanding++;maxOutstanding=Math.max(maxOutstanding,outstanding);
      assert.equal(o.offset,received);const bytes=Buffer.from(o.data,"base64");
      received+=bytes.length;output.push(bytes);
@@ -157,16 +158,16 @@ async function downloadFixture({size=5*1024*1024+137,breakAt=0,truncate=false,bl
    URL,AbortController,Uint8Array,Date,btoa:s=>Buffer.from(s,"binary").toString("base64"),
    setTimeout:(fn,ms)=>setTimeout(fn,ms===120000?10000:Math.min(ms,5)),clearTimeout,
    fetch:(url,opt)=>{
-     if(!opt.headers)return initialHeaders;
+     if(!opt.headers){fetchCount++;return fetchCount===1?initialHeaders:Promise.resolve(response(0,false));}
      const start=Number(opt.headers.Range.match(/bytes=(\d+)-/)[1]);
      assert.equal(opt.headers["If-Range"],'"stable"');ranges.push(start);
      return Promise.resolve(response(start,false));
    }});
  const promise=w.__floatingDownload(blob?"blob:"+loc.origin+"/id":loc.origin+"/file","test.zip");
  assert.equal(records[0],"begin");
- resolveHeaders(response(0,breakAt>0));
+ if(firstFails)rejectHeaders(new TypeError("first request failed"));else resolveHeaders(response(0,breakAt>0));
  await promise;
- return {records,output:Buffer.concat(output),data,ranges,maxOutstanding};
+ return {records,output:Buffer.concat(output),data,ranges,maxOutstanding,fetchCount};
 }
 test("large transfer streams exact bytes with bounded acknowledgements",async()=>{
  const f=await downloadFixture();assert.deepEqual(f.output,f.data);assert.equal(f.records.at(-1),"end");assert.equal(f.maxOutstanding,4);
@@ -181,4 +182,15 @@ test("truncated blob is never published",async()=>{
 });
 test("native rejection aborts instead of publishing partial file",async()=>{
  const f=await downloadFixture({rejectChunk:true});assert.equal(f.records.at(-1),"abort");assert.ok(!f.records.includes("end"));
+});
+
+test("first HTTP request failure automatically retries without duplicate output",async()=>{
+ const f=await downloadFixture({firstFails:true});assert.equal(f.fetchCount,2);
+ assert.equal(f.records.filter(x=>x==="begin").length,1);assert.equal(f.records.filter(x=>x==="restart").length,1);
+ assert.deepEqual(f.output,f.data);assert.equal(f.records.at(-1),"end");
+});
+test("interrupted server without ETag restarts a clean destination",async()=>{
+ const f=await downloadFixture({breakAt:700123,noEtag:true});assert.equal(f.fetchCount,2);
+ assert.equal(f.records.filter(x=>x==="restart").length,1);assert.deepEqual(f.output,f.data);
+ assert.equal(f.records.at(-1),"end");
 });

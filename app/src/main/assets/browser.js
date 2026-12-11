@@ -198,6 +198,7 @@
  async function transfer(url,name){
    const id=Date.now()+"-"+(++sequence);
    let reader=null,begin=null,queue=[],offset=0,controller=null;
+   const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
    // Rejections are observed immediately while the bounded pipeline is still filling.
    const settle=p=>p.then(()=>null,error=>error);
    async function drain(){const e=await queue.shift();if(e)throw e;}
@@ -214,11 +215,13 @@
      // Fetch immediately in the click stack before the page can revoke its blob URL.
      // Reserve the native transfer before waiting for slow HTTP headers.
      controller=new AbortController();
-     const responsePromise=fetch(url,{credentials:"same-origin",signal:controller.signal});
+     let responsePromise=fetch(url,{credentials:"same-origin",signal:controller.signal});
+     responsePromise.catch(()=>{});
      begin=settle(send({kind:"begin",id,name:name||"download.bin",mime:"application/octet-stream"}));
-     // Cancel the request immediately if native cannot reserve a destination.
-     const response=await Promise.race([responsePromise,begin.then(error=>{if(error)throw error;return responsePromise;})]);
      const beginError=await begin;if(beginError)throw beginError;
+     for(let attempt=0;;attempt++){
+       try{
+     const response=await responsePromise;
      if(!response.ok)throw Error("HTTP "+response.status);
      await send({kind:"meta",id,mime:response.headers.get("content-type")||"application/octet-stream"});
      // A CORS-approved signed storage redirect is safe to stream. Fetch does not
@@ -278,6 +281,22 @@
      while(queue.length)await drain();
      if(expected>=0&&expected!==offset)throw Error("size mismatch");
      await send({kind:"end",id,total:offset,expected});
+     return;
+       }catch(e){
+         const reason=String(e?.message||"");
+         const retryable=e?.name==="TypeError"||reason==="network"||reason==="size mismatch"||/^HTTP (408|429|5[0-9]{2})$/.test(reason);
+         if(target.protocol!=="https:"||attempt>=2||!retryable)throw e;
+         controller.abort();
+         if(reader){try{await reader.cancel();}catch(_){}try{reader.releaseLock();}catch(_){}reader=null;}
+         const errors=await Promise.all(queue);queue=[];
+         const writeError=errors.find(Boolean);if(writeError)throw writeError;
+         await send({kind:"restart",id});offset=0;
+         await delay(1200*(attempt+1));
+         controller=new AbortController();
+         responsePromise=fetch(url,{credentials:"same-origin",cache:"reload",signal:controller.signal});
+         responsePromise.catch(()=>{});
+       }
+     }
    }catch(e){
      controller?.abort();
      if(reader)try{await reader.cancel();}catch(_){}
