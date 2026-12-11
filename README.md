@@ -1,7 +1,7 @@
 # Floating Browser
 Independent Kotlin / Compose Material 3 browser for Android 8+ (target 35).
 No Lynket or Floating Apps source is copied. System WebView, independent floating sessions,
-live mini status, separate window geometry, explicit file selection, and scoped downloads.
+live mini status, shared persistent window geometry, explicit file selection, and scoped downloads.
 Release uses R8 and arm64-v8a ABI filtering. Pure Kotlin/WebView has no native ABI payload.
 Google login and real-device IME/background behavior require device verification.
 
@@ -57,3 +57,6 @@ A compact top-right overlay displays active progress or the latest terminal stat
 
 ### Binary download transport
 On WebViews supporting AndroidX WEB_MESSAGE_ARRAY_BUFFER, the scoped download bridge sends bounded raw binary frames with transfer ID, byte offset and acknowledgement; older WebViews retain the Base64 path. The origin/main-frame checks, per-transfer authorization, four-chunk backpressure, pending output, size validation, range resume and cancellation remain in force. HTTPS header/body inactivity is bounded to 60 seconds per operation; an interrupted eligible request may retry under the existing limits. An HTML response is rejected for named archive/media/APK/PDF files instead of publishing it as the file. This is not the restricted experimental Chromium DownloadHandler API; it still uses page fetch and is subject to CORS, URL expiry, and WebView document lifetime. Failed partial files are not kept across sessions. Real-device compatibility remains to be verified.
+
+### Shared window settings
+Page scale (50–200%), expanded window width, height, opacity and floating position are now universal persistent preferences, alongside existing toolbar/mini settings. Existing installations migrate once from the most recently used saved session. Changing the scale or a slider (on release) updates all live WebViews without reloading; dragging an expanded window saves the common position when the gesture ends. New and restored windows inherit these preferences even after all windows have been closed. Session URLs, desktop mode and minimized/full-screen state remain independent. Device rendering and actual overlay transparency still need verification.

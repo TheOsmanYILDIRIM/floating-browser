@@ -204,5 +204,22 @@ class MainActivity:ComponentActivity() {
         }
         Slider(value=opacity,onValueChange={opacity=it},valueRange=.35f..1f,
             onValueChangeFinished={AppearanceSettings.save(context,AppearanceSettings.value.copy(miniOpacity=opacity))})
+        Text("Tüm pencereler",fontWeight=FontWeight.Medium,fontSize=13.sp)
+        var zoom by remember(a.zoom){mutableFloatStateOf(a.zoom.toFloat())}
+        var width by remember(a.width){mutableFloatStateOf(a.width)}
+        var height by remember(a.height){mutableFloatStateOf(a.height)}
+        var windowOpacity by remember(a.opacity){mutableFloatStateOf(a.opacity)}
+        Text("Sayfa ölçeği: ${zoom.toInt()}%",fontSize=12.sp)
+        Slider(value=zoom,onValueChange={zoom=it},valueRange=PageZoom.MIN.toFloat()..PageZoom.MAX.toFloat(),
+            onValueChangeFinished={AppearanceSettings.save(context,AppearanceSettings.value.copy(zoom=zoom.toInt()))})
+        Text("Genişlik: ${(width*100).toInt()}%",fontSize=12.sp)
+        Slider(value=width,onValueChange={width=it},valueRange=.65f..1f,
+            onValueChangeFinished={AppearanceSettings.save(context,AppearanceSettings.value.copy(width=width))})
+        Text("Yükseklik: ${(height*100).toInt()}%",fontSize=12.sp)
+        Slider(value=height,onValueChange={height=it},valueRange=.35f.. .95f,
+            onValueChangeFinished={AppearanceSettings.save(context,AppearanceSettings.value.copy(height=height))})
+        Text("Pencere opaklığı: ${(windowOpacity*100).toInt()}%",fontSize=12.sp)
+        Slider(value=windowOpacity,onValueChange={windowOpacity=it},valueRange=.45f..1f,
+            onValueChangeFinished={AppearanceSettings.save(context,AppearanceSettings.value.copy(opacity=windowOpacity))})
     }
 }

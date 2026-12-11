@@ -204,6 +204,7 @@ class BrowserService:Service() {
     }
     private fun add(s:Session,load:Boolean=true,restoring:Boolean=false):BrowserWindow? {
         if(windows.size>=MAX_LIVE_SESSIONS&&!restoring){Toast.makeText(this,"En fazla $MAX_LIVE_SESSIONS canlı pencere",Toast.LENGTH_SHORT).show();return null}
+        AppearanceSettings.value.applyTo(s)
         val w=BrowserWindow(s);windows[s.id]=w;BrowserState.sessions.add(s)
         return try{
             w.attach(load)
@@ -365,9 +366,7 @@ class BrowserService:Service() {
         private val pageViewport=ZoomViewport(overlayContext)
         private var archiveSaving by mutableStateOf(false)
         private fun setPageZoom(percent:Int){
-            s.zoom=PageZoom.clamp(percent)
-            pageViewport.setPageZoom(s.zoom)
-            BrowserState.store(this@BrowserService)
+            AppearanceSettings.save(this@BrowserService,AppearanceSettings.value.copy(zoom=percent))
         }
         private fun saveCurrentPage(){
             val url=web.url?:return
@@ -617,7 +616,10 @@ class BrowserService:Service() {
             root.postDelayed(phasePoll,800)
         }
         fun applyAppearance(){
-            val next=AppearanceSettings.value.bottomBar
+            val appearance=AppearanceSettings.value
+            appearance.applyTo(s)
+            pageViewport.setPageZoom(s.zoom)
+            val next=appearance.bottomBar
             if(next!=bottomBar){
                 bottomBar=next
                 content.removeView(chrome)
@@ -967,7 +969,7 @@ class BrowserService:Service() {
             dockShown=mode==Mode.MINI&&dockHost(s.id)
             dockGeometry=DockGeometry.create(dp(AppearanceSettings.value.miniSize),dp(26),dp(7),recent().size,w,h)
             val permissionUi=MediaPermissionFlow.current!=null||Picker.active
-            lp.alpha=if(permissionUi)0f else if(dockShown)AppearanceSettings.value.miniOpacity else if(mode==Mode.MINI)0f else 1f
+            lp.alpha=if(permissionUi)0f else if(dockShown)AppearanceSettings.value.miniOpacity else if(mode==Mode.MINI)0f else s.opacity
             lp.flags=if(permissionUi||mode==Mode.MINI&&!dockShown)lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             lp.flags=if(permissionUi||!focused||mode==Mode.MINI)lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
             val availH=(h-keyboard).coerceAtLeast(1)
@@ -984,7 +986,7 @@ class BrowserService:Service() {
             if(cp.width!=cw||cp.height!=ch)content.layoutParams=FrameLayout.LayoutParams(cw,ch)
             // Retain the existing viewport and show a small live area behind the status badge.
             content.translationY=if(mode==Mode.MINI&&!bottomBar)-chrome.height.toFloat() else 0f
-            content.alpha=if(mode==Mode.MINI)0f else s.opacity
+            content.alpha=if(mode==Mode.MINI)0f else 1f
             root.background=if(mode==Mode.MINI)null else windowBackground
             root.clipToOutline=mode!=Mode.MINI
             content.importantForAccessibility=if(mode==Mode.MINI)View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -1038,6 +1040,12 @@ class BrowserService:Service() {
             return true
         }
         private fun dragStart(){dragX=0f;dragY=0f}
+        private fun dragEnd(){
+            if(s.mode==Mode.FLOAT){
+                AppearanceSettings.save(this@BrowserService,AppearanceSettings.value.copy(floating=s.floating))
+            }
+            BrowserState.store(this@BrowserService)
+        }
         private fun drag(dx:Float,dy:Float){
             if(s.mode==Mode.FULL||keyboard>0)return
             dragX+=dx;dragY+=dy;val ix=dragX.toInt();val iy=dragY.toInt();dragX-=ix;dragY-=iy
@@ -1100,7 +1108,7 @@ class BrowserService:Service() {
                         Tool("↵"){editing=false;web.loadUrl(normalizeUrl(address));web.requestFocus()}
                     }else{
                         Row(Modifier.weight(1f).background(Color(0xFF292C33),shape)
-                            .pointerInput(Unit){detectDragGestures(onDragStart={dragStart()},onDragEnd={BrowserState.store(this@BrowserService)}){c,a->c.consume();drag(a.x,a.y)}}
+                            .pointerInput(Unit){detectDragGestures(onDragStart={dragStart()},onDragEnd={dragEnd()},onDragCancel={dragEnd()}){c,a->c.consume();drag(a.x,a.y)}}
                             .clickable{editing=true}.padding(horizontal=9.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
                             Box(Modifier.size(7.dp).background(phaseColor(s.phase),CircleShape))
                             Spacer(Modifier.width(6.dp))
@@ -1179,16 +1187,6 @@ class BrowserService:Service() {
                             }
                             ReplyControls(this@BrowserService)
                             AppearanceControls(this@BrowserService)
-                            Text("Bu pencere",fontWeight=FontWeight.Medium,fontSize=13.sp)
-                            var w by remember{mutableFloatStateOf(s.width)}
-                            var h by remember{mutableFloatStateOf(s.height)}
-                            var opacity by remember{mutableFloatStateOf(s.opacity)}
-                            Text("Genişlik: ${(w*100).toInt()}%",fontSize=12.sp)
-                            Slider(value=w,onValueChange={w=it},valueRange=.65f..1f,onValueChangeFinished={s.width=w;layout();BrowserState.store(this@BrowserService)})
-                            Text("Yükseklik: ${(h*100).toInt()}%",fontSize=12.sp)
-                            Slider(value=h,onValueChange={h=it},valueRange=.35f.. .95f,onValueChangeFinished={s.height=h;layout();BrowserState.store(this@BrowserService)})
-                            Text("Pencere opaklığı: ${(opacity*100).toInt()}%",fontSize=12.sp)
-                            Slider(value=opacity,onValueChange={opacity=it},valueRange=.45f..1f,onValueChangeFinished={s.opacity=opacity;layout();BrowserState.store(this@BrowserService)})
                             Text("Mikrofon ve kamera",fontSize=13.sp,color=Accent,modifier=Modifier.padding(8.dp))
                             Text("Siteye özel tek seferlik veya kalıcı izin.",fontSize=12.sp,color=Color.Gray,modifier=Modifier.padding(horizontal=8.dp))
                             TextButton(onClick={

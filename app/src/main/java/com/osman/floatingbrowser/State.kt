@@ -65,8 +65,18 @@ object AutomationSettings {
             .putBoolean("expandOnReady",next.expandOnReady).apply()
     }
 }
-data class WindowAppearance(val bottomBar:Boolean=false,val miniSize:Int=76,val miniOpacity:Float=1f) {
-    fun normalized()=copy(miniSize=miniSize.coerceIn(52,120),miniOpacity=miniOpacity.coerceIn(.35f,1f))
+data class WindowAppearance(
+    val bottomBar:Boolean=false,val miniSize:Int=76,val miniOpacity:Float=1f,
+    val zoom:Int=100,val width:Float=.90f,val height:Float=.70f,val opacity:Float=1f,
+    val floating:Position=Position(.5f,.4f)
+) {
+    fun normalized()=copy(miniSize=miniSize.coerceIn(52,120),miniOpacity=miniOpacity.coerceIn(.35f,1f),
+        zoom=PageZoom.clamp(zoom),width=width.coerceIn(.65f,1f),height=height.coerceIn(.35f,.95f),
+        opacity=opacity.coerceIn(.45f,1f),floating=Position(floating.x.coerceIn(0f,1f),floating.y.coerceIn(0f,1f)))
+    fun applyTo(s:Session){
+        s.zoom=zoom;s.width=width;s.height=height;s.opacity=opacity;s.floating=floating
+    }
+    fun inherit(s:Session)=copy(zoom=s.zoom,width=s.width,height=s.height,opacity=s.opacity,floating=s.floating).normalized()
 }
 object AppearanceSettings {
     const val PREFS="window_appearance"
@@ -74,13 +84,25 @@ object AppearanceSettings {
         private set
     fun load(c:Context) {
         val p=c.getSharedPreferences(PREFS,0)
-        value=WindowAppearance(p.getBoolean("bottomBar",false),p.getInt("miniSize",76),p.getFloat("miniOpacity",1f)).normalized()
+        val common=WindowAppearance(p.getBoolean("bottomBar",false),p.getInt("miniSize",76),p.getFloat("miniOpacity",1f))
+        if(!p.getBoolean("sharedGeometry",false)){
+            // One-time migration: keep the most recently used existing window's settings.
+            val previous=BrowserState.restore(c).maxByOrNull{it.lastUsed}
+            save(c,if(previous!=null)common.inherit(previous) else common)
+        }else{
+            value=common.copy(zoom=p.getInt("zoom",100),width=p.getFloat("width",.9f),
+                height=p.getFloat("height",.7f),opacity=p.getFloat("opacity",1f),
+                floating=Position(p.getFloat("floatX",.5f),p.getFloat("floatY",.4f))).normalized()
+        }
     }
     fun save(c:Context,next:WindowAppearance) {
         value=next.normalized()
         c.getSharedPreferences(PREFS,0).edit()
             .putBoolean("bottomBar",value.bottomBar).putInt("miniSize",value.miniSize)
-            .putFloat("miniOpacity",value.miniOpacity).apply()
+            .putFloat("miniOpacity",value.miniOpacity)
+            .putBoolean("sharedGeometry",true).putInt("zoom",value.zoom)
+            .putFloat("width",value.width).putFloat("height",value.height).putFloat("opacity",value.opacity)
+            .putFloat("floatX",value.floating.x).putFloat("floatY",value.floating.y).apply()
     }
 }
 fun miniTitle(title:String):String = title.trim().replace(Regex("(?i)\\s+[-–—|]\\s+ChatGPT$"),"").ifBlank{"Tarayıcı"}
