@@ -40,7 +40,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
             }}
         },60,60,java.util.concurrent.TimeUnit.SECONDS)
     }
-    fun messageAsync(o:JSONObject,reply:(Boolean)->Unit) {
+    fun messageAsync(o:JSONObject,binary:ByteArray?=null,reply:(Boolean)->Unit) {
         if(io.isShutdown){reply(false);return}
         val id=o.optString("id")
         if(!id.matches(Regex("[a-zA-Z0-9-]{1,80}"))){reply(false);return}
@@ -49,7 +49,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                 reply(false);return
             }
         }
-        runCatching{io.execute{val ok=message(o);main.post{runCatching{reply(ok)}}}}.onFailure{
+        runCatching{io.execute{val ok=message(o,binary);main.post{runCatching{reply(ok)}}}}.onFailure{
             DownloadCenter.update(c,key(id),DownloadPhase.FAILED,"İndirme servisi kapandı");reply(false)
         }
     }
@@ -69,7 +69,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
         }.onFailure{DownloadCenter.notice(c,"İndirme başlatılamadı",it.message.orEmpty())}
     }
     private fun safe(name:String)=name.replace(Regex("[^\\p{L}\\p{N}._() -]"),"_").trim('.',' ').take(120).ifBlank{"download.bin"}
-    private fun message(o:JSONObject):Boolean {
+    private fun message(o:JSONObject,binary:ByteArray?):Boolean {
         val id=o.optString("id");if(!id.matches(Regex("[a-zA-Z0-9-]{1,80}")))return false
         return runCatching {
             when(o.getString("kind")) {
@@ -111,9 +111,12 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                 }
                 "chunk" -> {
                     val t=active[id]?:error("Geçersiz aktarım")
-                    val b=o.getString("data");require(b.length<=DownloadProtocol.MAX_BASE64){"Parça çok büyük"}
-                    val data=Base64.decode(b,Base64.DEFAULT)
+                    val data=binary?:run{
+                        val b=o.getString("data");require(b.length<=DownloadProtocol.MAX_BASE64){"Parça çok büyük"}
+                        Base64.decode(b,Base64.DEFAULT)
+                    }
                     require(DownloadProtocol.validChunk(t.count,o.optLong("offset",-1),data.size)){"Dosya parça sırası geçersiz"}
+                    require(t.expected<0||data.size.toLong()<=t.expected-t.count){"Dosya boyutu aşıldı"}
                     t.output.write(data);t.count+=data.size;t.lastActivity=android.os.SystemClock.elapsedRealtime()
                     if(t.lastActivity-t.lastReport>=400L){
                         t.lastReport=t.lastActivity
@@ -122,7 +125,8 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                 }
                 "end" -> {
                     val t=active[id]?:error("Geçersiz aktarım")
-                    require(DownloadProtocol.complete(t.count,o.optLong("total",-1),o.optLong("expected",-1))){"Dosya boyutu uyuşmuyor"}
+                    require(DownloadProtocol.complete(t.count,o.optLong("total",-1),t.expected)&&
+                        t.expected==o.optLong("expected",-1)){"Dosya boyutu uyuşmuyor"}
                     t.output.close()
                     t.uri?.let{require(c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)},null,null)>0){"Dosya yayınlanamadı"}}
                     active.remove(id)
@@ -157,6 +161,20 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
 object DownloadProtocol {
     const val CHUNK_BYTES=192*1024
     const val MAX_BASE64=CHUNK_BYTES*4/3
+    private const val MAX_HEADER=160
+    data class BinaryChunk(val id:String,val offset:Long,val ack:String,val data:ByteArray)
+    // One bounded, self-contained message: ASCII header + newline + raw bytes.
+    fun decodeBinary(packet:ByteArray):BinaryChunk? {
+        if(packet.size !in 2..(CHUNK_BYTES+MAX_HEADER))return null
+        val end=(0 until minOf(packet.size,MAX_HEADER)).firstOrNull{packet[it]==10.toByte()}?:return null
+        val header=String(packet,0,end,Charsets.US_ASCII).split('|')
+        if(header.size!=4||header[0]!="FB1"||!header[1].matches(Regex("[a-zA-Z0-9-]{1,80}"))||
+            !header[2].matches(Regex("[0-9]{1,19}"))||!header[3].matches(Regex("[0-9]{1,16}")))return null
+        val offset=header[2].toLongOrNull()?:return null
+        val size=packet.size-end-1
+        if(!validChunk(offset,offset,size))return null
+        return BinaryChunk(header[1],offset,header[3],packet.copyOfRange(end+1,packet.size))
+    }
     fun validChunk(count:Long,offset:Long,size:Int)=count>=0&&offset==count&&size in 1..CHUNK_BYTES&&count<=Long.MAX_VALUE-size
     fun complete(count:Long,total:Long,expected:Long)=count>=0&&count==total&&(expected==-1L||expected==count)
     fun errorLabel(reason:String)=when{
@@ -164,6 +182,8 @@ object DownloadProtocol {
         reason=="transfer rejected"->"Dosya yazma işlemi reddedildi."
         reason=="size mismatch"->"İndirilen veri eksik."
         reason=="cross-origin"->"Bu dosya adresine erişilemiyor."
+        reason=="network timeout"->"Sunucudan 60 saniye boyunca veri gelmedi."
+        reason=="unexpected response"->"Dosya yerine bir web sayfası döndü. Bağlantıyı yenileyip tekrar deneyin."
         reason=="network"->"Ağ bağlantısı veya dosya bağlantısı kesildi."
         reason.matches(Regex("HTTP [1-5][0-9]{2}"))->reason
         else->"Dosya aktarımı tamamlanamadı."

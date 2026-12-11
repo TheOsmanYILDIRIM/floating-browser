@@ -213,7 +213,23 @@
  let sequence=0,ackCounter=0;
  const pending=new Map();
  if(bridge())bridge().onmessage=e=>{const [key,ok]=String(e.data).split("|");const waiter=pending.get(key);if(waiter){pending.delete(key);clearTimeout(waiter.timeout);ok==="1"?waiter.resolve():waiter.reject(Error("transfer rejected"));}};
- const send=o=>new Promise((resolve,reject)=>{if(!bridge()){reject(Error("transfer rejected"));return;}const ack=String(++ackCounter);const timeout=setTimeout(()=>{pending.delete(ack);reject(Error("transfer timeout"));},120000);pending.set(ack,{resolve,reject,timeout});post({...o,ack});});
+ // Replaced by native code only when the installed WebView supports ArrayBuffer messages.
+ const binary=/* NATIVE_BINARY */ false;
+ const send=(o,bytes=null)=>new Promise((resolve,reject)=>{
+   if(!bridge()){reject(Error("transfer rejected"));return;}
+   const ack=String(++ackCounter);
+   const timeout=setTimeout(()=>{pending.delete(ack);reject(Error("transfer timeout"));},120000);
+   pending.set(ack,{resolve,reject,timeout});
+   try{
+     if(bytes){
+       const header="FB1|"+o.id+"|"+o.offset+"|"+ack+"\n";
+       const frame=new Uint8Array(header.length+bytes.length);
+       for(let i=0;i<header.length;i++)frame[i]=header.charCodeAt(i);
+       frame.set(bytes,header.length);
+       bridge().postMessage(frame.buffer);
+     }else post({...o,ack});
+   }catch(_){pending.delete(ack);clearTimeout(timeout);reject(Error("transfer rejected"));}
+ });
  const CHUNK=192*1024,WINDOW=4;
  const liveTransfers=new Map();
  window.__floatingCancelDownload=id=>{const task=liveTransfers.get(id);if(task){task.cancelled=true;task.controller?.abort();return true;}return false;};
@@ -223,14 +239,30 @@
    const task={cancelled:false,controller:null};liveTransfers.set(id,task);
    const check=()=>{if(task.cancelled)throw Error("cancelled");};
    const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+   function newController(){
+     controller=new AbortController();task.controller=controller;
+   }
+   // Bound header/body inactivity; abort the underlying request so a retry is not concurrent.
+   function networkWait(p){
+     const owner=controller;
+     return new Promise((resolve,reject)=>{
+       const timer=setTimeout(()=>{reject(Error("network timeout"));owner.abort();},60000);
+       Promise.resolve(p).then(v=>{clearTimeout(timer);resolve(v);},e=>{clearTimeout(timer);reject(e);});
+     });
+   }
+   const request=options=>networkWait(fetch(url,{credentials:"same-origin",signal:controller.signal,...options}));
    // Rejections are observed immediately while the bounded pipeline is still filling.
    const settle=p=>p.then(()=>null,error=>error);
    async function drain(){const e=await queue.shift();if(e)throw e;}
    async function chunk(bytes){
-     check();let pieces=[];
-     for(let j=0;j<bytes.length;j+=8192)pieces.push(String.fromCharCode.apply(null,bytes.subarray(j,j+8192)));
-     const data=btoa(pieces.join(""));
-     queue.push(settle(send({kind:"chunk",id,offset,data})));offset+=bytes.length;
+     check();
+     if(binary)queue.push(settle(send({kind:"chunk",id,offset},bytes)));
+     else{
+       const pieces=[];
+       for(let j=0;j<bytes.length;j+=8192)pieces.push(String.fromCharCode.apply(null,bytes.subarray(j,j+8192)));
+       queue.push(settle(send({kind:"chunk",id,offset,data:btoa(pieces.join(""))})));
+     }
+     offset+=bytes.length;
      if(queue.length>=WINDOW)await drain();
    }
    try{
@@ -238,8 +270,8 @@
      if(target.protocol!=="blob:"&&target.protocol!=="data:"&&target.origin!==location.origin)throw Error("cross-origin");
      // Fetch immediately in the click stack before the page can revoke its blob URL.
      // Reserve the native transfer before waiting for slow HTTP headers.
-     check();controller=new AbortController();task.controller=controller;
-     let responsePromise=fetch(url,{credentials:"same-origin",signal:controller.signal});
+     check();newController();
+     let responsePromise=request({});
      responsePromise.catch(()=>{});
      begin=settle(send({kind:"begin",id,name:name||"download.bin",mime:"application/octet-stream",previewTicket}));
      const beginError=await begin;if(beginError)throw beginError;
@@ -247,6 +279,10 @@
        try{
      const response=await responsePromise;
      if(!response.ok)throw Error("HTTP "+response.status);
+     const mime=response.headers.get("content-type")||"application/octet-stream";
+     // An authentication/error document must not be published as a ZIP or media file.
+     if(/\.(zip|7z|rar|mp4|webm|mov|mp3|wav|png|jpe?g|gif|webp|apk|pdf)$/i.test(name||"")&&
+        /^text\/html(?:;|$)/i.test(mime))throw Error("unexpected response");
       // A CORS-approved signed storage redirect is safe to stream. Fetch does not
      // forward same-origin credentials to the new origin.
      const length=response.headers.get("content-length");
@@ -255,7 +291,7 @@
      const identity=(sameResponse&&!encoding)||encoding?.toLowerCase()==="identity";
      const reliableLength=target.protocol==="blob:"||target.protocol==="data:"||identity;
      const expected=reliableLength&&length!==null&&Number.isSafeInteger(Number(length))&&Number(length)>=0?Number(length):-1;
-     check();await send({kind:"meta",id,mime:response.headers.get("content-type")||"application/octet-stream",expected});
+     check();await send({kind:"meta",id,mime,expected});
      const etag=response.headers.get("etag")||"";
      // Only resume a byte-identical HTTP representation with a strong validator.
      const resumable=target.protocol==="https:"&&identity&&expected>0&&/^"[^"\r\n]+"$/.test(etag);
@@ -270,8 +306,8 @@
          attempts++;
          await new Promise(resolve=>setTimeout(resolve,attempts*1200));check();
          let r;
-         try{r=await fetch(url,{credentials:"same-origin",signal:controller.signal,
-             headers:{"Range":"bytes="+received+"-","If-Range":etag}});}catch(_){continue;}
+         controller.abort();newController();
+         try{r=await request({headers:{"Range":"bytes="+received+"-","If-Range":etag}});}catch(_){continue;}
          const cr=r.headers.get("content-range");
          const validEncoding=r.headers.get("content-encoding");
          const same=!r.redirected||new URL(r.url).origin===location.origin;
@@ -286,7 +322,7 @@
      }
      while(true){
        check();let result;
-       try{result=await reader.read();}
+       try{result=await networkWait(reader.read());}
        catch(e){if(await resume())continue;throw e;}
        const {value,done}=result;
        if(done){
@@ -308,7 +344,7 @@
      return;
        }catch(e){
          const reason=String(e?.message||"");
-         const retryable=e?.name==="TypeError"||reason==="network"||reason==="size mismatch"||/^HTTP (408|429|5[0-9]{2})$/.test(reason);
+         const retryable=e?.name==="TypeError"||reason==="network"||reason==="network timeout"||reason==="size mismatch"||/^HTTP (408|429|5[0-9]{2})$/.test(reason);
          if(task.cancelled||target.protocol!=="https:"||attempt>=2||!retryable)throw e;
          controller.abort();
          if(reader){try{await reader.cancel();}catch(_){}try{reader.releaseLock();}catch(_){}reader=null;}
@@ -316,8 +352,8 @@
          const writeError=errors.find(Boolean);if(writeError)throw writeError;
          await send({kind:"restart",id});offset=0;
          await delay(1200*(attempt+1));
-         check();controller=new AbortController();task.controller=controller;
-         responsePromise=fetch(url,{credentials:"same-origin",cache:"reload",signal:controller.signal});
+         check();newController();
+         responsePromise=request({cache:"reload"});
          responsePromise.catch(()=>{});
        }
      }

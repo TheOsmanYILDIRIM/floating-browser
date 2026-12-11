@@ -2,6 +2,20 @@ package com.osman.floatingbrowser
 import org.junit.Assert.*
 import org.junit.Test
 class DownloadProtocolTest {
+    @Test fun binaryFrameIsBoundedAndPreservesPayload(){
+        val offset=3L*1024*1024*1024
+        val payload=byteArrayOf(0,10,-1,127)
+        val frame=("FB1|123-1|"+offset+"|42\n").toByteArray(Charsets.US_ASCII)+payload
+        val decoded=DownloadProtocol.decodeBinary(frame)!!
+        assertEquals("123-1",decoded.id)
+        assertEquals(offset,decoded.offset)
+        assertEquals("42",decoded.ack)
+        assertArrayEquals(payload,decoded.data)
+        assertNull(DownloadProtocol.decodeBinary("FB1|bad id|0|1\nx".toByteArray()))
+        assertNull(DownloadProtocol.decodeBinary("FB1|id|9223372036854775807|1\nx".toByteArray()))
+        assertNull(DownloadProtocol.decodeBinary("FB1|id|0|1\n".toByteArray()))
+        assertNull(DownloadProtocol.decodeBinary("FB1|id|0|1\n".toByteArray()+ByteArray(DownloadProtocol.CHUNK_BYTES+1)))
+    }
     @Test fun largeOffsetsAndExactEnd(){
         val offset=3L*1024*1024*1024
         assertTrue(DownloadProtocol.validChunk(offset,offset,DownloadProtocol.CHUNK_BYTES))

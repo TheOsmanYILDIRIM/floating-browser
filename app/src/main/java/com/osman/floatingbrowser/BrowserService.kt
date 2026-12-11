@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.*
 import androidx.savedstate.*
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
@@ -577,7 +578,9 @@ class BrowserService:Service() {
         private val downloads=Downloads(this@BrowserService,{DownloadCenter.notice(this@BrowserService,"İndirme",it)},{item->
             if(attached&&s.mode==Mode.MINI&&replyPopupId==s.id){closeReplyPopup();MediaHistory.open(this@BrowserService,item)}
         },{id->if(attached)web.evaluateJavascript("window.__floatingCancelDownload && window.__floatingCancelDownload("+JSONObject.quote(id)+")",null)})
+        private val binaryDownloads=WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
         private val script=assets.open("browser.js").bufferedReader().use{it.readText()}
+            .replace("/* NATIVE_BINARY */ false",binaryDownloads.toString())
         private val lp=WindowManager.LayoutParams(1,1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
@@ -786,8 +789,16 @@ class BrowserService:Service() {
                 WebViewCompat.addWebMessageListener(v,"FloatingBridge",rules){view,message,origin,isMainFrame,reply->
                     val current=Uri.parse(view.url?:"")
                     if(!isMainFrame||!supportedBridge(origin)||!supportedBridge(current)||origin.host!=current.host)return@addWebMessageListener
+                    if(view!==web)return@addWebMessageListener
+                    if(message.type==WebMessageCompat.TYPE_ARRAY_BUFFER){
+                        if(!binaryDownloads||!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER))return@addWebMessageListener
+                        val frame=DownloadProtocol.decodeBinary(message.arrayBuffer)?:return@addWebMessageListener
+                        val chunk=JSONObject().put("kind","chunk").put("id",frame.id).put("offset",frame.offset)
+                        downloads.messageAsync(chunk,frame.data){ok->reply.postMessage(frame.ack+"|"+if(ok)"1" else "0")}
+                        return@addWebMessageListener
+                    }
                     val raw=message.data?:return@addWebMessageListener
-                    if(view!==web||raw.length>DownloadProtocol.MAX_BASE64+2048)return@addWebMessageListener
+                    if(raw.length>DownloadProtocol.MAX_BASE64+2048)return@addWebMessageListener
                     runCatching{val o=JSONObject(raw)
                         if(o.optString("kind")=="phase"){
                             // Status is consumed from a single ordered native snapshot path.
