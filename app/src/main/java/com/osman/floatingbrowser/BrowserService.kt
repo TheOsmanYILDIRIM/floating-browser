@@ -1167,21 +1167,13 @@ class BrowserService:Service() {
                             Text("Çalışma alanı",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
                             Text("${BrowserState.sessions.size} açık pencere",fontSize=11.sp,color=Color(0xFF9C9FA8))
                         }
-                        TextButton(onClick={showManager(false)}){Text("Bitti")}
                     }
                     var tab by remember{mutableIntStateOf(0)}
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                        FilterChip(selected=tab==0,onClick={tab=0},label={Text("Oturumlar")})
-                        FilterChip(selected=tab==1,onClick={tab=1},label={Text("Ayarlar")})
-                        FilterChip(selected=tab==2,onClick={tab=2},label={Text("Kitaplık")})
-                    }
                     if(tab==2)LibraryPanel(this@BrowserService,Modifier.weight(1f),
                         onOpen={showManager(false);openLibraryLink(it)},
                         onArchive={id->showManager(false);change(Mode.MINI);PageLibrary.openArchive(this@BrowserService,id)})
                     else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(7.dp)){
                         if(tab==0){
-                            Button(onClick={if(windows.size<MAX_LIVE_SESSIONS){showManager(false);change(Mode.MINI);add(Session())}
-                                else Toast.makeText(this@BrowserService,"En fazla $MAX_LIVE_SESSIONS canlı pencere",Toast.LENGTH_SHORT).show()},modifier=Modifier.fillMaxWidth()){Text("+ Yeni ChatGPT penceresi")}
                             BrowserState.sessions.toList().forEach{session->
                                 Surface(shape=RoundedCornerShape(12.dp),color=Panel){
                                     Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically){
@@ -1214,6 +1206,19 @@ class BrowserService:Service() {
                                 runCatching{startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
                             }){Text("Android uygulama izinleri")}
                         }
+                    }
+                    HorizontalDivider(color=Panel)
+                    if(tab==0){
+                            Button(onClick={if(windows.size<MAX_LIVE_SESSIONS){showManager(false);change(Mode.MINI);add(Session())}
+                                else Toast.makeText(this@BrowserService,"En fazla $MAX_LIVE_SESSIONS canlı pencere",Toast.LENGTH_SHORT).show()},modifier=Modifier.fillMaxWidth()){Text("+ Yeni ChatGPT penceresi")}
+                    }
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                            FilterChip(selected=tab==0,onClick={tab=0},label={Text("Oturumlar")})
+                            FilterChip(selected=tab==1,onClick={tab=1},label={Text("Ayarlar")})
+                            FilterChip(selected=tab==2,onClick={tab=2},label={Text("Kitaplık")})
+                        }
+                        TextButton(onClick={showManager(false)}){Text("Bitti")}
                     }
                 }
             }

@@ -48,8 +48,12 @@ data class DownloadRow(val id:String,val name:String,val mime:String="",val phas
 internal data class DownloadBadge(val id:String,val until:Long){
     fun visible(now:Long)=now<until
     companion object{
-        const val DISPLAY_MS=4500L
+        const val DISPLAY_MS=8000L
         fun terminal(id:String,now:Long)=DownloadBadge(id,now+DISPLAY_MS)
+        // A fresh terminal event must not be hidden by another running download.
+        fun select(rows:List<DownloadRow>,badge:DownloadBadge?,now:Long):DownloadRow? =
+            badge?.takeIf{it.visible(now)}?.let{b->rows.firstOrNull{it.id==b.id&&!it.phase.active}}
+                ?:rows.firstOrNull{it.phase.active}
     }
 }
 object DownloadCenter {
@@ -243,6 +247,8 @@ internal class DownloadBar(private val c:Context,private val wm:WindowManager,pr
         setOnClickListener{DownloadCenter.acknowledgeBadge();open()}
     }
     private var attached=false
+    private var shownKey:String?=null
+    private var closed=false
     private val lp=WindowManager.LayoutParams(-2,dp(32),WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT).apply{
         gravity=Gravity.TOP or Gravity.RIGHT
@@ -252,32 +258,58 @@ internal class DownloadBar(private val c:Context,private val wm:WindowManager,pr
     private val expire=Runnable{sync()}
     private val listener:()->Unit={sync()}
     init{DownloadCenter.listen(listener);sync()}
+    private fun detach(){
+        if(attached)runCatching{wm.removeViewImmediate(view)}.onFailure{
+            android.util.Log.w("FloatingBrowser","Download badge detach failed",it)
+        }
+        attached=false;shownKey=null
+    }
     fun sync(){
+        if(closed)return
         handler.removeCallbacks(expire)
-        val active=DownloadCenter.rows.filter{it.phase.active}
+        val rows=DownloadCenter.rows.toList()
+        val active=rows.filter{it.phase.active}
         val now=android.os.SystemClock.elapsedRealtime()
         val badge=DownloadCenter.badge(now)
-        val r=active.firstOrNull()?:badge?.let{b->DownloadCenter.rows.firstOrNull{it.id==b.id}}
+        val r=DownloadBadge.select(rows,badge,now)
         if(badge!=null)handler.postDelayed(expire,(badge.until-now).coerceAtLeast(1L))
         if(r==null||!allowed()){
-            if(attached){runCatching{wm.removeViewImmediate(view)};attached=false}
+            detach()
+            if(r!=null)handler.postDelayed(expire,500L)
             return
         }
+        // Re-add on a new result so it is above the WebView, dock and reply popup.
+        // A normal progress update must not repeatedly detach the overlay.
+        val key=r.id+":"+r.phase.name
+        if(attached&&shownKey!=key)detach()
         val color=when(r.phase){DownloadPhase.RUNNING,DownloadPhase.CANCELLING->0xFF334E7D;DownloadPhase.DONE->0xFF276247;DownloadPhase.FAILED->0xFF803D3D;DownloadPhase.CANCELLED->0xFF555961}
         view.background=GradientDrawable().apply{setColor(color.toInt());cornerRadius=dp(16).toFloat()}
         val progress=if(r.phase==DownloadPhase.CANCELLING)"İptal…" else r.fraction?.let{"%${(it*100).toInt()}"}?:DownloadCenter.bytes(r.bytes)
-        view.text=if(active.isNotEmpty())"↓ ${if(active.size>1)"${active.size} · " else ""}$progress" else when(r.phase){
-            DownloadPhase.DONE->"✓ İndi";DownloadPhase.FAILED->"! Hata";DownloadPhase.CANCELLED->"× İptal";else->r.phase.label
+        view.text=if(r.phase.active)"↓ ${if(active.size>1)"${active.size} · " else ""}$progress" else when(r.phase){
+            DownloadPhase.DONE->"✓ İndirildi · ${DownloadCenter.bytes(r.bytes)}"
+            DownloadPhase.FAILED->"! İndirme başarısız"
+            DownloadPhase.CANCELLED->"× İptal edildi"
+            else->r.phase.label
         }
         view.contentDescription="İndirmeler: "+r.phase.label+", "+r.name
         val b=bounds();lp.y=b.top+dp(4)
         // Right gravity offsets relative to the physical right edge.
         lp.x=dp(10)
-        if(!attached)runCatching{wm.addView(view,lp);attached=true}
-        else runCatching{wm.updateViewLayout(view,lp)}
+        val result=runCatching{
+            if(!attached){wm.addView(view,lp);attached=true}
+            else wm.updateViewLayout(view,lp)
+            shownKey=key
+        }
+        if(result.isFailure){
+            android.util.Log.w("FloatingBrowser","Download badge show failed",result.exceptionOrNull())
+            detach()
+            // Recover from temporary window-manager/overlay state; never revive expired history.
+            handler.removeCallbacks(expire)
+            handler.postDelayed(expire,500L)
+        }
     }
-    fun raise(){if(attached){runCatching{wm.removeViewImmediate(view)};attached=false};sync()}
-    fun close(){handler.removeCallbacks(expire);DownloadCenter.unlisten(listener);if(attached)runCatching{wm.removeViewImmediate(view)};attached=false}
+    fun raise(){if(closed)return;detach();sync()}
+    fun close(){closed=true;handler.removeCallbacks(expire);DownloadCenter.unlisten(listener);detach()}
 }
 class DownloadActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:android.os.Bundle?){
