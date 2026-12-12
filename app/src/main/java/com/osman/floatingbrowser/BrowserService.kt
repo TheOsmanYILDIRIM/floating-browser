@@ -331,34 +331,7 @@ class BrowserService:Service() {
         private var managerTab by mutableIntStateOf(0)
         private var bottomBar=false
         private var pageEpoch=0L
-        private val phaseHandler=Handler(Looper.getMainLooper())
-        private val phaseChannel=PhaseChannel()
-        private var pollStarted=0L
-        private var pollSerial=0L
         private var pollPending=false
-        private var phaseWakePending=false
-        private val monitorTrace=MiniMonitorTrace()
-        private var lastAcceptedAt=0L
-        private fun trace(event:String){monitorTrace.record(event,s.mode,s.phase)}
-        private fun resetPhaseChannel(){
-            phaseChannel.reset();pollPending=false;phaseWakePending=false;pollSerial++;lastAcceptedAt=0L;trace("Belge değişti")
-        }
-        private fun wakePhasePoll(){
-            if(!attached)return
-            phaseWakePending=true
-            if(!pollPending){phaseHandler.removeCallbacks(phasePoll);phaseHandler.post(phasePoll)}
-        }
-        private fun consumePhase(o:JSONObject,url:String,field:String):Boolean{
-            if(quickSending||o.optString("url")!=url){trace("Reddedildi: gönderim/URL");return false}
-            val p=runCatching{Phase.valueOf(o.optString(field))}.getOrNull()?:run{trace("Reddedildi: durum");return false}
-            if(!phaseChannel.accept(o.optString("token"),o.optLong("sequence",-1))){trace("Reddedildi: belge/sıra");return false}
-            val previous=s.phase
-            lastAcceptedAt=SystemClock.elapsedRealtime()
-            applyPhase(p)
-            if(previous!=p||field=="value")trace("Kabul "+field+": "+previous.name+"→"+p.name)
-            if(p==Phase.READY&&ReplySettings.value.mode==ReplyMode.POPUP)readCompletedReply(o.optInt("revision"),url)
-            return true
-        }
         var completedReply:CompletedReply?=null
             private set
         private var readRevision=-1
@@ -396,11 +369,7 @@ class BrowserService:Service() {
                             (0 until minOf(a?.length()?:0,12)).map{a!!.optString(it).take(160)})
                     }
                 }.getOrNull()
-                if(reply==null||reply.text.isBlank()){
-                    // A transient read during the final render must not consume the revision.
-                    if(readRevision==revision&&readUrl==url){readRevision=-1;readUrl=""}
-                    return@evaluateJavascript
-                }
+                if(reply==null||reply.text.isBlank())return@evaluateJavascript
                 completedReply=reply
                 if(s.mode==Mode.MINI&&ReplySettings.value.mode==ReplyMode.POPUP)showReplyPopup(s.id,reply,true)
             }
@@ -417,7 +386,7 @@ class BrowserService:Service() {
                     if(current()){
                         s.phase=Phase.BUSY;completedReply=null
                         if(replyPopupId==s.id)closeReplyPopup()
-                        phaseHandler.removeCallbacks(phasePoll);phaseHandler.post(phasePoll)
+                        root.removeCallbacks(phasePoll);root.post(phasePoll)
                     }
                 }
                 done(error)
@@ -607,7 +576,6 @@ class BrowserService:Service() {
         }
         private var keyboard=0
         private var imeScheduled=false
-        private var lastImeSample=0L
         private var pendingIme=0
         private var miniActive=false
         private var miniMoved=false
@@ -634,41 +602,29 @@ class BrowserService:Service() {
             override fun run(){
                 if(!attached)return
                 val v=web
-                val url=v.url.orEmpty()
-                val now=SystemClock.elapsedRealtime()
-                if(pollPending&&now-pollStarted>=6000L){pollPending=false;pollSerial++;monitorTrace.timeouts++;trace("JS yanıtı zaman aşımı")}
-                if(!pollPending&&chatHost(Uri.parse(url).host)){
+                val url=v.url
+                if(!pollPending&&chatHost(Uri.parse(url?:"").host)){
                     val epoch=pageEpoch
-                    val serial=++pollSerial
-                    val force=phaseWakePending||s.mode==Mode.MINI
-                    phaseWakePending=false
-                    pollPending=true;pollStarted=now;monitorTrace.requests++
-                    val token=JSONObject.quote(phaseChannel.token)
-                    val query="(()=>{try{return typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+AppearanceSettings.value.deferOldMessages+","+force+","+token+","+(s.mode==Mode.MINI)+") : {fault:'missing'};}catch(e){return {fault:'exception'};}})()"
-                    v.evaluateJavascript(query){raw->
-                        if(serial!=pollSerial||epoch!=pageEpoch||!attached||v!==web)return@evaluateJavascript
-                        pollPending=false;monitorTrace.callbacks++
-                        if(raw=="null"||raw==null){
-                            monitorTrace.failures++;trace("JS boş yanıt")
-                            v.evaluateJavascript(script,null)
-                        }else runCatching{
-                            val o=JSONObject(raw)
-                            val fault=o.optString("fault")
-                            if(fault.isNotBlank()){
-                                monitorTrace.failures++;trace(if(fault=="missing")"JS izleyici yok" else "JS izleyici hatası")
-                                if(fault=="missing")v.evaluateJavascript(script,null)
-                            }else if(o.optString("url")==v.url){
-                                o.optJSONObject("diagnostic")?.let{monitorTrace.sample(it,o.optString("phase"),s.mode)}
-
-                                val title=o.optString("title")
-                                if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService);PageLibrary.updateTitle(this@BrowserService,url,s.title)}
-                                consumePhase(o,v.url.orEmpty(),"phase")
+                    pollPending=true
+                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot() : null"){raw->
+                        if(epoch==pageEpoch)pollPending=false
+                        if(attached&&v===web&&epoch==pageEpoch){
+                            if(raw=="null"||raw==null) v.evaluateJavascript(script,null)
+                            else runCatching{
+                                val o=JSONObject(raw)
+                                if(o.optString("url")==v.url){
+                                    val title=o.optString("title")
+                                    if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService);PageLibrary.updateTitle(this@BrowserService,url.orEmpty(),s.title)}
+                                    val phase=Phase.valueOf(o.getString("phase"))
+                                    if(!quickSending)applyPhase(phase)
+                                    if(phase==Phase.READY&&!quickSending&&ReplySettings.value.mode==ReplyMode.POPUP)
+                                        readCompletedReply(o.optInt("revision"),url.orEmpty())
+                                }
                             }
-                        }.onFailure{monitorTrace.failures++;trace("JS yanıtı ayrıştırılamadı");android.util.Log.w("FloatingBrowser","Phase snapshot failed",it)}
-                        if(phaseWakePending)wakePhasePoll()
+                        }
                     }
                 }
-                phaseHandler.postDelayed(this,if(chatHost(Uri.parse(v.url?:"").host))phasePollDelay(s.phase,s.mode) else 10000L)
+                root.postDelayed(this,if(chatHost(Uri.parse(v.url?:"").host))phasePollDelay(s.phase,s.mode) else 10000L)
             }
         }
         private var lastX=0
@@ -688,7 +644,6 @@ class BrowserService:Service() {
         private val binaryDownloads=WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
         private val script=assets.open("browser.js").bufferedReader().use{it.readText()}
             .replace("/* NATIVE_BINARY */ false",binaryDownloads.toString())
-            .replace("/* NATIVE_RENDER_OLD */ true",AppearanceSettings.value.deferOldMessages.toString())
         private val lp=WindowManager.LayoutParams(1,1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
@@ -723,14 +678,12 @@ class BrowserService:Service() {
             if(s.mode!=Mode.MINI)focus(this)
             layout();root.requestApplyInsets()
             if(load)web.loadUrl(normalizeUrl(s.url))
-            phaseHandler.postDelayed(phasePoll,800)
+            root.postDelayed(phasePoll,800)
         }
         fun applyAppearance(){
             val appearance=AppearanceSettings.value
             appearance.applyTo(s)
             pageViewport.setPageZoom(s.zoom)
-            if(attached&&chatHost(Uri.parse(web.url?:"").host))
-                web.evaluateJavascript("window.__floatingRendering && window.__floatingRendering("+appearance.deferOldMessages+")",null)
             val next=appearance.bottomBar
             if(next!=bottomBar){
                 bottomBar=next
@@ -757,12 +710,10 @@ class BrowserService:Service() {
         private fun scheduleIme(){
             if(!attached||!focused||s.mode==Mode.MINI||imeScheduled)return
             imeScheduled=true
-            val wait=(100L-(SystemClock.elapsedRealtime()-lastImeSample)).coerceAtLeast(0L)
-            if(wait==0L)root.postOnAnimation(imeSample)else root.postDelayed(imeSample,wait)
+            root.postOnAnimation(imeSample)
         }
         private fun sampleIme(){
             if(!attached||!focused||s.mode==Mode.MINI)return
-            lastImeSample=SystemClock.elapsedRealtime()
             val b=bounds()
             val frame=Rect()
             root.getWindowVisibleDisplayFrame(frame)
@@ -918,12 +869,8 @@ class BrowserService:Service() {
                     if(raw.length>DownloadProtocol.MAX_BASE64+2048)return@addWebMessageListener
                     runCatching{val o=JSONObject(raw)
                         if(o.optString("kind")=="phase"){
-                            // The current document token and monotonic sequence order
-                            // both event and polling paths; old documents cannot overwrite state.
-                            if(chatHost(origin.host)&&o.optString("value") in setOf("BUSY","READY","ACTION","ERROR","IDLE","UNKNOWN")){
-                                monitorTrace.events++
-                                if(!consumePhase(o,view.url.orEmpty(),"value"))wakePhasePoll()
-                            }
+                            // Status is consumed from a single ordered native snapshot path.
+                            // A delayed bridge message must not overwrite a newer READY snapshot.
                         }else if(o.optString("kind")=="media-error"){
                             val code=o.optString("code")
                             if(chatHost(origin.host)&&view===web&&s.mode!=Mode.MINI&&
@@ -966,7 +913,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;resetPhaseChannel();s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         s.url=url;BrowserState.store(this@BrowserService)
@@ -976,7 +923,7 @@ class BrowserService:Service() {
                 override fun onPageFinished(view:WebView,url:String?){
                     if(view===web&&url?.startsWith("https://")==true&&view.url==url&&!popupRouting){s.url=url;BrowserState.store(this@BrowserService)
                         PageLibrary.visit(this@BrowserService,url,view.title.orEmpty())
-                        if(supportedBridge(Uri.parse(url)))view.evaluateJavascript(script+"\n;window.__floatingRendering && window.__floatingRendering("+AppearanceSettings.value.deferOldMessages+");"){if(view===web&&view.url==url)wakePhasePoll()}
+                        if(supportedBridge(Uri.parse(url)))view.evaluateJavascript(script,null)
                     };CookieManager.getInstance().flush()
                 }
                 override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){
@@ -984,7 +931,7 @@ class BrowserService:Service() {
                 }
                 override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
                     if(view!==web)return true
-                    closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCompletedReply();pageEpoch++;resetPhaseChannel();downloads.cancelAll();pageViewport.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
+                    closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCompletedReply();pageEpoch++;pollPending=false;downloads.cancelAll();pageViewport.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
                     web=WebView(overlayContext);configureWeb(web);pageViewport.addView(web,FrameLayout.LayoutParams(-1,-1));return true
                 }
             }
@@ -1084,8 +1031,6 @@ class BrowserService:Service() {
             s.mode=mode
             if(mode==Mode.MINI||!requestFocus)setFocus(false)else focus(this)
             layout();BrowserState.store(this@BrowserService);refreshDock()
-            trace("Pencere "+mode.name)
-            if(mode==Mode.MINI)wakePhasePoll()
         }
         fun layout(){
             val b=bounds();val w=b.width().coerceAtLeast(1);val h=b.height().coerceAtLeast(1)
@@ -1179,7 +1124,7 @@ class BrowserService:Service() {
             if(s.mode==Mode.MINI)s.mini=p else s.floating=p
             layout()
         }
-        fun dispose(){closeContextMenus();cancelFilePicker();cancelMediaRequest();phaseHandler.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
+        fun dispose(){closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
             chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();pageViewport.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
         @Composable private fun Mini(){
             val sessions=recent()
@@ -1204,17 +1149,14 @@ class BrowserService:Service() {
                     }
                     val shape=RoundedCornerShape(24.dp)
                     Box(Modifier.size(main).background(Brush.verticalGradient(listOf(Color(0xFF30343D),Color(0xFF15171D))),shape)
-                        .border(if(current.phase==Phase.BUSY||current.phase==Phase.READY)2.dp else 1.dp,
-                            if(current.phase==Phase.BUSY||current.phase==Phase.READY)phaseColor(current.phase) else Color(0xFF555A65),shape).padding(7.dp)){
+                        .border(1.dp,Color(0xFF555A65),shape).padding(7.dp)){
                         Box(Modifier.align(Alignment.TopEnd).size(8.dp).background(phaseColor(current.phase),CircleShape))
                         Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){
                             Box(Modifier.size((main*.35f).coerceAtMost(30.dp)).background(phaseColor(current.phase).copy(alpha=.13f),CircleShape),contentAlignment=Alignment.Center){
                                 Text(when(current.phase){Phase.BUSY->"•••";Phase.READY->"✓";Phase.ACTION->"!";Phase.ERROR->"×";else->"◈"},color=phaseColor(current.phase),fontSize=if(main>=70.dp)16.sp else 12.sp,fontWeight=FontWeight.Medium)
                             }
                             Spacer(Modifier.height(3.dp))
-                            val status=when(current.phase){Phase.BUSY->"Üretiyor";Phase.READY->"Hazır";Phase.ACTION->"Onay";Phase.ERROR->"Hata";Phase.UNKNOWN->"Takip yok";else->""}
-                            if(status.isNotEmpty())Text(status,maxLines=1,color=phaseColor(current.phase),fontSize=10.sp,fontWeight=FontWeight.SemiBold)
-                            if(status.isEmpty()||main>=76.dp)Text(miniTitle(current.title),maxLines=1,overflow=TextOverflow.Ellipsis,
+                            Text(miniTitle(current.title),maxLines=if(main>=70.dp)2 else 1,overflow=TextOverflow.Ellipsis,
                                 textAlign=TextAlign.Center,color=Color(0xFFF0F1F4),fontSize=if(main>=90.dp)12.sp else 9.sp,lineHeight=11.sp,fontWeight=FontWeight.Medium)
                         }
                     }
@@ -1226,14 +1168,6 @@ class BrowserService:Service() {
             var editing by remember{mutableStateOf(false)}
             SideEffect{toolbarEditing=editing}
             var advanced by remember{mutableStateOf(false)}
-            var diagnostics by remember{mutableStateOf(false)}
-            var report by remember{mutableStateOf("")}
-            fun diagnosticReport()=monitorTrace.report(s.phase,s.mode,lastAcceptedAt,SystemClock.elapsedRealtime())
-            fun copyDiagnostic(){
-                val clipboard=getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("Mini durum tanılama",diagnosticReport()))
-                Toast.makeText(this@BrowserService,"Tanılama kopyalandı",Toast.LENGTH_SHORT).show()
-            }
             val requester=remember{FocusRequester()}
             val keyboardController=LocalSoftwareKeyboardController.current
             LaunchedEffect(s.mode){if(s.mode==Mode.MINI)editing=false}
@@ -1267,14 +1201,9 @@ class BrowserService:Service() {
                         for(action in CompactToolbar.actions(s.mode)){
                             if(action==ChromeAction.MENU){
                                 Box(Modifier.weight(1f),contentAlignment=Alignment.Center){
-                                    ChromeButton(action,Modifier.fillMaxWidth(),active=menuOpen){advanced=false;diagnostics=false;menuOpen=true}
+                                    ChromeButton(action,Modifier.fillMaxWidth(),active=menuOpen){advanced=false;menuOpen=true}
                                     DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false},modifier=Modifier.width(menuWidth).heightIn(max=440.dp).background(Panel)){
-                                        if(diagnostics){
-                                            DropdownMenuItem(text={Text("‹ Ana menü",color=Accent)},onClick={diagnostics=false})
-                                            MenuHeading("Mini durum tanılama")
-                                            Text(report,fontSize=12.sp,color=Color.White,modifier=Modifier.fillMaxWidth().padding(12.dp))
-                                            MenuPair("Yenile",{report=diagnosticReport()},"Kopyala",{copyDiagnostic()})
-                                        }else if(!advanced){
+                                        if(!advanced){
                                             MenuHeading("Pencere menüsü")
                                             // Shared zoom is available immediately, with explicit labels.
                                             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
@@ -1293,7 +1222,6 @@ class BrowserService:Service() {
                                             MenuHeading("Çalışma alanı")
                                             MenuPair("Oturumlar",{showManager(true,0)},"İndirmeler",{menuOpen=false;showDownloads()})
                                             MenuPair("Ayarlar",{showManager(true,1)},"Medya / ekler",{menuOpen=false;change(Mode.MINI);MediaHistory.open(this@BrowserService)})
-                                            DropdownMenuItem(text={Text("Mini durum tanılama",fontSize=13.sp)},onClick={report=diagnosticReport();diagnostics=true})
                                             DropdownMenuItem(text={Text("Diğer sayfa işlemleri",fontSize=13.sp)},trailingIcon={Text("›",color=Accent,fontSize=20.sp)},onClick={advanced=true})
                                             HorizontalDivider(color=Ink)
                                             DropdownMenuItem(text={Text("Pencereyi kapat",color=Color(0xFFFFA0A7),fontSize=13.sp)},onClick={menuOpen=false;remove(this@BrowserWindow)})

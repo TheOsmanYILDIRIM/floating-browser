@@ -68,7 +68,7 @@ object AutomationSettings {
 data class WindowAppearance(
     val bottomBar:Boolean=true,val miniSize:Int=76,val miniOpacity:Float=1f,
     val zoom:Int=100,val width:Float=.90f,val height:Float=.70f,val opacity:Float=1f,
-    val floating:Position=Position(.5f,.4f),val deferOldMessages:Boolean=true
+    val floating:Position=Position(.5f,.4f)
 ) {
     fun normalized()=copy(miniSize=miniSize.coerceIn(52,120),miniOpacity=miniOpacity.coerceIn(.35f,1f),
         zoom=PageZoom.clamp(zoom),width=width.coerceIn(.65f,1f),height=height.coerceIn(.35f,.95f),
@@ -84,7 +84,7 @@ object AppearanceSettings {
         private set
     fun load(c:Context) {
         val p=c.getSharedPreferences(PREFS,0)
-        val common=WindowAppearance(if(p.getBoolean("oneHandLayout",false))p.getBoolean("bottomBar",true)else true,p.getInt("miniSize",76),p.getFloat("miniOpacity",1f),deferOldMessages=p.getBoolean("deferOldMessages",true))
+        val common=WindowAppearance(if(p.getBoolean("oneHandLayout",false))p.getBoolean("bottomBar",true)else true,p.getInt("miniSize",76),p.getFloat("miniOpacity",1f))
         if(!p.getBoolean("sharedGeometry",false)){
             // One-time migration: keep the most recently used existing window's settings.
             val previous=BrowserState.restore(c).maxByOrNull{it.lastUsed}
@@ -100,7 +100,7 @@ object AppearanceSettings {
         value=next.normalized()
         c.getSharedPreferences(PREFS,0).edit()
             .putBoolean("oneHandLayout",true).putBoolean("bottomBar",value.bottomBar).putInt("miniSize",value.miniSize)
-            .putFloat("miniOpacity",value.miniOpacity).putBoolean("deferOldMessages",value.deferOldMessages)
+            .putFloat("miniOpacity",value.miniOpacity)
             .putBoolean("sharedGeometry",true).putInt("zoom",value.zoom)
             .putFloat("width",value.width).putFloat("height",value.height).putFloat("opacity",value.opacity)
             .putFloat("floatX",value.floating.x).putFloat("floatY",value.floating.y).apply()
@@ -111,9 +111,9 @@ const val MAX_LIVE_SESSIONS=4
 fun orderedSessions(sessions:List<Session>):List<Session> = sessions.sortedByDescending{it.lastUsed}
 fun phasePollDelay(phase:Phase,mode:Mode):Long = when {
     phase==Phase.BUSY || phase==Phase.ACTION -> 1200L
-    mode!=Mode.MINI -> 2400L
-    phase==Phase.UNKNOWN -> 1500L
-    else -> 2500L
+    mode!=Mode.MINI -> 1800L
+    phase==Phase.UNKNOWN -> 2400L
+    else -> 5000L
 }
 data class DockGeometry(val main:Int,val slot:Int,val strip:Int,val width:Int,val height:Int,val count:Int) {
     fun target(x:Float,y:Float):Int {
@@ -180,59 +180,3 @@ fun normalizeUrl(text: String): String {
     return "https://www.google.com/search?q="+Uri.encode(t)
 }
 fun chatHost(host: String?) = host=="chatgpt.com" || host=="chat.openai.com"
-
-/** A fresh native document challenge rejects delayed bridge/snapshot state. */
-internal class PhaseChannel{
-    var token=UUID.randomUUID().toString()
-        private set
-    private var sequence=-1L
-    fun reset(){token=UUID.randomUUID().toString();sequence=-1L}
-    fun accept(incoming:String,next:Long):Boolean{
-        if(incoming!=token||next<0||next<sequence)return false
-        sequence=next;return true
-    }
-}
-
-
-/** Local, bounded monitor telemetry. Never stores URLs, text, cookies or message IDs. */
-internal class MiniMonitorTrace{
-    var requests=0L
-    var callbacks=0L
-    var events=0L
-    var failures=0L
-    var timeouts=0L
-    private val history=ArrayDeque<String>()
-    private var latest="Henüz örnek yok"
-    private var mini="Henüz mini örnek yok"
-    private var miniBusy="—"
-    private var miniReady="—"
-    fun record(event:String,mode:Mode,phase:Phase){
-        val row=mode.name+" / "+phase.name+" / "+event
-        if(history.lastOrNull()==row)return
-        if(history.size>=12)history.removeFirst()
-        history.addLast(row)
-    }
-    fun sample(d:JSONObject,published:String,mode:Mode){
-        val state=d.optString("state").takeIf{v->Phase.entries.any{it.name==v}}?:"?"
-        val pub=published.takeIf{v->Phase.entries.any{it.name==v}}?:"?"
-        val role=d.optString("role").takeIf{it in setOf("user","assistant","none")}?: "?"
-        fun bit(k:String)=if(d.optBoolean(k))"1" else "0"
-        val row="DOM="+state+" / JS="+pub+" / rol="+role+
-            "\nDur="+bit("stop")+" Akış="+bit("stream")+" Yazı="+bit("composer")+" Bitiş="+bit("terminal")+
-            "\nÜretim="+bit("busySeen")+" Çıkarım="+bit("inferredBusy")+" Yanıt="+bit("responseSeen")+
-            " Gizli="+bit("hidden")+"\nTarama="+d.optLong("scanCount").coerceAtLeast(0)+" Gönder="+d.optLong("sendCount").coerceAtLeast(0)
-        latest=row
-        if(mode==Mode.MINI){
-            mini=row
-            if(pub=="BUSY")miniBusy=row
-            if(pub=="READY")miniReady=row
-        }
-    }
-    fun report(phase:Phase,mode:Mode,acceptedAt:Long,now:Long):String =
-        "Mini tanılama v2\nNative="+phase.name+" / "+mode.name+
-        "\nSorgu="+requests+" Cevap="+callbacks+" Olay="+events+" Hata="+failures+" Aşım="+timeouts+
-        "\nSon kabul="+(if(acceptedAt==0L)"yok" else ((now-acceptedAt).coerceAtLeast(0)/1000).toString()+" sn")+
-        "\n\nSon örnek:\n"+latest+"\n\nSon mini örnek:\n"+mini+
-        "\n\nMini BUSY:\n"+miniBusy+"\n\nMini READY:\n"+miniReady+
-        "\n\nOlaylar:\n"+history.joinToString("\n")
-}
