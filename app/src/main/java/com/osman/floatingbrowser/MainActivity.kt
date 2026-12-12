@@ -258,6 +258,9 @@ class MainActivity:ComponentActivity() {
     AutomationToggle("Araç çubuğu altta","Adres ve pencere kontrollerini alta taşı.",a.bottomBar){
         AppearanceSettings.save(context,AppearanceSettings.value.copy(bottomBar=it))
     }
+    AutomationToggle("Mini modda hafif çizim","Yalnızca görünmeyen sayfanın Android çizimini atla. Sohbet, ağ ve durum takibi sürer.",a.reduceMiniDrawing){
+        AppearanceSettings.save(context,AppearanceSettings.value.copy(reduceMiniDrawing=it))
+    }
     var size by remember(a.miniSize){mutableFloatStateOf(a.miniSize.toFloat())}
     var opacity by remember(a.miniOpacity){mutableFloatStateOf(a.miniOpacity)}
     Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)){

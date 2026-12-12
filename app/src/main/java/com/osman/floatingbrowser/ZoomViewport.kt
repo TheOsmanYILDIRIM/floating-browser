@@ -27,6 +27,15 @@ object PageZoom {
  */
 internal class ZoomViewport(context:Context):FrameLayout(context) {
     private var zoom=100
+    private var skipPageDraw=false
+    // Draw gate only: keep the WebView attached, visible, measured and running.
+    // Do not change viewport size, renderer priority, lifecycle or JS timers.
+    fun setPageDrawingSuppressed(suppressed:Boolean){
+        if(skipPageDraw==suppressed)return
+        skipPageDraw=suppressed
+        invalidate()
+        if(!suppressed&&childCount>0)getChildAt(0).invalidate()
+    }
     init {
         clipChildren=true
         clipToPadding=true
@@ -59,6 +68,7 @@ internal class ZoomViewport(context:Context):FrameLayout(context) {
         child.layout(0,0,child.measuredWidth,child.measuredHeight)
     }
     override fun dispatchDraw(canvas:Canvas){
+        if(skipPageDraw)return
         val save=canvas.save()
         try{
             canvas.clipRect(0,0,width,height)

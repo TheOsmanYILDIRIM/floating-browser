@@ -4,6 +4,7 @@ import android.app.*
 import android.content.*
 import android.content.pm.ServiceInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
@@ -30,6 +31,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -331,6 +335,41 @@ class BrowserService:Service() {
         private var managerTab by mutableIntStateOf(0)
         private var bottomBar=false
         private var pageEpoch=0L
+        private var faviconOrigin=""
+        private var faviconSource:Bitmap?=null
+        private fun iconOrigin(url:String?):String{
+            val u=Uri.parse(url.orEmpty())
+            return if(u.scheme in setOf("https","http")&&u.host!=null)u.scheme+"://"+u.host+":"+u.port else ""
+        }
+        private fun resetSiteIcon(url:String?){
+            val origin=iconOrigin(url)
+            if(origin!=faviconOrigin){
+                faviconOrigin=origin;faviconSource=null;s.siteIcon=null
+            }
+        }
+        private fun receiveSiteIcon(view:WebView,icon:Bitmap?){
+            if(view!==web||icon==null||icon.isRecycled||icon.width<1||icon.height<1)return
+            val origin=iconOrigin(view.url)
+            if(origin.isEmpty()||origin!=faviconOrigin||faviconSource===icon)return
+            // Chromium supplies the site's icon; no separate request or injected DOM.
+            // Keep only a tiny image, and choose a contrasting plate for dark/light glyphs.
+            val maxSide=maxOf(icon.width,icon.height)
+            val scaled=if(maxSide>96)Bitmap.createScaledBitmap(icon,
+                (icon.width*96.0/maxSide).roundToInt().coerceAtLeast(1),
+                (icon.height*96.0/maxSide).roundToInt().coerceAtLeast(1),true)else icon
+            val lightPlate=runCatching{
+                var sum=0.0;var weight=0.0
+                for(y in 0..7)for(x in 0..7){
+                    val pixel=scaled.getPixel(x*(scaled.width-1)/7,y*(scaled.height-1)/7)
+                    val alpha=android.graphics.Color.alpha(pixel)/255.0
+                    sum+=(.2126*android.graphics.Color.red(pixel)+.7152*android.graphics.Color.green(pixel)+.0722*android.graphics.Color.blue(pixel))*alpha
+                    weight+=alpha
+                }
+                weight>0&&sum/weight<115
+            }.getOrDefault(false)
+            faviconSource=icon
+            s.siteIcon=SiteIcon(scaled.asImageBitmap(),lightPlate)
+        }
         private var pollPending=false
         var completedReply:CompletedReply?=null
             private set
@@ -913,7 +952,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         s.url=url;BrowserState.store(this@BrowserService)
@@ -923,6 +962,8 @@ class BrowserService:Service() {
                 override fun onPageFinished(view:WebView,url:String?){
                     if(view===web&&url?.startsWith("https://")==true&&view.url==url&&!popupRouting){s.url=url;BrowserState.store(this@BrowserService)
                         PageLibrary.visit(this@BrowserService,url,view.title.orEmpty())
+                        resetSiteIcon(url)
+                        if(s.siteIcon==null)receiveSiteIcon(view,view.favicon)
                         if(supportedBridge(Uri.parse(url)))view.evaluateJavascript(script,null)
                     };CookieManager.getInstance().flush()
                 }
@@ -936,6 +977,9 @@ class BrowserService:Service() {
                 }
             }
             v.webChromeClient=object:WebChromeClient(){
+                override fun onReceivedIcon(view:WebView,icon:Bitmap){
+                    receiveSiteIcon(view,icon)
+                }
                 override fun onProgressChanged(view:WebView,newProgress:Int){s.progress=newProgress}
                 override fun onReceivedTitle(view:WebView,title:String?){
                     val next=title?.take(100)?.takeIf{it.isNotBlank()}?:return
@@ -1058,6 +1102,7 @@ class BrowserService:Service() {
             // Retain the existing viewport and show a small live area behind the status badge.
             content.translationY=if(mode==Mode.MINI&&!bottomBar)-chrome.height.toFloat() else 0f
             content.alpha=if(mode==Mode.MINI)0f else 1f
+            pageViewport.setPageDrawingSuppressed(suppressMiniPageDraw(mode,AppearanceSettings.value.reduceMiniDrawing))
             root.background=if(mode==Mode.MINI)null else windowBackground
             root.clipToOutline=mode!=Mode.MINI
             content.importantForAccessibility=if(mode==Mode.MINI)View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -1126,6 +1171,22 @@ class BrowserService:Service() {
         }
         fun dispose(){closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
             chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();pageViewport.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
+        @Composable private fun SiteMark(session:Session,modifier:Modifier){
+            val icon=session.siteIcon
+            val plate=if(icon?.lightPlate==true)Color(0xFFF0F2F5)else Color(0xFF202630)
+            Box(modifier.clip(RoundedCornerShape(8.dp)).background(plate),contentAlignment=Alignment.Center){
+                if(icon!=null)Image(bitmap=icon.image,contentDescription=null,
+                    modifier=Modifier.fillMaxSize(.82f),contentScale=ContentScale.Fit)
+                else Canvas(Modifier.fillMaxSize(.65f)){
+                    val r=size.minDimension*.44f
+                    val stroke=(size.minDimension*.08f).coerceAtLeast(1f)
+                    drawCircle(Color(0xFFE3E8F1),radius=r,style=Stroke(stroke))
+                    drawOval(Color(0xFFE3E8F1),topLeft=Offset(center.x-r*.47f,center.y-r),
+                        size=androidx.compose.ui.geometry.Size(r*.94f,r*2),style=Stroke(stroke))
+                    drawLine(Color(0xFFE3E8F1),Offset(center.x-r,center.y),Offset(center.x+r,center.y),strokeWidth=stroke)
+                }
+            }
+        }
         @Composable private fun Mini(){
             val sessions=recent()
             val current=sessions.firstOrNull()?:return
@@ -1141,23 +1202,33 @@ class BrowserService:Service() {
                         val touch=with(density){dockGeometry.slot.toDp()}
                         sessions.drop(1).forEach{other->
                             Box(Modifier.width(touch).fillMaxHeight(),contentAlignment=Alignment.Center){
-                                Box(Modifier.size(tiny).background(Color(0xFF171A20),CircleShape).border(1.5.dp,phaseColor(other.phase),CircleShape),contentAlignment=Alignment.Center){
-                                    Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(phaseColor(other.phase),CircleShape))
+                                Box(Modifier.size(tiny).background(Color(0xFF171A20),CircleShape).border(1.5.dp,phaseColor(other.phase),CircleShape).padding(2.dp),contentAlignment=Alignment.Center){
+                                    if(other.siteIcon!=null)SiteMark(other,Modifier.fillMaxSize())
+                                    else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(phaseColor(other.phase),CircleShape))
                                 }
                             }
                         }
                     }
-                    val shape=RoundedCornerShape(24.dp)
-                    Box(Modifier.size(main).background(Brush.verticalGradient(listOf(Color(0xFF30343D),Color(0xFF15171D))),shape)
-                        .border(1.dp,Color(0xFF555A65),shape).padding(7.dp)){
-                        Box(Modifier.align(Alignment.TopEnd).size(8.dp).background(phaseColor(current.phase),CircleShape))
-                        Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){
-                            Box(Modifier.size((main*.35f).coerceAtMost(30.dp)).background(phaseColor(current.phase).copy(alpha=.13f),CircleShape),contentAlignment=Alignment.Center){
-                                Text(when(current.phase){Phase.BUSY->"•••";Phase.READY->"✓";Phase.ACTION->"!";Phase.ERROR->"×";else->"◈"},color=phaseColor(current.phase),fontSize=if(main>=70.dp)16.sp else 12.sp,fontWeight=FontWeight.Medium)
-                            }
-                            Spacer(Modifier.height(3.dp))
-                            Text(miniTitle(current.title),maxLines=if(main>=70.dp)2 else 1,overflow=TextOverflow.Ellipsis,
-                                textAlign=TextAlign.Center,color=Color(0xFFF0F1F4),fontSize=if(main>=90.dp)12.sp else 9.sp,lineHeight=11.sp,fontWeight=FontWeight.Medium)
+                    val phase=current.phase
+                    val color=phaseColor(phase)
+                    val active=phase in setOf(Phase.BUSY,Phase.READY,Phase.ACTION,Phase.ERROR)
+                    val shape=RoundedCornerShape((main*.29f).coerceAtMost(24.dp))
+                    val label=miniPhaseText(phase)
+                    val badge=(main*.24f).coerceIn(12.dp,24.dp)
+                    Box(Modifier.size(main).background(Brush.verticalGradient(listOf(
+                        if(active)color.copy(alpha=.20f)else Color(0xFF30343D),Color(0xFF15171D))),shape)
+                        .border(if(active)2.dp else 1.5.dp,color,shape).padding(5.dp)){
+                        Column(Modifier.align(Alignment.Center).fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally){
+                            SiteMark(current,Modifier.size((main*.43f).coerceAtMost(42.dp)))
+                            Spacer(Modifier.height(2.dp))
+                            Text(label,maxLines=1,overflow=TextOverflow.Ellipsis,color=color,
+                                fontWeight=FontWeight.SemiBold,fontSize=if(main>=76.dp)11.sp else 9.sp,lineHeight=12.sp)
+                            if(main>=90.dp)Text(miniTitle(current.title),maxLines=1,overflow=TextOverflow.Ellipsis,
+                                textAlign=TextAlign.Center,color=Color(0xFFE0E4EB),fontSize=10.sp,lineHeight=11.sp)
+                        }
+                        Box(Modifier.align(Alignment.TopEnd).size(badge).background(color,CircleShape),contentAlignment=Alignment.Center){
+                            Text(when(phase){Phase.BUSY->"•••";Phase.READY->"✓";Phase.ACTION->"!";Phase.ERROR->"×";Phase.IDLE->"·";Phase.UNKNOWN->"?"},color=Color(0xFF10151D),
+                                fontSize=if(main>=76.dp)13.sp else 10.sp,fontWeight=FontWeight.Bold,lineHeight=14.sp)
                         }
                     }
                 }

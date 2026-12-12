@@ -2,6 +2,7 @@ package com.osman.floatingbrowser
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.runtime.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,6 +30,8 @@ data class Position(val x: Float, val y: Float) {
 class Session(val id: String = UUID.randomUUID().toString(), start: String = "https://chatgpt.com/") {
     var url by mutableStateOf(start)
     var title by mutableStateOf("ChatGPT")
+    // The real WebView favicon, memory-only and scoped to the current origin.
+    var siteIcon by mutableStateOf<SiteIcon?>(null)
     var mode by mutableStateOf(Mode.FLOAT)
     var restoreMode=Mode.FLOAT
     var lastUsed by mutableLongStateOf(0L)
@@ -68,7 +71,7 @@ object AutomationSettings {
 data class WindowAppearance(
     val bottomBar:Boolean=true,val miniSize:Int=76,val miniOpacity:Float=1f,
     val zoom:Int=100,val width:Float=.90f,val height:Float=.70f,val opacity:Float=1f,
-    val floating:Position=Position(.5f,.4f)
+    val floating:Position=Position(.5f,.4f),val reduceMiniDrawing:Boolean=true
 ) {
     fun normalized()=copy(miniSize=miniSize.coerceIn(52,120),miniOpacity=miniOpacity.coerceIn(.35f,1f),
         zoom=PageZoom.clamp(zoom),width=width.coerceIn(.65f,1f),height=height.coerceIn(.35f,.95f),
@@ -84,7 +87,7 @@ object AppearanceSettings {
         private set
     fun load(c:Context) {
         val p=c.getSharedPreferences(PREFS,0)
-        val common=WindowAppearance(if(p.getBoolean("oneHandLayout",false))p.getBoolean("bottomBar",true)else true,p.getInt("miniSize",76),p.getFloat("miniOpacity",1f))
+        val common=WindowAppearance(if(p.getBoolean("oneHandLayout",false))p.getBoolean("bottomBar",true)else true,p.getInt("miniSize",76),p.getFloat("miniOpacity",1f),reduceMiniDrawing=p.getBoolean("reduceMiniDrawing",true))
         if(!p.getBoolean("sharedGeometry",false)){
             // One-time migration: keep the most recently used existing window's settings.
             val previous=BrowserState.restore(c).maxByOrNull{it.lastUsed}
@@ -100,7 +103,7 @@ object AppearanceSettings {
         value=next.normalized()
         c.getSharedPreferences(PREFS,0).edit()
             .putBoolean("oneHandLayout",true).putBoolean("bottomBar",value.bottomBar).putInt("miniSize",value.miniSize)
-            .putFloat("miniOpacity",value.miniOpacity)
+            .putFloat("miniOpacity",value.miniOpacity).putBoolean("reduceMiniDrawing",value.reduceMiniDrawing)
             .putBoolean("sharedGeometry",true).putInt("zoom",value.zoom)
             .putFloat("width",value.width).putFloat("height",value.height).putFloat("opacity",value.opacity)
             .putFloat("floatX",value.floating.x).putFloat("floatY",value.floating.y).apply()
@@ -180,3 +183,15 @@ fun normalizeUrl(text: String): String {
     return "https://www.google.com/search?q="+Uri.encode(t)
 }
 fun chatHost(host: String?) = host=="chatgpt.com" || host=="chat.openai.com"
+
+/** UI-only metadata: do not modify the validated chat phase state machine. */
+data class SiteIcon(val image:ImageBitmap,val lightPlate:Boolean)
+fun miniPhaseText(phase:Phase)=when(phase){
+    Phase.BUSY->"Üretiyor"
+    Phase.READY->"Hazır"
+    Phase.ACTION->"Onay"
+    Phase.ERROR->"Hata"
+    Phase.IDLE->"Boşta"
+    Phase.UNKNOWN->"Belirsiz"
+}
+fun suppressMiniPageDraw(mode:Mode,enabled:Boolean)=enabled&&mode==Mode.MINI
