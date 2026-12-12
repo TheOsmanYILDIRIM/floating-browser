@@ -34,6 +34,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -1173,11 +1175,11 @@ class BrowserService:Service() {
             chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();pageViewport.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
         @Composable private fun SiteMark(session:Session,modifier:Modifier){
             val icon=session.siteIcon
-            val plate=if(icon?.lightPlate==true)Color(0xFFF0F2F5)else Color(0xFF202630)
-            Box(modifier.clip(RoundedCornerShape(8.dp)).background(plate),contentAlignment=Alignment.Center){
+            val plate=if(icon?.lightPlate==true)Color(0xFFF0F2F5)else Color.Transparent
+            Box(modifier.clip(CircleShape).background(plate),contentAlignment=Alignment.Center){
                 if(icon!=null)Image(bitmap=icon.image,contentDescription=null,
-                    modifier=Modifier.fillMaxSize(.82f),contentScale=ContentScale.Fit)
-                else Canvas(Modifier.fillMaxSize(.65f)){
+                    modifier=Modifier.fillMaxSize(if(icon.lightPlate).86f else 1f),contentScale=ContentScale.Fit)
+                else Canvas(Modifier.fillMaxSize(.85f)){
                     val r=size.minDimension*.44f
                     val stroke=(size.minDimension*.08f).coerceAtLeast(1f)
                     drawCircle(Color(0xFFE3E8F1),radius=r,style=Stroke(stroke))
@@ -1212,23 +1214,37 @@ class BrowserService:Service() {
                     val phase=current.phase
                     val color=phaseColor(phase)
                     val active=phase in setOf(Phase.BUSY,Phase.READY,Phase.ACTION,Phase.ERROR)
-                    val shape=RoundedCornerShape((main*.29f).coerceAtMost(24.dp))
-                    val label=miniPhaseText(phase)
-                    val badge=(main*.24f).coerceIn(12.dp,24.dp)
-                    Box(Modifier.size(main).background(Brush.verticalGradient(listOf(
-                        if(active)color.copy(alpha=.20f)else Color(0xFF30343D),Color(0xFF15171D))),shape)
-                        .border(if(active)2.dp else 1.5.dp,color,shape).padding(5.dp)){
-                        Column(Modifier.align(Alignment.Center).fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally){
-                            SiteMark(current,Modifier.size((main*.43f).coerceAtMost(42.dp)))
-                            Spacer(Modifier.height(2.dp))
-                            Text(label,maxLines=1,overflow=TextOverflow.Ellipsis,color=color,
-                                fontWeight=FontWeight.SemiBold,fontSize=if(main>=76.dp)11.sp else 9.sp,lineHeight=12.sp)
-                            if(main>=90.dp)Text(miniTitle(current.title),maxLines=1,overflow=TextOverflow.Ellipsis,
-                                textAlign=TextAlign.Center,color=Color(0xFFE0E4EB),fontSize=10.sp,lineHeight=11.sp)
-                        }
-                        Box(Modifier.align(Alignment.TopEnd).size(badge).background(color,CircleShape),contentAlignment=Alignment.Center){
-                            Text(when(phase){Phase.BUSY->"•••";Phase.READY->"✓";Phase.ACTION->"!";Phase.ERROR->"×";Phase.IDLE->"·";Phase.UNKNOWN->"?"},color=Color(0xFF10151D),
-                                fontSize=if(main>=76.dp)13.sp else 10.sp,fontWeight=FontWeight.Bold,lineHeight=14.sp)
+                    val shape=RoundedCornerShape(main*.40f)
+                    val badge=(main*.28f).coerceIn(14.dp,32.dp)
+                    val description=miniTitle(current.title)+" · "+miniPhaseText(phase)
+                    Box(Modifier.size(main).semantics{contentDescription=description}){
+                        // A rounded, layered frame rather than a square icon tile.
+                        Box(Modifier.fillMaxSize().padding(1.dp)
+                            .background(Brush.verticalGradient(listOf(
+                                if(active)color.copy(alpha=.23f)else Color(0xFF34404B),Color(0xFF141A21))),shape)
+                            .border(if(active)3.dp else 2.5.dp,color,shape))
+                        Box(Modifier.fillMaxSize().padding(5.dp)
+                            .border(1.dp,Color.White.copy(alpha=.12f),RoundedCornerShape(main*.34f)))
+                        SiteMark(current,Modifier.align(Alignment.Center).size(main*.70f))
+                        // No text labels; the corner badge is a static vector glyph.
+                        if(phase!=Phase.IDLE)Box(Modifier.align(Alignment.BottomEnd).size(badge)
+                            .background(color,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape),
+                            contentAlignment=Alignment.Center){
+                            Canvas(Modifier.fillMaxSize(.58f)){
+                                val w=size.width;val h=size.height
+                                val ink=Color(0xFF10151D)
+                                val stroke=(size.minDimension*.13f).coerceAtLeast(1f)
+                                fun line(x1:Float,y1:Float,x2:Float,y2:Float)=drawLine(ink,
+                                    Offset(w*x1,h*y1),Offset(w*x2,h*y2),stroke,StrokeCap.Round)
+                                when(phase){
+                                    Phase.BUSY->for(x in listOf(.18f,.5f,.82f))drawCircle(ink,radius=w*.10f,center=Offset(w*x,h*.5f))
+                                    Phase.READY->{line(.12f,.52f,.40f,.80f);line(.40f,.80f,.90f,.20f)}
+                                    Phase.ACTION->{line(.5f,.08f,.5f,.58f);drawCircle(ink,w*.09f,Offset(w*.5f,h*.85f))}
+                                    Phase.ERROR->{line(.18f,.18f,.82f,.82f);line(.82f,.18f,.18f,.82f)}
+                                    Phase.UNKNOWN->{drawCircle(ink,w*.29f,style=Stroke(stroke));drawCircle(ink,w*.07f)}
+                                    Phase.IDLE->Unit
+                                }
+                            }
                         }
                     }
                 }
