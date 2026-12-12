@@ -4,9 +4,9 @@ const vm=require('node:vm');
 const fs=require('node:fs');
 const source=fs.readFileSync('app/src/main/assets/browser.js','utf8');
 function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=undefined){
- let state='IDLE',now=0,next=1,observer,periodic;
+ let state='IDLE',now=0,next=1,observer,periodic,clipped=false,dropTimers=false;
  const timers=new Map(),out=[],mediaErrors=[],events={};let queries=0,rects=0;
- const el={getClientRects:()=>{rects++;return [{}]},innerText:'network error'};
+ const el={getClientRects:()=>{rects++;return clipped?[]:[{}]},innerText:'network error'};
  const loc={hostname:'chatgpt.com',href:initialUrl,origin:'https://chatgpt.com'};
  class Anchor{click(){}}
  const w={FloatingBridge:{postMessage:v=>{const o=JSON.parse(v);if(o.kind==='phase')out.push(o.value);if(o.kind==='media-error')mediaErrors.push(o)}}};w.top=w;if(!bridge)delete w.FloatingBridge;
@@ -27,12 +27,12 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
    return[];
   }},
   MutationObserver:class{constructor(cb){observer=cb}observe(){}},
-  setTimeout:(cb,delay)=>{const id=next++;timers.set(id,{cb,due:now+delay});return id},
+  setTimeout:(cb,delay)=>{const id=next++;if(!dropTimers)timers.set(id,{cb,due:now+delay});return id},
   clearTimeout:id=>timers.delete(id),setInterval:cb=>{periodic=cb;return 1}
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,readReply:()=>w.__floatingReadReply(),prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),nativeSnapshot:(force=false)=>w.__floatingSnapshot(undefined,force),counts:()=>({queries,rects}),
+ return{out,loc,mediaErrors,readReply:()=>w.__floatingReadReply(),prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),nativeSnapshot:(force=false,token="",mini=false)=>w.__floatingSnapshot(undefined,force,token,mini),clip(){clipped=true},dropTimers(){dropTimers=true;timers.clear()},counts:()=>({queries,rects}),
  input(){events.input({target:{closest:()=>true}});observer()},
  submit(){events.submit()},change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
@@ -99,7 +99,7 @@ function sendFixture(){
    return [];
  },execCommand(cmd,ui,text){if(cmd!=="insertText")return false;insertions++;editor.innerText=text;return true}};
  class Anchor{click(){}}
- vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,HTMLAnchorElement:Anchor,
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,HTMLAnchorElement:Anchor,Date:{now:()=>time},
    MutationObserver:class{observe(){}},setInterval(){return 1},setTimeout(fn,ms){timers.set(++id,{fn,at:time+ms});return id},clearTimeout(i){timers.delete(i)}});
  function advance(ms){const end=time+ms;while(true){const hit=[...timers.entries()].filter(([,x])=>x.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!hit)break;timers.delete(hit[0]);time=hit[1].at;hit[1].fn()}time=end}
  state="busy";w.__floatingPhase();state="reply";w.__floatingPhase();advance(1800);
@@ -312,4 +312,19 @@ test('a forced native mini snapshot bypasses the cached status',()=>{
 test('an unrelated navigation does not report a previous inferred completion',()=>{
  const f=fixture();f.submit();f.change('USER_TURN');f.loc.href='https://chatgpt.com/c/other';
  f.change('INFERRED_TERMINAL');f.advance(5000);assert.notEqual(f.out.at(-1),'READY');
+});
+
+test('mini monitor detects semantic controls without layout rectangles',()=>{
+ const f=fixture();f.clip();f.nativeSnapshot(true,"doc",true);f.change('BUSY');
+ assert.equal(f.nativeSnapshot(true,"doc",true).phase,'BUSY');
+ f.change('IDLE');f.advance(1800);
+ const s=f.nativeSnapshot(true,"doc",true);assert.equal(s.phase,'READY');assert.equal(s.token,'doc');assert.ok(s.sequence>=3);
+});
+test('native polling finishes a stable response when JS timers are suspended',()=>{
+ const f=fixture();f.change('BUSY');f.change('IDLE');f.dropTimers();
+ f.advance(1800);assert.equal(f.nativeSnapshot(true,"doc",true).phase,'READY');
+});
+test('fast assistant response after send is not missed when user turn was not sampled',()=>{
+ const f=fixture();f.submit();f.change('INFERRED_TERMINAL');assert.equal(f.out.at(-1),'BUSY');
+ f.advance(1800);assert.equal(f.snapshot(),'READY');assert.equal(f.readReply().revision,1);
 });

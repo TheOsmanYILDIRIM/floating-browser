@@ -180,3 +180,15 @@ fun normalizeUrl(text: String): String {
     return "https://www.google.com/search?q="+Uri.encode(t)
 }
 fun chatHost(host: String?) = host=="chatgpt.com" || host=="chat.openai.com"
+
+/** A fresh native document challenge rejects delayed bridge/snapshot state. */
+internal class PhaseChannel{
+    var token=UUID.randomUUID().toString()
+        private set
+    private var sequence=-1L
+    fun reset(){token=UUID.randomUUID().toString();sequence=-1L}
+    fun accept(incoming:String,next:Long):Boolean{
+        if(incoming!=token||next<0||next<sequence)return false
+        sequence=next;return true
+    }
+}

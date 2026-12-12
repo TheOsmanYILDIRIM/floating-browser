@@ -21,12 +21,27 @@
      }catch(_){}
    }
    let busySeen=false,last="",url=location.href,timer=0,readyTimer=0,baseline="",responseSeen=false,readySignature="";
+   let miniMonitor=false,monitorToken="",phaseSequence=0;
    const visible=e=>!!e&&e.getClientRects().length>0;
+   const monitorVisible=e=>{
+     if(!e)return false;
+     if(visible(e))return true;
+     if(!miniMonitor)return false;
+     for(let node=e;node;node=node.parentElement){
+       if(node.matches?.('[hidden],[aria-hidden="true"],[inert]'))return false;
+     }
+     if(typeof getComputedStyle==="function"){
+       const style=getComputedStyle(e);
+       if(style.display==="none"||style.visibility==="hidden")return false;
+     }
+     return true;
+   };
    const route=u=>u.replace(/^https?:\/\/[^/]+/,"").split(/[?#]/)[0].replace(/\/$/,"")||"/";
    const all=sel=>Array.from(document.querySelectorAll(sel)).filter(visible);
+   const monitorAll=sel=>Array.from(document.querySelectorAll(sel)).filter(monitorVisible);
    // Input events are used only as a timing signal: no key, text or draft capture.
    let lastInputAt=-Infinity,lastScanAt=-Infinity,lastSendAt=-Infinity;
-   let knownMessage="",inferredBusy=false;
+   let knownMessage="",inferredBusy=false,readySince=0;
    const editorSelector='#prompt-textarea,textarea[name="prompt"],form[data-chatgpt-composer] [contenteditable="true"],[contenteditable="true"].ProseMirror,form [contenteditable="true"][role="textbox"]';
    const typing=()=>Date.now()-lastInputAt<750&&last!=="BUSY"&&last!=="ACTION"&&!busySeen;
    function noteInput(event){if(event.target?.closest?.(editorSelector))lastInputAt=Date.now();}
@@ -71,7 +86,7 @@
        // Avoid forcing layout of every historical message, including deferred turns.
        for(let i=messages.length-1;i>=0;i--){
          const e=messages[i];
-         if(["assistant","user"].includes(role(e))&&visible(e))return e;
+         if(["assistant","user"].includes(role(e))&&monitorVisible(e))return e;
        }
      }
      return null;
@@ -98,17 +113,22 @@
        const attrs=[e.getAttribute?.("aria-label"),e.getAttribute?.("title"),e.getAttribute?.("data-testid")].filter(Boolean).join(" ");
        return attrs+" "+(e.textContent??e.innerText??"");
      };
-     const stop=all('[data-testid="stop-button"],[data-testid="stop-generating-button"],[data-testid="stop-streaming-button"],[data-testid="composer-stop-button"],button[aria-label="Stop generating"],button[aria-label="Stop streaming"],button[aria-label="Stop responding"],button[aria-label="Üretimi durdur"],button[aria-label="Yanıtı durdur"],button[aria-label="Yanıt oluşturmayı durdur"],button[title="Stop generating"]').length>0;
-     const composerButtons=all('#composer-submit-button,form[data-chatgpt-composer] button,[data-testid="composer-submit-button"],button[aria-label*="Stop" i],button[aria-label*="durdur" i]');
+     const stop=monitorAll('[data-testid="stop-button"],[data-testid="stop-generating-button"],[data-testid="stop-streaming-button"],[data-testid="composer-stop-button"],button[aria-label="Stop generating"],button[aria-label="Stop streaming"],button[aria-label="Stop responding"],button[aria-label="Üretimi durdur"],button[aria-label="Yanıtı durdur"],button[aria-label="Yanıt oluşturmayı durdur"],button[title="Stop generating"]').length>0;
+     const composerButtons=monitorAll('#composer-submit-button,form[data-chatgpt-composer] button,[data-testid="composer-submit-button"],button[aria-label*="Stop" i],button[aria-label*="durdur" i]');
      const busy=stop||composerButtons.some(e=>/stop[- ](?:button|generating|streaming|responding|response)|(?:^|\s)stop(?:$|\s)|(?:yanıtı|üretimi|oluşturmayı|yanıt vermeyi|yanıt oluşturmayı|yanıt oluşturmayı|düşünmeyi|işlemi) durdur|^durdur$/i.test(labels(e)))||
-       all('[data-stream-active="true"],[data-is-streaming="true"],[data-message-author-role="assistant"][aria-busy="true"],[data-chatgpt-search-unit-key$=":assistant"][aria-busy="true"]').length>0;
-     const alert=all('[role="alert"]').some(e=>/network error|something went wrong|error generating|bağlantı hatası|bir hata oluştu/i.test(e.innerText||""));
-     const action=all('[role="dialog"] button').some(e=>/^(allow|approve|confirm|izin ver|onayla)$/i.test((e.innerText||"").trim()));
-     const composer=all('#prompt-textarea,[data-testid="send-button"],[contenteditable="true"][role="textbox"],#composer-submit-button,form[data-chatgpt-composer] [contenteditable="true"],[contenteditable="true"].ProseMirror,button[aria-label="Send message"],button[aria-label="Send prompt"],#composer-background,[data-testid="voice-mode-button"],[data-testid="composer"],textarea[name="prompt"],button[aria-label="Send"],button[aria-label="Gönder"],button[aria-label="Mesaj gönder"]').length>0;
+       monitorAll('[data-stream-active="true"],[data-is-streaming="true"],[data-message-author-role="assistant"][aria-busy="true"],[data-chatgpt-search-unit-key$=":assistant"][aria-busy="true"]').length>0;
+     const alert=monitorAll('[role="alert"]').some(e=>/network error|something went wrong|error generating|bağlantı hatası|bir hata oluştu/i.test(e.innerText||""));
+     const action=monitorAll('[role="dialog"] button').some(e=>/^(allow|approve|confirm|izin ver|onayla)$/i.test((e.innerText||"").trim()));
+     const composer=monitorAll('#prompt-textarea,[data-testid="send-button"],[contenteditable="true"][role="textbox"],#composer-submit-button,form[data-chatgpt-composer] [contenteditable="true"],[contenteditable="true"].ProseMirror,button[aria-label="Send message"],button[aria-label="Send prompt"],#composer-background,[data-testid="voice-mode-button"],[data-testid="composer"],textarea[name="prompt"],button[aria-label="Send"],button[aria-label="Gönder"],button[aria-label="Mesaj gönder"]').length>0;
      return {state:alert?"ERROR":action?"ACTION":busy?"BUSY":composer?"IDLE":"UNKNOWN",...responseEvidence()};
    }
-   function publish(state){if(last!==state){last=state;post({kind:"phase",value:state,url:location.href});}}
-   function cancelReady(){if(readyTimer)clearTimeout(readyTimer);readyTimer=0;readySignature="";}
+   function publish(state){
+     if(last!==state){
+       last=state;phaseSequence++;
+       try{post({kind:"phase",value:state,url:location.href,revision,token:monitorToken,sequence:phaseSequence});}catch(_){}
+     }
+   }
+   function cancelReady(){if(readyTimer)clearTimeout(readyTimer);readyTimer=0;readySignature="";readySince=0;}
    function scan(){
      lastScanAt=Date.now();
      if(url!==location.href){
@@ -122,8 +142,10 @@
      // independent evidence of generation, even if the stop button changed.
      const newUser=o.user&&!!o.messageKey&&o.messageKey!==knownMessage&&
        (knownMessage.startsWith("assistant:")||Date.now()-lastSendAt<10000);
+     const newAssistant=!o.user&&!!o.signature&&o.signature!==baseline&&
+       o.messageKey!==knownMessage&&Date.now()-lastSendAt<10000;
      if(o.messageKey)knownMessage=o.messageKey;
-     if(newUser&&!busySeen&&state!=="ERROR"&&state!=="ACTION"){
+     if((newUser||newAssistant)&&!busySeen&&state!=="ERROR"&&state!=="ACTION"){
        busySeen=true;inferredBusy=true;responseSeen=false;completedSignature="";
        lastSendAt=-Infinity;cancelReady();publish("BUSY");
      }
@@ -142,19 +164,18 @@
      if(inferredBusy&&(!responseSeen||!o.terminal)){cancelReady();publish("BUSY");return;}
      if(busySeen&&(state==="IDLE"||fallback)){
        const fingerprint=state+":"+o.signature+":"+o.terminal;
-       if(readyTimer&&readySignature!==fingerprint)cancelReady();
-       if(!readyTimer){
-         readySignature=fingerprint;
-         readyTimer=setTimeout(()=>{
-           readyTimer=0;readySignature="";
-           const next=observed();
-           const valid=next.state==="IDLE"||(next.state==="UNKNOWN"&&responseSeen&&!!next.signature);
-           if(route(url)===route(location.href)&&busySeen&&valid&&(!inferredBusy||next.terminal)&&next.signature===o.signature&&next.state===state){
-             completedSignature=responseSeen&&next.signature!==baseline?next.signature:"";
-             if(completedSignature)revision++;
-             busySeen=false;inferredBusy=false;responseSeen=false;baseline=next.signature;publish("READY");
-           }else scan();
-         },state==="IDLE"||o.terminal?1800:4500);
+       if(readySignature!==fingerprint){
+         cancelReady();readySignature=fingerprint;readySince=Date.now();
+       }
+       const wait=state==="IDLE"||o.terminal?1800:4500;
+       // Native polls can complete this debounce if Chromium throttles JS timers.
+       if(Date.now()-readySince>=wait){
+         cancelReady();
+         completedSignature=responseSeen&&o.signature!==baseline?o.signature:"";
+         if(completedSignature)revision++;
+         busySeen=false;inferredBusy=false;responseSeen=false;baseline=o.signature;publish("READY");
+       }else if(!readyTimer){
+         readyTimer=setTimeout(()=>{readyTimer=0;scan();},Math.max(1,wait-(Date.now()-readySince)));
        }
        return;
      }
@@ -168,7 +189,9 @@
    function scanIfDue(){if(url!==location.href||Date.now()-lastScanAt>=(typing()?1600:900))scan();}
    window.__floatingPhase=()=>{scan();return last||"UNKNOWN";};
    let titleRoute="",titleAt=-Infinity,titleLabel="";
-   window.__floatingSnapshot=(renderOld,force=false)=>{
+   window.__floatingSnapshot=(renderOld,force=false,token="",mini=false)=>{
+     if(typeof token==="string"&&token)monitorToken=token;
+     miniMonitor=mini===true;
      if(typeof renderOld==="boolean")window.__floatingRendering(renderOld);
      if(force)scan();else scanIfDue();
      let title=document.title||"ChatGPT";
@@ -180,7 +203,7 @@
        }
        if(titleLabel)title=titleLabel;
      }
-     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision};
+     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,token:monitorToken,sequence:phaseSequence};
    };
    function mediaAttachments(e){
      const links=Array.from(e?.querySelectorAll?.('a[href]')||[]);
@@ -291,7 +314,7 @@
      timer=setTimeout(run,180);
    }
    const start=()=>{
-     new MutationObserver(scheduleScan).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["aria-label","title","data-testid","disabled","aria-busy","data-stream-active","data-is-streaming","data-turn","data-message-role","data-message-author-role"]});
+     new MutationObserver(scheduleScan).observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:["aria-label","title","data-testid","disabled","aria-busy","data-stream-active","data-is-streaming","data-turn","data-message-role","data-message-author-role","hidden","aria-hidden"]});
      window.__floatingRendering(/* NATIVE_RENDER_OLD */ true);
      scan();setInterval(scanIfDue,2500);
    };
