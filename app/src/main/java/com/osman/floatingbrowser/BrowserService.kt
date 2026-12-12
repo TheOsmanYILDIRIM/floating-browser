@@ -18,7 +18,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
@@ -37,9 +36,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -242,11 +238,19 @@ class BrowserService:Service() {
     }
     inner class BrowserWindow(val s:Session) {
         private val owner=WindowOwner()
+        private var toolbarEditing by mutableStateOf(false)
+        private var toolbarGesture:ToolbarDragGesture?=null
+        private var toolbarCancelled=false
         private val root=object:FrameLayout(overlayContext){
             override fun startActionModeForChild(originalView:View,callback:ActionMode.Callback):ActionMode? =
                 beginSelectionMode(originalView,callback,ActionMode.TYPE_PRIMARY)
             override fun startActionModeForChild(originalView:View,callback:ActionMode.Callback,type:Int):ActionMode? =
                 beginSelectionMode(originalView,callback,type)
+            private fun cancelToolbarChild(event:MotionEvent){
+                val cancel=MotionEvent.obtain(event)
+                cancel.action=MotionEvent.ACTION_CANCEL
+                try{super.dispatchTouchEvent(cancel)}finally{cancel.recycle()}
+            }
             override fun dispatchTouchEvent(event:MotionEvent):Boolean {
                 if(MediaPermissionFlow.current!=null||Picker.active)return false
                 if(event.action==MotionEvent.ACTION_OUTSIDE){
@@ -260,7 +264,53 @@ class BrowserService:Service() {
                     return false
                 }
                 if(s.mode==Mode.MINI)return miniTouch(event)
-                if(event.action==MotionEvent.ACTION_DOWN && !focused)focus(this@BrowserWindow)
+                if(event.actionMasked==MotionEvent.ACTION_DOWN){
+                    toolbarGesture=null;toolbarCancelled=false
+                    if(!focused)focus(this@BrowserWindow)
+                    // Use screen coordinates: local coordinates move with the overlay.
+                    if(s.mode==Mode.FLOAT&&!toolbarEditing&&!managerOpen&&!menuOpen&&keyboard==0&&!imeVisible()){
+                        val pos=IntArray(2);chrome.getLocationOnScreen(pos)
+                        if(event.rawX>=pos[0]&&event.rawX<pos[0]+chrome.width&&
+                            event.rawY>=pos[1]&&event.rawY<pos[1]+chrome.height){
+                            toolbarGesture=ToolbarDragGesture(event.rawX,event.rawY,ViewConfiguration.get(overlayContext).scaledTouchSlop.toFloat())
+                        }
+                    }
+                    val handled=super.dispatchTouchEvent(event)
+                    return handled||toolbarGesture!=null
+                }
+                val gesture=toolbarGesture
+                if(gesture!=null){
+                     when(event.actionMasked){
+                        MotionEvent.ACTION_MOVE->{
+                            if(toolbarCancelled)return true
+                            val wasDragging=gesture.dragging
+                            val delta=gesture.move(event.rawX,event.rawY)
+                            if(delta!=null){
+                                if(!wasDragging){cancelToolbarChild(event);dragStart()}
+                                drag(delta.first,delta.second)
+                                return true
+                            }
+                            super.dispatchTouchEvent(event);return true
+                        }
+                        MotionEvent.ACTION_POINTER_DOWN->{
+                            if(!toolbarCancelled){
+                                if(gesture.dragging)dragEnd()else cancelToolbarChild(event)
+                                toolbarCancelled=true
+                            }
+                            return true
+                        }
+                        MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->{
+                            toolbarGesture=null
+                            if(toolbarCancelled){toolbarCancelled=false;return true}
+                            if(gesture.dragging){
+                                if(event.actionMasked==MotionEvent.ACTION_UP)gesture.move(event.rawX,event.rawY)?.let{drag(it.first,it.second)}
+                                dragEnd();return true
+                            }
+                            super.dispatchTouchEvent(event);return true
+                        }
+                        else->if(toolbarCancelled||gesture.dragging)return true
+                    }
+                }
                 return super.dispatchTouchEvent(event)
             }
             override fun dispatchKeyEvent(event:KeyEvent):Boolean {
@@ -1137,6 +1187,7 @@ class BrowserService:Service() {
         @Composable private fun Toolbar(){
             var address by remember{mutableStateOf("")}
             var editing by remember{mutableStateOf(false)}
+            SideEffect{toolbarEditing=editing}
             var advanced by remember{mutableStateOf(false)}
             val requester=remember{FocusRequester()}
             val keyboardController=LocalSoftwareKeyboardController.current
@@ -1210,10 +1261,6 @@ class BrowserService:Service() {
                                         }
                                     }
                                 }
-                            }else if(action==ChromeAction.MOVE){
-                                ChromeButton(action,Modifier.weight(1f).semantics{contentDescription="Taşı: pencereyi sürükle"}
-                                    .pointerInput(Unit){detectDragGestures(onDragStart={dragStart()},onDragEnd={dragEnd()},onDragCancel={dragEnd()}){c,a->c.consume();drag(a.x,a.y)}},
-                                    dragOnly=true){}
                             }else ChromeButton(action,Modifier.weight(1f)){
                                 when(action){
                                     ChromeAction.BACK->if(web.canGoBack())web.goBack()
@@ -1237,10 +1284,10 @@ class BrowserService:Service() {
                 TextButton(onClick=onRight,enabled=rightEnabled,modifier=Modifier.weight(1f).heightIn(min=44.dp),contentPadding=PaddingValues(6.dp)){Text(right,fontSize=13.sp,textAlign=TextAlign.Center)}
             }
         }
-        @Composable private fun ChromeButton(action:ChromeAction,modifier:Modifier,active:Boolean=false,dragOnly:Boolean=false,onClick:()->Unit){
+        @Composable private fun ChromeButton(action:ChromeAction,modifier:Modifier,active:Boolean=false,onClick:()->Unit){
             val shape=RoundedCornerShape(10.dp)
             val base=modifier.fillMaxHeight().padding(horizontal=1.dp,vertical=3.dp).background(if(active)PrimaryFill else Color.Transparent,shape)
-            val touch=if(dragOnly)base else base.clickable(onClickLabel=action.label,onClick=onClick)
+            val touch=base.clickable(onClickLabel=action.label,onClick=onClick)
             Column(touch,horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                 val tint=if(active)Color.White else Accent
                 Canvas(Modifier.size(17.dp)){
@@ -1249,11 +1296,6 @@ class BrowserService:Service() {
                     fun box(x:Float,y:Float,w:Float,h:Float)=drawRect(tint,Offset(x*k,y*k),androidx.compose.ui.geometry.Size(w*k,h*k),style=Stroke(sw))
                     when(action){
                         ChromeAction.BACK->{line(17f,5f,8f,12f);line(8f,12f,17f,19f)}
-                        ChromeAction.MOVE->{
-                            line(3f,12f,21f,12f);line(12f,3f,12f,21f)
-                            line(3f,12f,6f,9f);line(3f,12f,6f,15f);line(21f,12f,18f,9f);line(21f,12f,18f,15f)
-                            line(12f,3f,9f,6f);line(12f,3f,15f,6f);line(12f,21f,9f,18f);line(12f,21f,15f,18f)
-                        }
                         ChromeAction.MINIMIZE->line(5f,17f,19f,17f)
                         ChromeAction.EXPAND->{line(4f,10f,4f,4f);line(4f,4f,10f,4f);line(14f,4f,20f,4f);line(20f,4f,20f,10f);line(20f,14f,20f,20f);line(20f,20f,14f,20f);line(10f,20f,4f,20f);line(4f,20f,4f,14f)}
                         ChromeAction.FLOAT->{box(3f,3f,18f,18f);box(10f,11f,8f,7f)}
@@ -1333,11 +1375,33 @@ class BrowserService:Service() {
 }
 
 internal enum class ChromeAction(val label:String){
-    BACK("Geri"),MOVE("Taşı"),SESSIONS("Oturum"),MINIMIZE("Küçült"),EXPAND("Büyüt"),FLOAT("Yüzen"),MENU("Menü")
+    BACK("Geri"),SESSIONS("Oturum"),MINIMIZE("Küçült"),EXPAND("Büyüt"),FLOAT("Yüzen"),MENU("Menü")
 }
 internal object CompactToolbar{
     const val HEIGHT=50
-    fun actions(mode:Mode):List<ChromeAction> = listOf(
-        ChromeAction.BACK,if(mode==Mode.FULL)ChromeAction.SESSIONS else ChromeAction.MOVE,
-        ChromeAction.MINIMIZE,if(mode==Mode.FULL)ChromeAction.FLOAT else ChromeAction.EXPAND,ChromeAction.MENU)
+    fun actions(mode:Mode):List<ChromeAction> = buildList{
+        add(ChromeAction.BACK)
+        if(mode==Mode.FULL)add(ChromeAction.SESSIONS)
+        add(ChromeAction.MINIMIZE)
+        add(if(mode==Mode.FULL)ChromeAction.FLOAT else ChromeAction.EXPAND)
+        add(ChromeAction.MENU)
+    }
+}
+
+/** Distinguish a toolbar tap from a window drag using stable screen coordinates. */
+internal class ToolbarDragGesture(private val downX:Float,private val downY:Float,private val slop:Float){
+    var dragging=false
+        private set
+    private var lastX=downX
+    private var lastY=downY
+    fun move(x:Float,y:Float):Pair<Float,Float>?{
+        if(!dragging){
+            val dx=x-downX;val dy=y-downY
+            if(dx*dx+dy*dy<=slop*slop)return null
+            dragging=true
+        }
+        val delta=(x-lastX) to (y-lastY)
+        lastX=x;lastY=y
+        return delta
+    }
 }

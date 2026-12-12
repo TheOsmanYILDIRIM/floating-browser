@@ -29,12 +29,23 @@ class AppearanceTest {
         assertEquals(6f,MediaTransform().zoom(100f,0f,0f).scale,.001f)
         assertEquals(MediaTransform(),zoom.zoom(.5f,30f,-20f).bound(300f,500f,600f,300f))
     }
-    @Test fun compactChromeHasFiveLabeledActionsInEachMode(){
+    @Test fun compactChromeRemovesDedicatedMoveButton(){
         val floating=CompactToolbar.actions(Mode.FLOAT)
         val full=CompactToolbar.actions(Mode.FULL)
-        assertEquals(listOf("Geri","Taşı","Küçült","Büyüt","Menü"),floating.map{it.label})
+        assertEquals(listOf("Geri","Küçült","Büyüt","Menü"),floating.map{it.label})
         assertEquals(listOf("Geri","Oturum","Küçült","Yüzen","Menü"),full.map{it.label})
         assertEquals(50,CompactToolbar.HEIGHT)
-        assertEquals(5,floating.distinct().size);assertEquals(5,full.distinct().size)
+        assertEquals(4,floating.distinct().size);assertEquals(5,full.distinct().size)
+    }
+    @Test fun toolbarTapDoesNotBecomeDrag(){
+        val g=ToolbarDragGesture(100f,200f,8f)
+        assertNull(g.move(103f,204f));assertNull(g.move(108f,200f));assertFalse(g.dragging)
+    }
+    @Test fun toolbarDragUsesIncrementalScreenDeltasAfterSlop(){
+        val g=ToolbarDragGesture(100f,200f,8f)
+        assertNull(g.move(104f,204f))
+        assertEquals(9f to 12f,g.move(109f,212f));assertTrue(g.dragging)
+        assertEquals(-2f to 6f,g.move(107f,218f))
+        assertEquals(0f to 0f,g.move(107f,218f))
     }
 }
