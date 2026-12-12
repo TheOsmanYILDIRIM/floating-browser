@@ -337,8 +337,11 @@ class BrowserService:Service() {
         private var pollSerial=0L
         private var pollPending=false
         private var phaseWakePending=false
+        private val monitorTrace=MiniMonitorTrace()
+        private var lastAcceptedAt=0L
+        private fun trace(event:String){monitorTrace.record(event,s.mode,s.phase)}
         private fun resetPhaseChannel(){
-            phaseChannel.reset();pollPending=false;phaseWakePending=false;pollSerial++
+            phaseChannel.reset();pollPending=false;phaseWakePending=false;pollSerial++;lastAcceptedAt=0L;trace("Belge değişti")
         }
         private fun wakePhasePoll(){
             if(!attached)return
@@ -346,10 +349,13 @@ class BrowserService:Service() {
             if(!pollPending){phaseHandler.removeCallbacks(phasePoll);phaseHandler.post(phasePoll)}
         }
         private fun consumePhase(o:JSONObject,url:String,field:String):Boolean{
-            if(quickSending||o.optString("url")!=url)return false
-            val p=runCatching{Phase.valueOf(o.optString(field))}.getOrNull()?:return false
-            if(!phaseChannel.accept(o.optString("token"),o.optLong("sequence",-1)))return false
+            if(quickSending||o.optString("url")!=url){trace("Reddedildi: gönderim/URL");return false}
+            val p=runCatching{Phase.valueOf(o.optString(field))}.getOrNull()?:run{trace("Reddedildi: durum");return false}
+            if(!phaseChannel.accept(o.optString("token"),o.optLong("sequence",-1))){trace("Reddedildi: belge/sıra");return false}
+            val previous=s.phase
+            lastAcceptedAt=SystemClock.elapsedRealtime()
             applyPhase(p)
+            if(previous!=p||field=="value")trace("Kabul "+field+": "+previous.name+"→"+p.name)
             if(p==Phase.READY&&ReplySettings.value.mode==ReplyMode.POPUP)readCompletedReply(o.optInt("revision"),url)
             return true
         }
@@ -630,27 +636,35 @@ class BrowserService:Service() {
                 val v=web
                 val url=v.url.orEmpty()
                 val now=SystemClock.elapsedRealtime()
-                if(pollPending&&now-pollStarted>=6000L){pollPending=false;pollSerial++}
+                if(pollPending&&now-pollStarted>=6000L){pollPending=false;pollSerial++;monitorTrace.timeouts++;trace("JS yanıtı zaman aşımı")}
                 if(!pollPending&&chatHost(Uri.parse(url).host)){
                     val epoch=pageEpoch
                     val serial=++pollSerial
                     val force=phaseWakePending||s.mode==Mode.MINI
                     phaseWakePending=false
-                    pollPending=true;pollStarted=now
+                    pollPending=true;pollStarted=now;monitorTrace.requests++
                     val token=JSONObject.quote(phaseChannel.token)
-                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+AppearanceSettings.value.deferOldMessages+","+force+","+token+","+(s.mode==Mode.MINI)+") : null"){raw->
+                    val query="(()=>{try{return typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+AppearanceSettings.value.deferOldMessages+","+force+","+token+","+(s.mode==Mode.MINI)+") : {fault:'missing'};}catch(e){return {fault:'exception'};}})()"
+                    v.evaluateJavascript(query){raw->
                         if(serial!=pollSerial||epoch!=pageEpoch||!attached||v!==web)return@evaluateJavascript
-                        pollPending=false
+                        pollPending=false;monitorTrace.callbacks++
                         if(raw=="null"||raw==null){
+                            monitorTrace.failures++;trace("JS boş yanıt")
                             v.evaluateJavascript(script,null)
                         }else runCatching{
                             val o=JSONObject(raw)
-                            if(o.optString("url")==v.url){
+                            val fault=o.optString("fault")
+                            if(fault.isNotBlank()){
+                                monitorTrace.failures++;trace(if(fault=="missing")"JS izleyici yok" else "JS izleyici hatası")
+                                if(fault=="missing")v.evaluateJavascript(script,null)
+                            }else if(o.optString("url")==v.url){
+                                o.optJSONObject("diagnostic")?.let{monitorTrace.sample(it,o.optString("phase"),s.mode)}
+
                                 val title=o.optString("title")
                                 if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService);PageLibrary.updateTitle(this@BrowserService,url,s.title)}
                                 consumePhase(o,v.url.orEmpty(),"phase")
                             }
-                        }.onFailure{android.util.Log.w("FloatingBrowser","Phase snapshot failed",it)}
+                        }.onFailure{monitorTrace.failures++;trace("JS yanıtı ayrıştırılamadı");android.util.Log.w("FloatingBrowser","Phase snapshot failed",it)}
                         if(phaseWakePending)wakePhasePoll()
                     }
                 }
@@ -906,6 +920,7 @@ class BrowserService:Service() {
                             // The current document token and monotonic sequence order
                             // both event and polling paths; old documents cannot overwrite state.
                             if(chatHost(origin.host)&&o.optString("value") in setOf("BUSY","READY","ACTION","ERROR","IDLE","UNKNOWN")){
+                                monitorTrace.events++
                                 if(!consumePhase(o,view.url.orEmpty(),"value"))wakePhasePoll()
                             }
                         }else if(o.optString("kind")=="media-error"){
@@ -1066,6 +1081,7 @@ class BrowserService:Service() {
             s.mode=mode
             if(mode==Mode.MINI||!requestFocus)setFocus(false)else focus(this)
             layout();BrowserState.store(this@BrowserService);refreshDock()
+            trace("Pencere "+mode.name)
             if(mode==Mode.MINI)wakePhasePoll()
         }
         fun layout(){
@@ -1207,6 +1223,14 @@ class BrowserService:Service() {
             var editing by remember{mutableStateOf(false)}
             SideEffect{toolbarEditing=editing}
             var advanced by remember{mutableStateOf(false)}
+            var diagnostics by remember{mutableStateOf(false)}
+            var report by remember{mutableStateOf("")}
+            fun diagnosticReport()=monitorTrace.report(s.phase,s.mode,lastAcceptedAt,SystemClock.elapsedRealtime())
+            fun copyDiagnostic(){
+                val clipboard=getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Mini durum tanılama",diagnosticReport()))
+                Toast.makeText(this@BrowserService,"Tanılama kopyalandı",Toast.LENGTH_SHORT).show()
+            }
             val requester=remember{FocusRequester()}
             val keyboardController=LocalSoftwareKeyboardController.current
             LaunchedEffect(s.mode){if(s.mode==Mode.MINI)editing=false}
@@ -1240,9 +1264,14 @@ class BrowserService:Service() {
                         for(action in CompactToolbar.actions(s.mode)){
                             if(action==ChromeAction.MENU){
                                 Box(Modifier.weight(1f),contentAlignment=Alignment.Center){
-                                    ChromeButton(action,Modifier.fillMaxWidth(),active=menuOpen){advanced=false;menuOpen=true}
+                                    ChromeButton(action,Modifier.fillMaxWidth(),active=menuOpen){advanced=false;diagnostics=false;menuOpen=true}
                                     DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false},modifier=Modifier.width(menuWidth).heightIn(max=440.dp).background(Panel)){
-                                        if(!advanced){
+                                        if(diagnostics){
+                                            DropdownMenuItem(text={Text("‹ Ana menü",color=Accent)},onClick={diagnostics=false})
+                                            MenuHeading("Mini durum tanılama")
+                                            Text(report,fontSize=12.sp,color=Color.White,modifier=Modifier.fillMaxWidth().padding(12.dp))
+                                            MenuPair("Yenile",{report=diagnosticReport()},"Kopyala",{copyDiagnostic()})
+                                        }else if(!advanced){
                                             MenuHeading("Pencere menüsü")
                                             // Shared zoom is available immediately, with explicit labels.
                                             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
@@ -1261,6 +1290,7 @@ class BrowserService:Service() {
                                             MenuHeading("Çalışma alanı")
                                             MenuPair("Oturumlar",{showManager(true,0)},"İndirmeler",{menuOpen=false;showDownloads()})
                                             MenuPair("Ayarlar",{showManager(true,1)},"Medya / ekler",{menuOpen=false;change(Mode.MINI);MediaHistory.open(this@BrowserService)})
+                                            DropdownMenuItem(text={Text("Mini durum tanılama",fontSize=13.sp)},onClick={report=diagnosticReport();diagnostics=true})
                                             DropdownMenuItem(text={Text("Diğer sayfa işlemleri",fontSize=13.sp)},trailingIcon={Text("›",color=Accent,fontSize=20.sp)},onClick={advanced=true})
                                             HorizontalDivider(color=Ink)
                                             DropdownMenuItem(text={Text("Pencereyi kapat",color=Color(0xFFFFA0A7),fontSize=13.sp)},onClick={menuOpen=false;remove(this@BrowserWindow)})

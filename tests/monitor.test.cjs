@@ -328,3 +328,17 @@ test('fast assistant response after send is not missed when user turn was not sa
  const f=fixture();f.submit();f.change('INFERRED_TERMINAL');assert.equal(f.out.at(-1),'BUSY');
  f.advance(1800);assert.equal(f.snapshot(),'READY');assert.equal(f.readReply().revision,1);
 });
+
+test('status diagnostics report semantic evidence without transcript or URL',()=>{
+ const f=fixture();f.submit();f.change('USER_TURN');
+ const d=f.nativeSnapshot(true,"doc",true).diagnostic;
+ assert.equal(d.role,"user");assert.equal(d.sendCount,1);assert.equal(d.busySeen,true);
+ assert.equal(d.composer,true);assert.equal(d.mini,true);
+ assert.ok(!JSON.stringify(d).includes("New prompt"));
+ assert.ok(!JSON.stringify(d).includes("u-new"));
+ assert.ok(!JSON.stringify(d).includes("https://"));
+});
+test('a user message is not evidence of an assistant reply',()=>{
+ const f=fixture();f.submit();f.change('USER_TURN');
+ assert.equal(f.nativeSnapshot(true).diagnostic.responseSeen,false);
+});

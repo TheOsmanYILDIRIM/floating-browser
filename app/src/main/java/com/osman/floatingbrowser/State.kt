@@ -192,3 +192,47 @@ internal class PhaseChannel{
         sequence=next;return true
     }
 }
+
+
+/** Local, bounded monitor telemetry. Never stores URLs, text, cookies or message IDs. */
+internal class MiniMonitorTrace{
+    var requests=0L
+    var callbacks=0L
+    var events=0L
+    var failures=0L
+    var timeouts=0L
+    private val history=ArrayDeque<String>()
+    private var latest="Henüz örnek yok"
+    private var mini="Henüz mini örnek yok"
+    private var miniBusy="—"
+    private var miniReady="—"
+    fun record(event:String,mode:Mode,phase:Phase){
+        val row=mode.name+" / "+phase.name+" / "+event
+        if(history.lastOrNull()==row)return
+        if(history.size>=12)history.removeFirst()
+        history.addLast(row)
+    }
+    fun sample(d:JSONObject,published:String,mode:Mode){
+        val state=d.optString("state").takeIf{v->Phase.entries.any{it.name==v}}?:"?"
+        val pub=published.takeIf{v->Phase.entries.any{it.name==v}}?:"?"
+        val role=d.optString("role").takeIf{it in setOf("user","assistant","none")}?: "?"
+        fun bit(k:String)=if(d.optBoolean(k))"1" else "0"
+        val row="DOM="+state+" / JS="+pub+" / rol="+role+
+            "\nDur="+bit("stop")+" Akış="+bit("stream")+" Yazı="+bit("composer")+" Bitiş="+bit("terminal")+
+            "\nÜretim="+bit("busySeen")+" Çıkarım="+bit("inferredBusy")+" Yanıt="+bit("responseSeen")+
+            " Gizli="+bit("hidden")+"\nTarama="+d.optLong("scanCount").coerceAtLeast(0)+" Gönder="+d.optLong("sendCount").coerceAtLeast(0)
+        latest=row
+        if(mode==Mode.MINI){
+            mini=row
+            if(pub=="BUSY")miniBusy=row
+            if(pub=="READY")miniReady=row
+        }
+    }
+    fun report(phase:Phase,mode:Mode,acceptedAt:Long,now:Long):String =
+        "Mini tanılama v2\nNative="+phase.name+" / "+mode.name+
+        "\nSorgu="+requests+" Cevap="+callbacks+" Olay="+events+" Hata="+failures+" Aşım="+timeouts+
+        "\nSon kabul="+(if(acceptedAt==0L)"yok" else ((now-acceptedAt).coerceAtLeast(0)/1000).toString()+" sn")+
+        "\n\nSon örnek:\n"+latest+"\n\nSon mini örnek:\n"+mini+
+        "\n\nMini BUSY:\n"+miniBusy+"\n\nMini READY:\n"+miniReady+
+        "\n\nOlaylar:\n"+history.joinToString("\n")
+}

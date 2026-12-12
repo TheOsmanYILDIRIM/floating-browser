@@ -41,13 +41,14 @@
    const monitorAll=sel=>Array.from(document.querySelectorAll(sel)).filter(monitorVisible);
    // Input events are used only as a timing signal: no key, text or draft capture.
    let lastInputAt=-Infinity,lastScanAt=-Infinity,lastSendAt=-Infinity;
-   let knownMessage="",inferredBusy=false,readySince=0;
+   let knownMessage="",inferredBusy=false,readySince=0,scanCount=0,sendCount=0;
+   let evidence={state:"UNKNOWN",stop:false,stream:false,composer:false,role:"none",terminal:false};
    const editorSelector='#prompt-textarea,textarea[name="prompt"],form[data-chatgpt-composer] [contenteditable="true"],[contenteditable="true"].ProseMirror,form [contenteditable="true"][role="textbox"]';
    const typing=()=>Date.now()-lastInputAt<750&&last!=="BUSY"&&last!=="ACTION"&&!busySeen;
    function noteInput(event){if(event.target?.closest?.(editorSelector))lastInputAt=Date.now();}
    for(const name of ["beforeinput","input","compositionstart","compositionend"])document.addEventListener(name,noteInput,true);
    function endTyping(){
-     lastInputAt=-Infinity;lastSendAt=Date.now();
+     lastInputAt=-Infinity;lastSendAt=Date.now();sendCount++;
      // A pending typing deferral must not delay the send-state transition.
      if(timer){clearTimeout(timer);timer=0;}
      scheduleScan();
@@ -97,16 +98,16 @@
    let completedSignature="",revision=0,quick=null;
    function responseEvidence(){
      const e=latestMessage();
-     if(!e)return {signature:"",terminal:false,messageKey:"",user:false};
+     if(!e)return {signature:"",terminal:false,messageKey:"",user:false,messageRole:"none"};
      const body=messageBody(e);
      const txt=(body.textContent||"").trim();
      const id=String(e.getAttribute?.("data-message-id")||e.id||"");
      const signature=txt.length?id+":"+txt.length+":"+txt.slice(-64):"";
      const messageKey=role(e)+":"+(id||signature);
-     if(role(e)!=="assistant")return {signature:"",terminal:false,messageKey,user:true};
+     if(role(e)!=="assistant")return {signature:"",terminal:false,messageKey,user:true,messageRole:"user"};
      const turn=e.closest?.('[data-testid^="conversation-turn-"],article,[data-turn-id]')||e.parentElement||e;
      const terminal=!!turn.querySelector?.('[data-testid="copy-turn-action-button"],[data-testid="good-response-turn-action-button"],[data-testid="bad-response-turn-action-button"],[data-testid="regenerate-turn-action-button"],button[aria-label="Copy response"],button[aria-label="Yanıtı kopyala"],[data-testid="assistant-turn-action-copy"],[data-testid="turn-action-menu-button"]');
-     return {signature,terminal,messageKey,user:false};
+     return {signature,terminal,messageKey,user:false,messageRole:"assistant"};
    }
    function observed(){
      const labels=e=>{
@@ -115,12 +116,16 @@
      };
      const stop=monitorAll('[data-testid="stop-button"],[data-testid="stop-generating-button"],[data-testid="stop-streaming-button"],[data-testid="composer-stop-button"],button[aria-label="Stop generating"],button[aria-label="Stop streaming"],button[aria-label="Stop responding"],button[aria-label="Üretimi durdur"],button[aria-label="Yanıtı durdur"],button[aria-label="Yanıt oluşturmayı durdur"],button[title="Stop generating"]').length>0;
      const composerButtons=monitorAll('#composer-submit-button,form[data-chatgpt-composer] button,[data-testid="composer-submit-button"],button[aria-label*="Stop" i],button[aria-label*="durdur" i]');
-     const busy=stop||composerButtons.some(e=>/stop[- ](?:button|generating|streaming|responding|response)|(?:^|\s)stop(?:$|\s)|(?:yanıtı|üretimi|oluşturmayı|yanıt vermeyi|yanıt oluşturmayı|yanıt oluşturmayı|düşünmeyi|işlemi) durdur|^durdur$/i.test(labels(e)))||
-       monitorAll('[data-stream-active="true"],[data-is-streaming="true"],[data-message-author-role="assistant"][aria-busy="true"],[data-chatgpt-search-unit-key$=":assistant"][aria-busy="true"]').length>0;
+     const stopLabel=composerButtons.some(e=>/stop[- ](?:button|generating|streaming|responding|response)|(?:^|\s)stop(?:$|\s)|(?:yanıtı|üretimi|oluşturmayı|yanıt vermeyi|yanıt oluşturmayı|yanıt oluşturmayı|düşünmeyi|işlemi) durdur|^durdur$/i.test(labels(e)));
+     const stream=monitorAll('[data-stream-active="true"],[data-is-streaming="true"],[data-message-author-role="assistant"][aria-busy="true"],[data-chatgpt-search-unit-key$=":assistant"][aria-busy="true"]').length>0;
+     const busy=stop||stopLabel||stream;
      const alert=monitorAll('[role="alert"]').some(e=>/network error|something went wrong|error generating|bağlantı hatası|bir hata oluştu/i.test(e.innerText||""));
      const action=monitorAll('[role="dialog"] button').some(e=>/^(allow|approve|confirm|izin ver|onayla)$/i.test((e.innerText||"").trim()));
      const composer=monitorAll('#prompt-textarea,[data-testid="send-button"],[contenteditable="true"][role="textbox"],#composer-submit-button,form[data-chatgpt-composer] [contenteditable="true"],[contenteditable="true"].ProseMirror,button[aria-label="Send message"],button[aria-label="Send prompt"],#composer-background,[data-testid="voice-mode-button"],[data-testid="composer"],textarea[name="prompt"],button[aria-label="Send"],button[aria-label="Gönder"],button[aria-label="Mesaj gönder"]').length>0;
-     return {state:alert?"ERROR":action?"ACTION":busy?"BUSY":composer?"IDLE":"UNKNOWN",...responseEvidence()};
+     const response=responseEvidence();
+     const state=alert?"ERROR":action?"ACTION":busy?"BUSY":composer?"IDLE":"UNKNOWN";
+     evidence={state,stop:stop||stopLabel,stream,composer,role:response.messageRole,terminal:response.terminal};
+     return {state,...response};
    }
    function publish(state){
      if(last!==state){
@@ -130,7 +135,7 @@
    }
    function cancelReady(){if(readyTimer)clearTimeout(readyTimer);readyTimer=0;readySignature="";readySince=0;}
    function scan(){
-     lastScanAt=Date.now();
+     lastScanAt=Date.now();scanCount++;
      if(url!==location.href){
        const changed=route(url)!==route(location.href);
        const sameTurn=(busySeen||Date.now()-lastSendAt<10000)&&(route(url)==="/"||(!/\/c\//.test(route(url))&&/\/c\//.test(route(location.href))));
@@ -143,7 +148,7 @@
      const newUser=o.user&&!!o.messageKey&&o.messageKey!==knownMessage&&
        (knownMessage.startsWith("assistant:")||Date.now()-lastSendAt<10000);
      const newAssistant=!o.user&&!!o.signature&&o.signature!==baseline&&
-       o.messageKey!==knownMessage&&Date.now()-lastSendAt<10000;
+       o.messageKey!==knownMessage&&Date.now()-lastSendAt<120000;
      if(o.messageKey)knownMessage=o.messageKey;
      if((newUser||newAssistant)&&!busySeen&&state!=="ERROR"&&state!=="ACTION"){
        busySeen=true;inferredBusy=true;responseSeen=false;completedSignature="";
@@ -152,12 +157,12 @@
      if(state==="BUSY"){
        inferredBusy=false;
        if(!busySeen){busySeen=true;responseSeen=false;completedSignature="";}
-       if(o.signature&&o.signature!==baseline)responseSeen=true;
+       if(!o.user&&o.signature&&o.signature!==baseline)responseSeen=true;
        cancelReady();publish("BUSY");return;
      }
      if(state==="ERROR"){busySeen=false;inferredBusy=false;responseSeen=false;cancelReady();publish("ERROR");return;}
      if(state==="ACTION"){cancelReady();publish("ACTION");return;}
-     if(busySeen&&o.signature&&o.signature!==baseline)responseSeen=true;
+     if(busySeen&&!o.user&&o.signature&&o.signature!==baseline)responseSeen=true;
      const fallback=state==="UNKNOWN"&&responseSeen&&!!o.signature;
      // Without a visible stop signal, a composer alone is not proof of completion:
      // require a changed assistant response and its terminal controls.
@@ -203,7 +208,8 @@
        }
        if(titleLabel)title=titleLabel;
      }
-     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,token:monitorToken,sequence:phaseSequence};
+     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,token:monitorToken,sequence:phaseSequence,
+       diagnostic:{...evidence,scanCount,sendCount,busySeen,inferredBusy,responseSeen,mini:miniMonitor,hidden:document.hidden===true}};
    };
    function mediaAttachments(e){
      const links=Array.from(e?.querySelectorAll?.('a[href]')||[]);
