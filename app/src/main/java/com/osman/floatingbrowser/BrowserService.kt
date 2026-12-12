@@ -717,6 +717,7 @@ class BrowserService:Service() {
             root.addView(bubble,FrameLayout.LayoutParams(-1,-1))
             applyAppearance()
             layout();wm.addView(root,lp);attached=true
+            MonitorFixture.attach(web,{change(Mode.MINI)},{val xy=IntArray(2);bubble.getLocationOnScreen(xy);Rect(xy[0],xy[1],xy[0]+bubble.width,xy[1]+bubble.height)})
             root.setOnApplyWindowInsetsListener{_,insets->scheduleIme();insets}
             root.viewTreeObserver.addOnGlobalLayoutListener{scheduleIme()}
             if(s.mode!=Mode.MINI)focus(this)
@@ -948,6 +949,8 @@ class BrowserService:Service() {
                     WebViewCompat.addDocumentStartJavaScript(v,script,rules)
             }
             v.webViewClient=object:WebViewClient(){
+                override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse? =
+                    MonitorFixture.response(request)?:super.shouldInterceptRequest(view,request)
                 override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean {
                     val u=request.url
                     if(!request.isForMainFrame)return u.scheme !in setOf("http","https","about","blob","data")

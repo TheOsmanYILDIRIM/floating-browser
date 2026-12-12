@@ -1,0 +1,74 @@
+name: Mini WebView device regression
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/src/**'
+      - 'app/build.gradle.kts'
+      - '.github/workflows/mini-device.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '8.9'
+      - name: Prepare Android emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm -a -w /dev/kvm
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "emulator" "system-images;android-35;google_apis;x86_64"
+          echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n mini_ci -k "system-images;android-35;google_apis;x86_64" --force
+          nohup "$sdk/emulator/emulator" -avd mini_ci -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -memory 3072 > /tmp/emulator.log 2>&1 &
+      - name: Build debug APK and instrumentation
+        run: gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Run real WebView mini badge test
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 180 adb wait-for-device
+          timeout 180 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == "1" ]]; do sleep 2; done'
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell cmd webviewupdate getCurrentWebViewPackage || true
+          adb install -r app/build/outputs/apk/debug/app-debug.apk
+          adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell appops set com.osman.floatingbrowser SYSTEM_ALERT_WINDOW allow
+          mkdir -p device-results
+          adb shell am instrument -w -r com.osman.floatingbrowser.test/androidx.test.runner.AndroidJUnitRunner | tee device-results/instrumentation.txt
+          grep -F 'OK (1 test)' device-results/instrumentation.txt
+      - name: Collect emulator evidence
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p device-results
+          adb logcat -d -t 3000 > device-results/logcat.txt || true
+          adb exec-out screencap -p > device-results/final-screen.png || true
+          cp /tmp/emulator.log device-results/emulator.log || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: mini-device-evidence
+          path: device-results/
+          if-no-files-found: error

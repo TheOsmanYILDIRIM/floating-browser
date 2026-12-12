@@ -94,3 +94,6 @@ Phase events and snapshots share a native per-document token and monotonic seque
 
 ### Mini status diagnostic (device regression)
 The Menu → Mini durum tanılama panel retains the latest mini-mode sample, BUSY/READY evidence, native poll/event counts, callback timeouts and a bounded transition history. It copies only allowlisted status flags and counts, never chat content, message identifiers or URLs. A structured JS fault distinguishes a missing monitor from a thrown evaluation. User-turn signatures no longer count as assistant evidence, and the confirmed-send fast-response observation window is extended to 120 seconds. The device's underlying regression is not yet established; collect a report after sending a message and minimizing, then reopen the same window. Do not reset or reload before capturing it.
+
+### Device regression test
+The separate Mini WebView device regression workflow boots an Android 35 x86_64 emulator, installs a debug build with an isolated synthetic HTTPS conversation, exercises the real BrowserService and asserts native BUSY/READY plus actual blue/green pixels in the mini badge for two turns. The fixture is debug-only; the release variant contains a no-op hook, and no real account or conversation is used. A passing emulator test is not proof of compatibility with the current authenticated ChatGPT DOM on the user's device.

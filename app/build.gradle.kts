@@ -14,6 +14,7 @@ android {
         versionCode = buildNumber
         versionName = "1.0." + (buildNumber - 1)
         ndk { abiFilters += "arm64-v8a" }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -31,6 +32,7 @@ android {
         }
     }
     buildTypes {
+        debug { ndk { abiFilters.clear(); abiFilters += listOf("arm64-v8a","x86_64") } }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -50,4 +52,6 @@ dependencies {
     implementation("androidx.savedstate:savedstate:1.2.1")
     implementation("androidx.webkit:webkit:1.12.1")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }
