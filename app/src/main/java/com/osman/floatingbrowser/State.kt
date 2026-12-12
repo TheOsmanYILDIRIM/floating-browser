@@ -112,8 +112,8 @@ fun orderedSessions(sessions:List<Session>):List<Session> = sessions.sortedByDes
 fun phasePollDelay(phase:Phase,mode:Mode):Long = when {
     phase==Phase.BUSY || phase==Phase.ACTION -> 1200L
     mode!=Mode.MINI -> 2400L
-    phase==Phase.UNKNOWN -> 4000L
-    else -> 8000L
+    phase==Phase.UNKNOWN -> 1500L
+    else -> 2500L
 }
 data class DockGeometry(val main:Int,val slot:Int,val strip:Int,val width:Int,val height:Int,val count:Int) {
     fun target(x:Float,y:Float):Int {

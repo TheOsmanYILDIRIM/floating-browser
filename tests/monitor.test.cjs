@@ -14,6 +14,8 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
   Date:{now:()=>now},
   document:{documentElement:{},addEventListener(name,fn){events[name]=fn},querySelectorAll(s){
    queries++;
+   if(s==='[data-message-author-role]'&&state==='USER_TURN')return [{...el,textContent:'New prompt',getAttribute:k=>k==='data-message-author-role'?'user':k==='data-message-id'?'u-new':null}];
+   if(s==='[data-message-author-role]'&&['INFERRED_PARTIAL','INFERRED_TERMINAL'].includes(state))return [{...el,textContent:'New response',getAttribute:k=>k==='data-message-author-role'?'assistant':k==='data-message-id'?'a-new':null,closest:()=>({querySelector:()=>state==='INFERRED_TERMINAL'?el:null})}];
    if(s==='[data-message-author-role]'&&state==='LONG_REPLY')return Array.from({length:500},(_,i)=>({...el,textContent:'Response '+i,getAttribute:k=>k==='data-message-author-role'?'assistant':null}));
    if(s.includes('stop-button'))return state==='BUSY'?[el]:[];
    if(s==='[role="alert"]')return state==='ERROR'?[el]:[];
@@ -30,7 +32,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,readReply:()=>w.__floatingReadReply(),prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),nativeSnapshot:()=>w.__floatingSnapshot(),counts:()=>({queries,rects}),
+ return{out,loc,mediaErrors,readReply:()=>w.__floatingReadReply(),prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),nativeSnapshot:(force=false)=>w.__floatingSnapshot(undefined,force),counts:()=>({queries,rects}),
  input(){events.input({target:{closest:()=>true}});observer()},
  submit(){events.submit()},change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
@@ -295,4 +297,19 @@ test('old-turn rendering uses non-destructive CSS and leaves recent turns live',
  assert.match(source,/:nth-last-child\(n\+9 of /);
  assert.match(source,/content-visibility: auto; contain-intrinsic-block-size: auto 320px/);
  assert.match(source,/if\(!enabled\)\{renderStyle\?\.remove\(\)/);
+});
+
+test('new submitted user turn tracks generation even without a stop button',()=>{
+ const f=fixture();f.submit();f.change('USER_TURN');assert.equal(f.out.at(-1),'BUSY');
+ f.advance(8000);f.change('INFERRED_PARTIAL');f.advance(8000);assert.equal(f.snapshot(),'BUSY');
+ f.change('INFERRED_TERMINAL');f.advance(1799);assert.equal(f.out.at(-1),'BUSY');
+ f.advance(1);assert.equal(f.out.at(-1),'READY');assert.equal(f.readReply().revision,1);
+});
+test('a forced native mini snapshot bypasses the cached status',()=>{
+ const f=fixture();const before=f.counts().queries;
+ f.nativeSnapshot(true);assert.ok(f.counts().queries>before);
+});
+test('an unrelated navigation does not report a previous inferred completion',()=>{
+ const f=fixture();f.submit();f.change('USER_TURN');f.loc.href='https://chatgpt.com/c/other';
+ f.change('INFERRED_TERMINAL');f.advance(5000);assert.notEqual(f.out.at(-1),'READY');
 });

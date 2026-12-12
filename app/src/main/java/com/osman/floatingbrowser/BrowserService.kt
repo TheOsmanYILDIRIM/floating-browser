@@ -282,6 +282,12 @@ class BrowserService:Service() {
         private var bottomBar=false
         private var pageEpoch=0L
         private var pollPending=false
+        private var phaseWakePending=false
+        private fun wakePhasePoll(){
+            if(!attached)return
+            phaseWakePending=true
+            if(!pollPending){root.removeCallbacks(phasePoll);root.post(phasePoll)}
+        }
         var completedReply:CompletedReply?=null
             private set
         private var readRevision=-1
@@ -319,7 +325,11 @@ class BrowserService:Service() {
                             (0 until minOf(a?.length()?:0,12)).map{a!!.optString(it).take(160)})
                     }
                 }.getOrNull()
-                if(reply==null||reply.text.isBlank())return@evaluateJavascript
+                if(reply==null||reply.text.isBlank()){
+                    // A transient read during the final render must not consume the revision.
+                    if(readRevision==revision&&readUrl==url){readRevision=-1;readUrl=""}
+                    return@evaluateJavascript
+                }
                 completedReply=reply
                 if(s.mode==Mode.MINI&&ReplySettings.value.mode==ReplyMode.POPUP)showReplyPopup(s.id,reply,true)
             }
@@ -556,8 +566,10 @@ class BrowserService:Service() {
                 val url=v.url
                 if(!pollPending&&chatHost(Uri.parse(url?:"").host)){
                     val epoch=pageEpoch
+                    val force=phaseWakePending||s.mode==Mode.MINI
+                    phaseWakePending=false
                     pollPending=true
-                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+AppearanceSettings.value.deferOldMessages+") : null"){raw->
+                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+AppearanceSettings.value.deferOldMessages+","+force+") : null"){raw->
                         if(epoch==pageEpoch)pollPending=false
                         if(attached&&v===web&&epoch==pageEpoch){
                             if(raw=="null"||raw==null) v.evaluateJavascript(script,null)
@@ -572,6 +584,7 @@ class BrowserService:Service() {
                                         readCompletedReply(o.optInt("revision"),url.orEmpty())
                                 }
                             }
+                            if(phaseWakePending)wakePhasePoll()
                         }
                     }
                 }
@@ -824,8 +837,9 @@ class BrowserService:Service() {
                     if(raw.length>DownloadProtocol.MAX_BASE64+2048)return@addWebMessageListener
                     runCatching{val o=JSONObject(raw)
                         if(o.optString("kind")=="phase"){
-                            // Status is consumed from a single ordered native snapshot path.
-                            // A delayed bridge message must not overwrite a newer READY snapshot.
+                            // A phase event is only a wake-up, never an authoritative state.
+                            // Keep ordered snapshots, but do not wait for an idle polling interval.
+                            if(chatHost(origin.host)&&o.optString("value") in setOf("BUSY","READY","ACTION","ERROR","IDLE","UNKNOWN"))wakePhasePoll()
                         }else if(o.optString("kind")=="media-error"){
                             val code=o.optString("code")
                             if(chatHost(origin.host)&&view===web&&s.mode!=Mode.MINI&&
@@ -866,7 +880,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;pollPending=false;phaseWakePending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         s.url=url;BrowserState.store(this@BrowserService)
@@ -876,7 +890,7 @@ class BrowserService:Service() {
                 override fun onPageFinished(view:WebView,url:String?){
                     if(view===web&&url?.startsWith("https://")==true&&view.url==url&&!popupRouting){s.url=url;BrowserState.store(this@BrowserService)
                         PageLibrary.visit(this@BrowserService,url,view.title.orEmpty())
-                        if(supportedBridge(Uri.parse(url)))view.evaluateJavascript(script+"\n;window.__floatingRendering && window.__floatingRendering("+AppearanceSettings.value.deferOldMessages+");",null)
+                        if(supportedBridge(Uri.parse(url)))view.evaluateJavascript(script+"\n;window.__floatingRendering && window.__floatingRendering("+AppearanceSettings.value.deferOldMessages+");"){if(view===web&&view.url==url)wakePhasePoll()}
                     };CookieManager.getInstance().flush()
                 }
                 override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){
@@ -884,7 +898,7 @@ class BrowserService:Service() {
                 }
                 override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
                     if(view!==web)return true
-                    closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCompletedReply();pageEpoch++;pollPending=false;downloads.cancelAll();pageViewport.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
+                    closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCompletedReply();pageEpoch++;pollPending=false;phaseWakePending=false;downloads.cancelAll();pageViewport.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
                     web=WebView(overlayContext);configureWeb(web);pageViewport.addView(web,FrameLayout.LayoutParams(-1,-1));return true
                 }
             }
@@ -984,6 +998,7 @@ class BrowserService:Service() {
             s.mode=mode
             if(mode==Mode.MINI||!requestFocus)setFocus(false)else focus(this)
             layout();BrowserState.store(this@BrowserService);refreshDock()
+            if(mode==Mode.MINI)wakePhasePoll()
         }
         fun layout(){
             val b=bounds();val w=b.width().coerceAtLeast(1);val h=b.height().coerceAtLeast(1)
@@ -1102,14 +1117,17 @@ class BrowserService:Service() {
                     }
                     val shape=RoundedCornerShape(24.dp)
                     Box(Modifier.size(main).background(Brush.verticalGradient(listOf(Color(0xFF30343D),Color(0xFF15171D))),shape)
-                        .border(1.dp,Color(0xFF555A65),shape).padding(7.dp)){
+                        .border(if(current.phase==Phase.BUSY||current.phase==Phase.READY)2.dp else 1.dp,
+                            if(current.phase==Phase.BUSY||current.phase==Phase.READY)phaseColor(current.phase) else Color(0xFF555A65),shape).padding(7.dp)){
                         Box(Modifier.align(Alignment.TopEnd).size(8.dp).background(phaseColor(current.phase),CircleShape))
                         Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){
                             Box(Modifier.size((main*.35f).coerceAtMost(30.dp)).background(phaseColor(current.phase).copy(alpha=.13f),CircleShape),contentAlignment=Alignment.Center){
                                 Text(when(current.phase){Phase.BUSY->"•••";Phase.READY->"✓";Phase.ACTION->"!";Phase.ERROR->"×";else->"◈"},color=phaseColor(current.phase),fontSize=if(main>=70.dp)16.sp else 12.sp,fontWeight=FontWeight.Medium)
                             }
                             Spacer(Modifier.height(3.dp))
-                            Text(miniTitle(current.title),maxLines=if(main>=70.dp)2 else 1,overflow=TextOverflow.Ellipsis,
+                            val status=when(current.phase){Phase.BUSY->"Üretiyor";Phase.READY->"Hazır";Phase.ACTION->"Onay";Phase.ERROR->"Hata";else->""}
+                            if(status.isNotEmpty())Text(status,maxLines=1,color=phaseColor(current.phase),fontSize=10.sp,fontWeight=FontWeight.SemiBold)
+                            if(status.isEmpty()||main>=76.dp)Text(miniTitle(current.title),maxLines=1,overflow=TextOverflow.Ellipsis,
                                 textAlign=TextAlign.Center,color=Color(0xFFF0F1F4),fontSize=if(main>=90.dp)12.sp else 9.sp,lineHeight=11.sp,fontWeight=FontWeight.Medium)
                         }
                     }
