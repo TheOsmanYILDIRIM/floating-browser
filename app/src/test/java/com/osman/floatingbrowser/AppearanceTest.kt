@@ -20,4 +20,13 @@ class AppearanceTest {
         assertEquals(Position(0f,1f),clamped.floating)
     }
     @Test fun cleanTitle(){assertEquals("TAMU",miniTitle("TAMU - ChatGPT"));assertEquals("ChatGPT",miniTitle("ChatGPT"));assertEquals("Tarayıcı",miniTitle(" "))}
+    @Test fun oneHandLayoutDefaultsToBottom(){assertTrue(WindowAppearance().bottomBar)}
+    @Test fun pinchKeepsFocusAndBoundsPan(){
+        val zoom=MediaTransform().zoom(2f,30f,-20f)
+        assertEquals(2f,zoom.scale,.001f);assertEquals(-30f,zoom.x,.001f);assertEquals(20f,zoom.y,.001f)
+        val bounded=MediaTransform(2f,900f,-900f).bound(300f,500f,600f,300f)
+        assertEquals(150f,bounded.x,.001f);assertEquals(0f,bounded.y,.001f)
+        assertEquals(6f,MediaTransform().zoom(100f,0f,0f).scale,.001f)
+        assertEquals(MediaTransform(),zoom.zoom(.5f,30f,-20f).bound(300f,500f,600f,300f))
+    }
 }

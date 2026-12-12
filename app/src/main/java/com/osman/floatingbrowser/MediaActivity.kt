@@ -21,6 +21,10 @@ import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.graphics.drawable.GradientDrawable
 import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -104,16 +108,23 @@ class MediaActivity:Activity(){
     private var resumed=false
     private var rows:LinearLayout?=null
     private var listSignature=""
+    private var mediaFilter="Tümü"
+    private var zoomFrame:ZoomMediaFrame?=null
     private var savedPosition=0
     private var wasPlaying=false
     private val refresh=object:Runnable{override fun run(){if(resumed&&listing){renderRows();main.postDelayed(this,2000)}}}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
     private fun label(text:String,size:Float=16f)=TextView(this).apply{this.text=text;textSize=size;setTextColor(Color.WHITE);setPadding(dp(10),dp(8),dp(10),dp(8))}
-    private fun button(text:String,action:()->Unit)=Button(this).apply{this.text=text;isAllCaps=false;setOnClickListener{action()}}
+    private fun rounded(color:Int,radius:Int=14)=GradientDrawable().apply{setColor(color);cornerRadius=dp(radius).toFloat()}
+    private fun button(text:String,action:()->Unit)=Button(this).apply{
+        this.text=text;isAllCaps=false;setTextColor(0xFFE9E5FF.toInt());textSize=14f
+        background=rounded(0xFF292E40.toInt());setPadding(dp(12),dp(8),dp(12),dp(8));minHeight=dp(44)
+        setOnClickListener{action()}
+    }
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         root=LinearLayout(this).apply{
-            orientation=LinearLayout.VERTICAL;setBackgroundColor(0xFF15171B.toInt())
+            orientation=LinearLayout.VERTICAL;setBackgroundColor(0xFF10121A.toInt())
             setPadding(dp(12),dp(8),dp(12),dp(8))
             setOnApplyWindowInsetsListener{v,insets->
                 @Suppress("DEPRECATION")
@@ -131,7 +142,7 @@ class MediaActivity:Activity(){
     private fun clearPlayer(){
         generation++
         image?.drawable?.let{(it as? Animatable)?.stop()};image?.setImageDrawable(null);image=null
-        movieView?.stop();movieView=null
+        movieView?.stop();movieView=null;zoomFrame=null
         video?.stopPlayback();video=null
         playing=false;savedPosition=0;wasPlaying=false
         root.removeAllViews()
@@ -145,6 +156,18 @@ class MediaActivity:Activity(){
     private fun showList(){
         clearPlayer();listing=true;listSignature=""
         header("Medya ve ekler"){finish()}
+        val filters=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
+        val filterBar=HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false;addView(filters)}
+        root.addView(filterBar,LinearLayout.LayoutParams(-1,-2))
+        fun updateFilters(){
+            filters.removeAllViews()
+            for(name in listOf("Tümü","Görseller","Videolar","Ses")){
+                val chip=button(name){mediaFilter=name;listSignature="";updateFilters();renderRows()}
+                if(name==mediaFilter)chip.background=rounded(0xFF6651B9.toInt())
+                filters.addView(chip,LinearLayout.LayoutParams(-2,dp(44)).apply{marginEnd=dp(6)})
+            }
+        }
+        updateFilters()
         root.addView(button("Dosyalardan aç"){
             val intent=Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                 .putExtra(Intent.EXTRA_MIME_TYPES,arrayOf("image/*","audio/*","video/*"))
@@ -159,19 +182,21 @@ class MediaActivity:Activity(){
     }
     private fun renderRows(){
         val items=MediaHistory.entries(this).map{it to MediaHistory.resolve(this,it)}
-            .filter{it.second.mime!=null}
-        val signature=items.joinToString("\n"){it.first.id+it.second.state}
+            .filter{(_,r)->r.mime!=null&&when(mediaFilter){"Görseller"->r.mime.startsWith("image/");"Videolar"->r.mime.startsWith("video/");"Ses"->r.mime.startsWith("audio/");else->true}}
+        val signature=mediaFilter+items.joinToString("\n"){it.first.id+it.second.state}
         if(signature==listSignature&&rows?.childCount!=0)return
         listSignature=signature
         val column=rows?:return;column.removeAllViews()
         if(items.isEmpty())column.addView(label("Henüz medya kaydı yok. İndirdiğin dosyalar burada görünecek.",14f))
         for((entry,r) in items){
-            val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+            val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;background=rounded(0xFF1D2130.toInt());setPadding(dp(8),dp(6),dp(8),dp(6))}
+            val icon=when{r.mime?.startsWith("image/")==true->"▧";r.mime?.startsWith("video/")==true->"▶";else->"♪"}
+            row.addView(label(icon,22f).apply{setTextColor(0xFFB7A5FF.toInt())},LinearLayout.LayoutParams(dp(46),-2))
             val open=button(entry.name+"\n"+r.state){if(r.uri!=null&&r.mime!=null)showMedia(entry.name,r.uri,r.mime)}
             open.isEnabled=r.uri!=null&&r.mime!=null
             row.addView(open,LinearLayout.LayoutParams(0,-2,1f))
             row.addView(button("×"){MediaHistory.remove(this,entry.id);listSignature="";renderRows()},LinearLayout.LayoutParams(dp(52),-2))
-            column.addView(row,LinearLayout.LayoutParams(-1,-2))
+            column.addView(row,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(8)})
         }
     }
     @Deprecated("Activity result API")
@@ -211,15 +236,26 @@ class MediaActivity:Activity(){
     private fun showImage(uri:Uri,mime:String){
         val token=generation
         val loading=label("Görsel açılıyor…");root.addView(loading)
-        val target=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_CENTER;adjustViewBounds=true}
+        val target=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_CENTER}
         image=target
-        root.addView(target,LinearLayout.LayoutParams(-1,0,1f))
+        val frame=ZoomMediaFrame(this);zoomFrame=frame
+        frame.setContent(target,1,1)
+        root.addView(frame,LinearLayout.LayoutParams(-1,0,1f))
+        val controls=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
+        controls.addView(button("‹ Medya"){showList()},LinearLayout.LayoutParams(0,-2,1f))
+        controls.addView(label("İki parmakla büyüt",12f),LinearLayout.LayoutParams(0,-2,1.5f))
+        controls.addView(button("1×"){frame.reset()},LinearLayout.LayoutParams(0,-2,.7f))
+        root.addView(controls,LinearLayout.LayoutParams(-1,-2))
         worker.execute{
             val result=runCatching<Any>{
                 if(Build.VERSION.SDK_INT>=28){
                     val source=if(uri.scheme=="file")ImageDecoder.createSource(File(requireNotNull(uri.path)))else ImageDecoder.createSource(contentResolver,uri)
                     ImageDecoder.decodeDrawable(source){decoder,info,_->
-                        val w=info.size.width;val h=info.size.height;val scale=minOf(1.0,2048.0/maxOf(w,h).coerceAtLeast(1))
+                        val w=info.size.width;val h=info.size.height
+                        val lowRam=(getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).isLowRamDevice
+                        val maxSide=if(lowRam||info.isAnimated)2048.0 else 4096.0
+                        val pixelBudget=if(lowRam||info.isAnimated)4_194_304.0 else 8_388_608.0
+                        val scale=minOf(1.0,maxSide/maxOf(w,h).coerceAtLeast(1),kotlin.math.sqrt(pixelBudget/(w.toDouble()*h).coerceAtLeast(1.0)))
                         if(scale<1)decoder.setTargetSize((w*scale).toInt().coerceAtLeast(1),(h*scale).toInt().coerceAtLeast(1))
                     }
                 }else if(mime=="image/gif"){
@@ -232,7 +268,10 @@ class MediaActivity:Activity(){
                 }else{
                     val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                     contentResolver.openInputStream(uri)?.use{BitmapFactory.decodeStream(it,null,opts)}
-                    var sample=1;while(maxOf(opts.outWidth,opts.outHeight)/sample>2048)sample*=2
+                    val lowRam=(getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).isLowRamDevice
+                    val maxSide=if(lowRam)2048 else 4096
+                    val pixels=if(lowRam)4_194_304L else 8_388_608L
+                    var sample=1;while(maxOf(opts.outWidth,opts.outHeight)/sample>maxSide||(opts.outWidth.toLong()/sample)*(opts.outHeight.toLong()/sample)>pixels)sample*=2
                     val bitmap=contentResolver.openInputStream(uri)?.use{BitmapFactory.decodeStream(it,null,BitmapFactory.Options().apply{inSampleSize=sample})}?:error("image")
                     android.graphics.drawable.BitmapDrawable(resources,bitmap)
                 }
@@ -242,10 +281,14 @@ class MediaActivity:Activity(){
                 root.removeView(loading)
                 result.onSuccess{decoded->
                     when(decoded){
-                        is Drawable->{target.setImageDrawable(decoded);if(resumed)(decoded as? Animatable)?.start()}
+                        is Drawable->{
+                            target.setImageDrawable(decoded);frame.setContentSize(decoded.intrinsicWidth,decoded.intrinsicHeight)
+                            if(resumed)(decoded as? Animatable)?.start()
+                        }
                         is Movie->{
-                            root.removeView(target);image=null
-                            val gif=LegacyGif(this,decoded);movieView=gif;root.addView(gif,LinearLayout.LayoutParams(-1,0,1f));if(resumed)gif.start()
+                            image=null
+                            val gif=LegacyGif(this,decoded);movieView=gif
+                            frame.setContent(gif,decoded.width(),decoded.height());if(resumed)gif.start()
                         }
                     }
                 }.onFailure{root.addView(label("Görsel okunamadı veya desteklenmiyor.",14f))}
@@ -283,5 +326,75 @@ class MediaActivity:Activity(){
             movie.draw(canvas,0f,0f);canvas.restoreToCount(save)
             if(running)postInvalidateDelayed(16)
         }
+    }
+}
+
+
+/** Zooms the fitted media around the fingers, not the whole Activity. */
+internal class ZoomMediaFrame(c:Context):FrameLayout(c){
+    private var target:View?=null
+    private var mediaWidth=1
+    private var mediaHeight=1
+    private var transform=MediaTransform()
+    init{clipChildren=true;clipToPadding=true;setBackgroundColor(Color.BLACK);isClickable=true;contentDescription="Görsel: iki parmakla yakınlaştır, çift dokunarak büyüt veya sıfırla"}
+    fun setContent(v:View,w:Int,h:Int){
+        removeAllViews();target=v
+        addView(v,LayoutParams(-1,-1,Gravity.CENTER))
+        setContentSize(w,h)
+    }
+    fun setContentSize(w:Int,h:Int){mediaWidth=w.coerceAtLeast(1);mediaHeight=h.coerceAtLeast(1);reset()}
+    fun reset(){transform=MediaTransform();applyTransform()}
+    private fun bounded(next:MediaTransform)=next.bound(width.toFloat(),height.toFloat(),mediaWidth.toFloat(),mediaHeight.toFloat())
+    private fun applyTransform(){
+        transform=bounded(transform)
+        target?.apply{
+            pivotX=this.width/2f;pivotY=this.height/2f
+            scaleX=transform.scale;scaleY=transform.scale
+            translationX=transform.x;translationY=transform.y
+        }
+    }
+    private fun zoom(factor:Float,x:Float,y:Float){
+        transform=transform.zoom(factor,x-width/2f,y-height/2f)
+        applyTransform()
+    }
+    private val pinch=ScaleGestureDetector(c,object:ScaleGestureDetector.SimpleOnScaleGestureListener(){
+        override fun onScale(d:ScaleGestureDetector):Boolean{zoom(d.scaleFactor,d.focusX,d.focusY);return true}
+    })
+    private val gestures=GestureDetector(c,object:GestureDetector.SimpleOnGestureListener(){
+        override fun onDown(e:MotionEvent)=true
+        override fun onDoubleTap(e:MotionEvent):Boolean{
+            if(transform.scale>1.01f)reset()else zoom(2.5f,e.x,e.y)
+            return true
+        }
+        override fun onScroll(e1:MotionEvent?,e2:MotionEvent,distanceX:Float,distanceY:Float):Boolean{
+            if(!pinch.isInProgress&&e2.pointerCount==1&&transform.scale>1f){
+                transform=transform.copy(x=transform.x-distanceX,y=transform.y-distanceY);applyTransform()
+            }
+            return true
+        }
+    })
+    override fun onInterceptTouchEvent(ev:MotionEvent)=true
+    override fun onTouchEvent(event:MotionEvent):Boolean{
+        pinch.onTouchEvent(event)
+        if(!pinch.isInProgress&&event.pointerCount==1)gestures.onTouchEvent(event)
+        return true
+    }
+    override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int){
+        super.onLayout(changed,l,t,r,b);applyTransform()
+    }
+}
+internal data class MediaTransform(val scale:Float=1f,val x:Float=0f,val y:Float=0f){
+    fun zoom(factor:Float,focusX:Float,focusY:Float):MediaTransform{
+        if(!factor.isFinite()||factor<=0f)return this
+        val next=(scale*factor).coerceIn(1f,6f)
+        val ratio=next/scale
+        return MediaTransform(next,focusX-(focusX-x)*ratio,focusY-(focusY-y)*ratio)
+    }
+    fun bound(w:Float,h:Float,imageW:Float,imageH:Float):MediaTransform{
+        if(w<=0f||h<=0f||imageW<=0f||imageH<=0f)return copy(x=0f,y=0f)
+        val fit=minOf(w/imageW,h/imageH)
+        val maxX=((imageW*fit*scale-w)/2).coerceAtLeast(0f)
+        val maxY=((imageH*fit*scale-h)/2).coerceAtLeast(0f)
+        return copy(x=x.coerceIn(-maxX,maxX),y=y.coerceIn(-maxY,maxY))
     }
 }

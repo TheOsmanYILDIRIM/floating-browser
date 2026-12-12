@@ -17,6 +17,9 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -281,20 +284,32 @@ class DownloadActivity:ComponentActivity(){
         super.onCreate(savedInstanceState);DownloadCenter.load(this);DownloadCenter.acknowledgeBadge()
         setContent{FloatTheme{
             Surface(color=Ink,modifier=Modifier.fillMaxSize()){
-                Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp)){
+                var filter by remember{mutableStateOf("Tümü")}
+                var query by remember{mutableStateOf("")}
+                val all=DownloadCenter.rows.toList()
+                val visible=all.filter{r->(query.isBlank()||r.name.contains(query,true))&&when(filter){
+                    "Aktif"->r.phase.active;"Tamamlanan"->r.phase==DownloadPhase.DONE;"Hatalı"->r.phase==DownloadPhase.FAILED;else->true
+                }}
+                Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(16.dp)){
                     Row(verticalAlignment=Alignment.CenterVertically){
                         TextButton(onClick={finish()}){Text("‹")}
                         Text("İndirmeler",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
                         TextButton(onClick={MediaHistory.open(this@DownloadActivity)}){Text("Medya")}
                     }
-                    if(DownloadCenter.rows.isEmpty())Text("Henüz indirme yok.",color=Color.Gray,modifier=Modifier.padding(12.dp))
+                    Text("${all.count{it.phase.active}} aktif · ${all.count{it.phase==DownloadPhase.DONE}} tamamlanan",color=Muted,fontSize=13.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(query,{query=it},singleLine=true,placeholder={Text("Dosyalarda ara")},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp))
+                    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        listOf("Tümü","Aktif","Tamamlanan","Hatalı").forEach{tab->FilterChip(selected=filter==tab,onClick={filter=tab},label={Text(tab)})}
+                    }
+                    if(visible.isEmpty())Text("Bu bölümde indirme yok.",color=Muted,modifier=Modifier.padding(12.dp))
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                        items(DownloadCenter.rows.toList(),key={it.id}){r->
+                        items(visible,key={it.id}){r->
                             Surface(shape=RoundedCornerShape(14.dp),color=Panel){
                                 Column(Modifier.fillMaxWidth().padding(12.dp)){
                                     Row(verticalAlignment=Alignment.CenterVertically){
                                         Column(Modifier.weight(1f)){
-                                            Text(r.name,maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=14.sp)
+                                            Text(r.name,maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=14.sp,fontWeight=FontWeight.Medium)
                                             Text(r.phase.label+" · "+DownloadCenter.bytes(r.bytes)+(if(r.total>0)" / "+DownloadCenter.bytes(r.total)else ""),
                                                 color=when(r.phase){DownloadPhase.DONE->Color(0xFF6DE1B5);DownloadPhase.FAILED->Color(0xFFFF8189);else->Accent},fontSize=12.sp)
                                         }
@@ -308,15 +323,19 @@ class DownloadActivity:ComponentActivity(){
                                     }
                                     if(r.detail.isNotBlank())Text(r.detail,fontSize=11.sp,color=Color.Gray)
                                     if(r.diagnostic.isNotBlank()){
-                                        Spacer(Modifier.height(6.dp))
-                                        Text("İndirme tanılama",fontSize=12.sp,color=Accent)
-                                        Text(r.diagnostic,fontSize=11.sp,color=Color(0xFFB6BAC4))
+                                        var expanded by remember(r.id){mutableStateOf(r.phase==DownloadPhase.FAILED)}
+                                        TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Tanılamayı gizle" else "İndirme tanılama ›",fontSize=12.sp)}
+                                        if(expanded)Text(r.diagnostic,fontSize=11.sp,color=Muted)
                                     }
                                 }
                             }
                         }
                     }
-                    Text("× yalnızca liste kaydını kaldırır; tamamlanan dosya silinmez.",color=Color.Gray,fontSize=11.sp)
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        TextButton(onClick={finish()}){Text("‹ Geri")}
+                        Text("× yalnızca kayıt siler; dosya kalır.",color=Muted,fontSize=11.sp,modifier=Modifier.weight(1f))
+                        TextButton(onClick={MediaHistory.open(this@DownloadActivity)}){Text("Medya ›")}
+                    }
                 }
             }
         }}
