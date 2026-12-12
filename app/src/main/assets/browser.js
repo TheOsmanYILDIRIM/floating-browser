@@ -30,9 +30,15 @@
    const typing=()=>Date.now()-lastInputAt<750&&last!=="BUSY"&&last!=="ACTION"&&!busySeen;
    function noteInput(event){if(event.target?.closest?.(editorSelector))lastInputAt=Date.now();}
    for(const name of ["beforeinput","input","compositionstart","compositionend"])document.addEventListener(name,noteInput,true);
-   document.addEventListener("submit",()=>{lastInputAt=-Infinity;},true);
+   function endTyping(){
+     lastInputAt=-Infinity;
+     // A pending typing deferral must not delay the send-state transition.
+     if(timer){clearTimeout(timer);timer=0;}
+     scheduleScan();
+   }
+   document.addEventListener("submit",endTyping,true);
    document.addEventListener("click",e=>{
-     if(e.target?.closest?.('#composer-submit-button,[data-testid="send-button"],button[aria-label="Send message"],button[aria-label="Gönder"]'))lastInputAt=-Infinity;
+     if(e.target?.closest?.('#composer-submit-button,[data-testid="send-button"],button[aria-label="Send message"],button[aria-label="Gönder"]'))endTyping();
    },true);
    // Rendering only: preserve React's nodes, network data, selection and all recent turns.
    // The CSS sibling filter is deliberately narrow and fails closed on unsupported engines.
