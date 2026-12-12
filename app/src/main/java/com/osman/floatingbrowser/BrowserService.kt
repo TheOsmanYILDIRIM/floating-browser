@@ -516,6 +516,7 @@ class BrowserService:Service() {
         }
         private var keyboard=0
         private var imeScheduled=false
+        private var lastImeSample=0L
         private var pendingIme=0
         private var miniActive=false
         private var miniMoved=false
@@ -546,7 +547,7 @@ class BrowserService:Service() {
                 if(!pollPending&&chatHost(Uri.parse(url?:"").host)){
                     val epoch=pageEpoch
                     pollPending=true
-                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot() : null"){raw->
+                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+AppearanceSettings.value.deferOldMessages+") : null"){raw->
                         if(epoch==pageEpoch)pollPending=false
                         if(attached&&v===web&&epoch==pageEpoch){
                             if(raw=="null"||raw==null) v.evaluateJavascript(script,null)
@@ -584,6 +585,7 @@ class BrowserService:Service() {
         private val binaryDownloads=WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
         private val script=assets.open("browser.js").bufferedReader().use{it.readText()}
             .replace("/* NATIVE_BINARY */ false",binaryDownloads.toString())
+            .replace("/* NATIVE_RENDER_OLD */ true",AppearanceSettings.value.deferOldMessages.toString())
         private val lp=WindowManager.LayoutParams(1,1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
@@ -623,6 +625,8 @@ class BrowserService:Service() {
             val appearance=AppearanceSettings.value
             appearance.applyTo(s)
             pageViewport.setPageZoom(s.zoom)
+            if(attached&&chatHost(Uri.parse(web.url?:"").host))
+                web.evaluateJavascript("window.__floatingRendering && window.__floatingRendering("+appearance.deferOldMessages+")",null)
             val next=appearance.bottomBar
             if(next!=bottomBar){
                 bottomBar=next
@@ -648,10 +652,12 @@ class BrowserService:Service() {
         private fun scheduleIme(){
             if(!attached||!focused||s.mode==Mode.MINI||imeScheduled)return
             imeScheduled=true
-            root.postOnAnimation(imeSample)
+            val wait=(100L-(SystemClock.elapsedRealtime()-lastImeSample)).coerceAtLeast(0L)
+            if(wait==0L)root.postOnAnimation(imeSample)else root.postDelayed(imeSample,wait)
         }
         private fun sampleIme(){
             if(!attached||!focused||s.mode==Mode.MINI)return
+            lastImeSample=SystemClock.elapsedRealtime()
             val b=bounds()
             val frame=Rect()
             root.getWindowVisibleDisplayFrame(frame)
@@ -859,7 +865,7 @@ class BrowserService:Service() {
                 override fun onPageFinished(view:WebView,url:String?){
                     if(view===web&&url?.startsWith("https://")==true&&view.url==url&&!popupRouting){s.url=url;BrowserState.store(this@BrowserService)
                         PageLibrary.visit(this@BrowserService,url,view.title.orEmpty())
-                        if(supportedBridge(Uri.parse(url)))view.evaluateJavascript(script,null)
+                        if(supportedBridge(Uri.parse(url)))view.evaluateJavascript(script+"\n;window.__floatingRendering && window.__floatingRendering("+AppearanceSettings.value.deferOldMessages+");",null)
                     };CookieManager.getInstance().flush()
                 }
                 override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){

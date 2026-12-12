@@ -258,6 +258,9 @@ class MainActivity:ComponentActivity() {
     AutomationToggle("Araç çubuğu altta","Adres ve pencere kontrollerini alta taşı.",a.bottomBar){
         AppearanceSettings.save(context,AppearanceSettings.value.copy(bottomBar=it))
     }
+    AutomationToggle("Uzun sohbetleri hafiflet","Eski mesajların ekran dışındaki çizimini ertele; mesajlar silinmez.",a.deferOldMessages){
+        AppearanceSettings.save(context,AppearanceSettings.value.copy(deferOldMessages=it))
+    }
     var size by remember(a.miniSize){mutableFloatStateOf(a.miniSize.toFloat())}
     var opacity by remember(a.miniOpacity){mutableFloatStateOf(a.miniOpacity)}
     Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)){

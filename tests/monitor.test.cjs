@@ -5,13 +5,16 @@ const fs=require('node:fs');
 const source=fs.readFileSync('app/src/main/assets/browser.js','utf8');
 function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=undefined){
  let state='IDLE',now=0,next=1,observer,periodic;
- const timers=new Map(),out=[],mediaErrors=[];
- const el={getClientRects:()=>[{}],innerText:'network error'};
+ const timers=new Map(),out=[],mediaErrors=[],events={};let queries=0,rects=0;
+ const el={getClientRects:()=>{rects++;return [{}]},innerText:'network error'};
  const loc={hostname:'chatgpt.com',href:initialUrl,origin:'https://chatgpt.com'};
  class Anchor{click(){}}
  const w={FloatingBridge:{postMessage:v=>{const o=JSON.parse(v);if(o.kind==='phase')out.push(o.value);if(o.kind==='media-error')mediaErrors.push(o)}}};w.top=w;if(!bridge)delete w.FloatingBridge;
  const ctx={window:w,location:loc,navigator:{mediaDevices},HTMLAnchorElement:Anchor,
-  document:{documentElement:{},addEventListener(){},querySelectorAll(s){
+  Date:{now:()=>now},
+  document:{documentElement:{},addEventListener(name,fn){events[name]=fn},querySelectorAll(s){
+   queries++;
+   if(s==='[data-message-author-role]'&&state==='LONG_REPLY')return Array.from({length:500},(_,i)=>({...el,textContent:'Response '+i,getAttribute:k=>k==='data-message-author-role'?'assistant':null}));
    if(s.includes('stop-button'))return state==='BUSY'?[el]:[];
    if(s==='[role="alert"]')return state==='ERROR'?[el]:[];
    if(s==='[role="dialog"] button')return state==='ACTION'?[{...el,innerText:'Confirm'}]:[];
@@ -27,7 +30,9 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,readReply:()=>w.__floatingReadReply(),prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
+ return{out,loc,mediaErrors,readReply:()=>w.__floatingReadReply(),prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),nativeSnapshot:()=>w.__floatingSnapshot(),counts:()=>({queries,rects}),
+ input(){events.input({target:{closest:()=>true}});observer()},
+ submit(){events.submit()},change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
 test('only confirmed idle after active generation is ready',()=>{
  const f=fixture();assert.deepEqual(f.out,['IDLE']);f.change('BUSY');f.change('UNKNOWN');f.advance(2000);
@@ -265,4 +270,29 @@ test("revoked original Blob works over legacy Base64 and cancellation is honored
 test("uncaptured Blob failure is labeled separately from HTTP failure",async()=>{
  const f=await downloadFixture({binary:true,blob:true,allFail:true});const m=f.metrics.at(-1);
  assert.equal(m.source,"blob-url");assert.equal(m.reason,"blob unavailable");assert.equal(m.requests,1);assert.equal(m.webBytes,0);
+});
+
+test('continuous typing defers expensive scans but observes state within a bound',()=>{
+ const f=fixture(),before=f.counts().queries;
+ for(let i=0;i<12;i++){f.input();f.nativeSnapshot();f.advance(100);}
+ // One title lookup is allowed on the first native snapshot, no full scan.
+ assert.ok(f.counts().queries-before<=1);
+ for(let i=0;i<6;i++){f.input();f.nativeSnapshot();f.advance(100);}
+ assert.ok(f.counts().queries-before>1);
+ f.submit();f.change('BUSY');assert.equal(f.out.at(-1),'BUSY');
+});
+test('long history checks visibility only for the latest matching message',()=>{
+ const f=fixture();const before=f.counts().rects;f.change('LONG_REPLY');
+ assert.ok(f.counts().rects-before<12);
+});
+test('native snapshots reuse the observer result instead of rescanning',()=>{
+ const f=fixture();f.nativeSnapshot();const before=f.counts().queries;
+ for(let i=0;i<30;i++)f.nativeSnapshot();
+ assert.equal(f.counts().queries,before);
+ f.advance(1000);f.nativeSnapshot();assert.ok(f.counts().queries>before);
+});
+test('old-turn rendering uses non-destructive CSS and leaves recent turns live',()=>{
+ assert.match(source,/:nth-last-child\(n\+9 of /);
+ assert.match(source,/content-visibility: auto; contain-intrinsic-block-size: auto 320px/);
+ assert.match(source,/if\(!enabled\)\{renderStyle\?\.remove\(\)/);
 });

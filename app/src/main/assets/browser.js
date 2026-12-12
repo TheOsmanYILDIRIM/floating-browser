@@ -24,14 +24,45 @@
    const visible=e=>!!e&&e.getClientRects().length>0;
    const route=u=>u.replace(/^https?:\/\/[^/]+/,"").split(/[?#]/)[0].replace(/\/$/,"")||"/";
    const all=sel=>Array.from(document.querySelectorAll(sel)).filter(visible);
+   // Input events are used only as a timing signal: no key, text or draft capture.
+   let lastInputAt=-Infinity,lastScanAt=-Infinity;
+   const editorSelector='#prompt-textarea,textarea[name="prompt"],form[data-chatgpt-composer] [contenteditable="true"],[contenteditable="true"].ProseMirror,form [contenteditable="true"][role="textbox"]';
+   const typing=()=>Date.now()-lastInputAt<750&&last!=="BUSY"&&last!=="ACTION"&&!busySeen;
+   function noteInput(event){if(event.target?.closest?.(editorSelector))lastInputAt=Date.now();}
+   for(const name of ["beforeinput","input","compositionstart","compositionend"])document.addEventListener(name,noteInput,true);
+   document.addEventListener("submit",()=>{lastInputAt=-Infinity;},true);
+   document.addEventListener("click",e=>{
+     if(e.target?.closest?.('#composer-submit-button,[data-testid="send-button"],button[aria-label="Send message"],button[aria-label="Gönder"]'))lastInputAt=-Infinity;
+   },true);
+   // Rendering only: preserve React's nodes, network data, selection and all recent turns.
+   // The CSS sibling filter is deliberately narrow and fails closed on unsupported engines.
+   let renderStyle=null;
+   const turns='article[data-testid^="conversation-turn-"],section[data-testid^="conversation-turn-"],article[data-turn-id][data-turn]';
+   const oldTurns=':is('+turns+'):nth-last-child(n+9 of '+turns+'):not(:focus-within)';
+   window.__floatingRendering=enabled=>{
+     if(!enabled){renderStyle?.remove();renderStyle=null;return;}
+     if(renderStyle?.isConnected)return;
+     if(typeof CSS==="undefined"||!CSS.supports("content-visibility","auto")||
+        !CSS.supports("contain-intrinsic-block-size","auto 320px")||!CSS.supports("selector("+oldTurns+")")||
+        !document.createElement||!document.documentElement)return;
+     try{
+       renderStyle=document.createElement("style");
+       renderStyle.textContent=oldTurns+' { content-visibility: auto; contain-intrinsic-block-size: auto 320px; }';
+       (document.head||document.documentElement).appendChild(renderStyle);
+     }catch(_){renderStyle=null;}
+   };
    // Multiple generations of the public conversation DOM coexist.
    const role=e=>e?.getAttribute?.("data-message-author-role")||e?.getAttribute?.("data-message-role")||
      e?.getAttribute?.("data-turn")||({"assistant-message":"assistant","user-message":"user"})[e?.getAttribute?.("data-testid")]||
      e?.querySelector?.('h4[data-conversation-role]')?.getAttribute?.("data-conversation-role");
    function latestMessage(){
      for(const selector of ['[data-message-author-role]','[data-message-role]','[data-testid="assistant-message"],[data-testid="user-message"]','article[data-turn],section[data-turn]','[data-chatgpt-search-unit-key]']){
-       const messages=all(selector).filter(e=>["assistant","user"].includes(role(e)));
-       if(messages.length)return messages[messages.length-1];
+       const messages=document.querySelectorAll(selector);
+       // Avoid forcing layout of every historical message, including deferred turns.
+       for(let i=messages.length-1;i>=0;i--){
+         const e=messages[i];
+         if(["assistant","user"].includes(role(e))&&visible(e))return e;
+       }
      }
      return null;
    }
@@ -50,7 +81,10 @@
      return {signature,terminal};
    }
    function observed(){
-     const labels=e=>[e.getAttribute?.("aria-label"),e.getAttribute?.("title"),e.getAttribute?.("data-testid"),e.innerText].filter(Boolean).join(" ");
+     const labels=e=>{
+       const attrs=[e.getAttribute?.("aria-label"),e.getAttribute?.("title"),e.getAttribute?.("data-testid")].filter(Boolean).join(" ");
+       return attrs+" "+(e.textContent??e.innerText??"");
+     };
      const stop=all('[data-testid="stop-button"],[data-testid="stop-generating-button"],button[aria-label="Stop generating"],button[aria-label="Stop streaming"],button[aria-label="Stop responding"],button[aria-label="Üretimi durdur"],button[aria-label="Yanıtı durdur"]').length>0;
      const composerButtons=all('#composer-submit-button,form[data-chatgpt-composer] button,[data-testid="composer-submit-button"],button[aria-label*="Stop" i],button[aria-label*="durdur" i]');
      const busy=stop||composerButtons.some(e=>/stop[- ](?:button|generating|streaming|responding|response)|(?:^|\s)stop(?:$|\s)|(?:yanıtı|üretimi|oluşturmayı|yanıt vermeyi) durdur|^durdur$/i.test(labels(e)))||
@@ -63,6 +97,7 @@
    function publish(state){if(last!==state){last=state;post({kind:"phase",value:state,url:location.href});}}
    function cancelReady(){if(readyTimer)clearTimeout(readyTimer);readyTimer=0;readySignature="";}
    function scan(){
+     lastScanAt=Date.now();
      if(url!==location.href){
        const changed=route(url)!==route(location.href);
        const sameTurn=busySeen&&(route(url)==="/"||(!/\/c\//.test(route(url))&&/\/c\//.test(route(location.href))));
@@ -102,14 +137,22 @@
      if(!busySeen&&state==="IDLE")baseline=o.signature;
      publish(state);
    }
+   // Native snapshots consume the same observer cache instead of performing duplicate scans.
+   // Explicit quick-send / reply reads still validate synchronously.
+   function scanIfDue(){if(url!==location.href||Date.now()-lastScanAt>=(typing()?1600:900))scan();}
    window.__floatingPhase=()=>{scan();return last||"UNKNOWN";};
-   window.__floatingSnapshot=()=>{
-     scan();
+   let titleRoute="",titleAt=-Infinity,titleLabel="";
+   window.__floatingSnapshot=(renderOld)=>{
+     if(typeof renderOld==="boolean")window.__floatingRendering(renderOld);
+     scanIfDue();
      let title=document.title||"ChatGPT";
      if(/^ChatGPT$/i.test(title.trim())){
-       const active=Array.from(document.querySelectorAll('nav a[href],a[aria-current="page"][href]')).find(a=>route(a.href||"")===route(location.href));
-       const label=(active?.innerText||"").trim();
-       if(label)title=label;
+       if(titleRoute!==location.href||(!typing()&&Date.now()-titleAt>=10000)){
+         titleRoute=location.href;titleAt=Date.now();
+         const active=Array.from(document.querySelectorAll('nav a[href],a[aria-current="page"][href]')).find(a=>route(a.href||"")===route(location.href));
+         titleLabel=(active?.textContent??active?.innerText??"").trim();
+       }
+       if(titleLabel)title=titleLabel;
      }
      return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision};
    };
@@ -207,7 +250,25 @@
      }
      return "WAIT";
    };
-   const start=()=>{new MutationObserver(()=>{if(!timer)timer=setTimeout(()=>{timer=0;scan();},180);}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["aria-label","title","data-testid","disabled","aria-busy","data-stream-active","data-is-streaming","data-turn","data-message-role","data-message-author-role"]});scan();setInterval(scan,2500);};
+   function scheduleScan(){
+     if(timer)return;
+     const run=()=>{
+       timer=0;
+       // Bounded deferral during typing, even under continuous input.
+       // A route change or active response never waits for typing to finish.
+       const left=1600-(Date.now()-lastScanAt);
+       if(url===location.href&&typing()&&left>0){
+         timer=setTimeout(run,Math.min(250,left));return;
+       }
+       scan();
+     };
+     timer=setTimeout(run,180);
+   }
+   const start=()=>{
+     new MutationObserver(scheduleScan).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["aria-label","title","data-testid","disabled","aria-busy","data-stream-active","data-is-streaming","data-turn","data-message-role","data-message-author-role"]});
+     window.__floatingRendering(/* NATIVE_RENDER_OLD */ true);
+     scan();setInterval(scanIfDue,5000);
+   };
    if(document.documentElement)start();else document.addEventListener("DOMContentLoaded",start,{once:true});
  }
  let sequence=0,ackCounter=0;
