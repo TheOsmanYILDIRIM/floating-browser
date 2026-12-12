@@ -29,4 +29,12 @@ class AppearanceTest {
         assertEquals(6f,MediaTransform().zoom(100f,0f,0f).scale,.001f)
         assertEquals(MediaTransform(),zoom.zoom(.5f,30f,-20f).bound(300f,500f,600f,300f))
     }
+    @Test fun compactChromeHasFiveLabeledActionsInEachMode(){
+        val floating=CompactToolbar.actions(Mode.FLOAT)
+        val full=CompactToolbar.actions(Mode.FULL)
+        assertEquals(listOf("Geri","Taşı","Küçült","Büyüt","Menü"),floating.map{it.label})
+        assertEquals(listOf("Geri","Oturum","Küçült","Yüzen","Menü"),full.map{it.label})
+        assertEquals(50,CompactToolbar.HEIGHT)
+        assertEquals(5,floating.distinct().size);assertEquals(5,full.distinct().size)
+    }
 }

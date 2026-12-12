@@ -31,6 +31,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.font.FontWeight
@@ -258,6 +266,7 @@ class BrowserService:Service() {
             override fun dispatchKeyEvent(event:KeyEvent):Boolean {
                 if(event.keyCode==KeyEvent.KEYCODE_BACK && event.action==KeyEvent.ACTION_UP && s.mode!=Mode.MINI && keyboard==0){
                     if(selectionMode!=null||linkMenu!=null)closeContextMenus()
+                    else if(menuOpen)menuOpen=false
                     else if(managerOpen)showManager(false)else if(web.canGoBack())web.goBack()else change(Mode.MINI)
                     return true
                 }
@@ -269,6 +278,7 @@ class BrowserService:Service() {
         private val bubble=ComposeView(overlayContext)
         private val manager=ComposeView(overlayContext)
         private var managerOpen by mutableStateOf(false)
+        private var managerTab by mutableIntStateOf(0)
         private var bottomBar=false
         private var pageEpoch=0L
         private var pollPending=false
@@ -643,7 +653,8 @@ class BrowserService:Service() {
             if(!miniActive)return false
             pendingDockId=id;return true
         }
-        private fun showManager(show:Boolean){
+        private fun showManager(show:Boolean,tab:Int=0){
+            if(show)managerTab=tab
             managerOpen=show
             manager.visibility=if(show&&s.mode!=Mode.MINI)View.VISIBLE else View.GONE
             if(show){closeContextMenus();menuOpen=false;web.clearFocus()}
@@ -1106,63 +1117,133 @@ class BrowserService:Service() {
             }
         }
         @Composable private fun Toolbar(){
-            var address by remember(s.url){mutableStateOf(s.url)}
+            var address by remember{mutableStateOf("")}
             var editing by remember{mutableStateOf(false)}
-            val shape=RoundedCornerShape(15.dp)
-            Column(Modifier.fillMaxWidth().background(Panel)){
-                if(s.progress in 1..99)LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxWidth().height(2.dp))
-                Row(Modifier.fillMaxWidth().height(44.dp).padding(horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
+            var advanced by remember{mutableStateOf(false)}
+            val requester=remember{FocusRequester()}
+            val keyboardController=LocalSoftwareKeyboardController.current
+            LaunchedEffect(s.mode){if(s.mode==Mode.MINI)editing=false}
+            val go={
+                if(address.isNotBlank()){
+                    editing=false;keyboardController?.hide()
+                    web.loadUrl(normalizeUrl(address));web.requestFocus()
+                }
+            }
+            val reload={if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()}
+            BoxWithConstraints(Modifier.fillMaxWidth().background(Panel)){
+                val menuWidth=(maxWidth-8.dp).coerceAtMost(320.dp).coerceAtLeast(1.dp)
+                Column(Modifier.fillMaxWidth()){
+                    Box(Modifier.fillMaxWidth().height(2.dp)){
+                        if(s.progress in 1..99)LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxSize())
+                        else HorizontalDivider(color=Accent.copy(alpha=.16f))
+                    }
                     if(editing){
-                        BasicTextField(value=address,onValueChange={address=it},singleLine=true,
-                            modifier=Modifier.weight(1f).background(Color(0xFF292C33),shape).padding(horizontal=8.dp,vertical=8.dp),
-                            textStyle=MaterialTheme.typography.bodySmall.copy(color=Color.White),cursorBrush=SolidColor(Accent),
-                            keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Go),
-                            keyboardActions=androidx.compose.foundation.text.KeyboardActions(onGo={editing=false;web.loadUrl(normalizeUrl(address));web.requestFocus()}))
-                        Tool("↵"){editing=false;web.loadUrl(normalizeUrl(address));web.requestFocus()}
-                    }else{
-                        Row(Modifier.weight(1f).background(Color(0xFF292C33),shape)
-                            .pointerInput(Unit){detectDragGestures(onDragStart={dragStart()},onDragEnd={dragEnd()},onDragCancel={dragEnd()}){c,a->c.consume();drag(a.x,a.y)}}
-                            .clickable{editing=true}.padding(horizontal=9.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
-                            Box(Modifier.size(7.dp).background(phaseColor(s.phase),CircleShape))
-                            Spacer(Modifier.width(6.dp))
-                            Text(runCatching{Uri.parse(s.url).host}.getOrNull()?:miniTitle(s.title),Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=12.sp,fontWeight=FontWeight.Medium,color=Color(0xFFF0F1F4))
+                        // Address is only visible on explicit request, never in normal chrome.
+                        Row(Modifier.fillMaxWidth().height(CompactToolbar.HEIGHT.dp).padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
+                            BasicTextField(value=address,onValueChange={address=it},singleLine=true,
+                                modifier=Modifier.weight(1f).focusRequester(requester).background(Ink,RoundedCornerShape(10.dp)).padding(10.dp),
+                                textStyle=MaterialTheme.typography.bodySmall.copy(color=Color.White),cursorBrush=SolidColor(Accent),
+                                keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Go),
+                                keyboardActions=androidx.compose.foundation.text.KeyboardActions(onGo={go()}))
+                            TextButton(onClick=go,enabled=address.isNotBlank(),contentPadding=PaddingValues(horizontal=8.dp)){Text("Git")}
+                            TextButton(onClick={editing=false;keyboardController?.hide();web.requestFocus()},contentPadding=PaddingValues(horizontal=6.dp)){Text("İptal",fontSize=11.sp)}
+                        }
+                        LaunchedEffect(Unit){requester.requestFocus();keyboardController?.show()}
+                    }else Row(Modifier.fillMaxWidth().height(CompactToolbar.HEIGHT.dp),verticalAlignment=Alignment.CenterVertically){
+                        for(action in CompactToolbar.actions(s.mode)){
+                            if(action==ChromeAction.MENU){
+                                Box(Modifier.weight(1f),contentAlignment=Alignment.Center){
+                                    ChromeButton(action,Modifier.fillMaxWidth(),active=menuOpen){advanced=false;menuOpen=true}
+                                    DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false},modifier=Modifier.width(menuWidth).heightIn(max=440.dp).background(Panel)){
+                                        if(!advanced){
+                                            MenuHeading("Pencere menüsü")
+                                            // Shared zoom is available immediately, with explicit labels.
+                                            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                                                TextButton(onClick={setPageZoom(s.zoom-10)},enabled=s.zoom>PageZoom.MIN,contentPadding=PaddingValues(8.dp)){Text("−",fontSize=22.sp)}
+                                                Column(Modifier.weight(1f).clickable(onClickLabel="Sayfa ölçeğini sıfırla"){setPageZoom(100)},horizontalAlignment=Alignment.CenterHorizontally){
+                                                    Text("${s.zoom}%",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+                                                    Text("Sayfa ölçeği · Sıfırla",fontSize=10.sp,color=Muted)
+                                                }
+                                                TextButton(onClick={setPageZoom(s.zoom+10)},enabled=s.zoom<PageZoom.MAX,contentPadding=PaddingValues(8.dp)){Text("+",fontSize=22.sp)}
+                                            }
+                                            HorizontalDivider(color=Ink)
+                                            MenuHeading("Sayfa")
+                                            MenuPair("Yenile",{menuOpen=false;reload()},"İleri",{menuOpen=false;if(web.canGoForward())web.goForward()},rightEnabled=web.canGoForward())
+                                            MenuPair("Adres aç",{menuOpen=false;address=s.url;editing=true},"Ana sayfa",{menuOpen=false;change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
+                                            HorizontalDivider(color=Ink)
+                                            MenuHeading("Çalışma alanı")
+                                            MenuPair("Oturumlar",{showManager(true,0)},"İndirmeler",{menuOpen=false;showDownloads()})
+                                            MenuPair("Ayarlar",{showManager(true,1)},"Medya / ekler",{menuOpen=false;change(Mode.MINI);MediaHistory.open(this@BrowserService)})
+                                            DropdownMenuItem(text={Text("Diğer sayfa işlemleri",fontSize=13.sp)},trailingIcon={Text("›",color=Accent,fontSize=20.sp)},onClick={advanced=true})
+                                            HorizontalDivider(color=Ink)
+                                            DropdownMenuItem(text={Text("Pencereyi kapat",color=Color(0xFFFFA0A7),fontSize=13.sp)},onClick={menuOpen=false;remove(this@BrowserWindow)})
+                                        }else{
+                                            DropdownMenuItem(text={Text("‹  Ana menü",color=Accent,fontWeight=FontWeight.Medium)},onClick={advanced=false})
+                                            HorizontalDivider(color=Ink)
+                                            MenuHeading("Sayfa işlemleri")
+                                            val favorite=PageLibrary.favorites.any{it.url==s.url}
+                                            DropdownMenuItem(text={Text(if(favorite)"Favorilerden çıkar" else "Favorilere ekle")},enabled=LibraryPolicy.recordable(s.url),
+                                                onClick={menuOpen=false;PageLibrary.toggleFavorite(this@BrowserService,s.url,s.title)})
+                                            DropdownMenuItem(text={Text(if(archiveSaving)"Kaydediliyor…" else "Çevrimdışı kaydet")},enabled=!archiveSaving&&LibraryPolicy.recordable(s.url),onClick={menuOpen=false;saveCurrentPage()})
+                                            DropdownMenuItem(text={Text("Sayfa kitaplığı")},onClick={showManager(true,2)})
+                                            DropdownMenuItem(text={Text("Harici tarayıcıda aç")},onClick={menuOpen=false;openExternal(s.url)})
+                                            DropdownMenuItem(text={Text("Masaüstü görünümü")},trailingIcon={Text(if(s.desktop)"Açık" else "Kapalı",color=Muted,fontSize=12.sp)},
+                                                onClick={menuOpen=false;s.desktop=!s.desktop;applyDesktop(web);web.reload();BrowserState.store(this@BrowserService)})
+                                        }
+                                    }
+                                }
+                            }else if(action==ChromeAction.MOVE){
+                                ChromeButton(action,Modifier.weight(1f).semantics{contentDescription="Taşı: pencereyi sürükle"}
+                                    .pointerInput(Unit){detectDragGestures(onDragStart={dragStart()},onDragEnd={dragEnd()},onDragCancel={dragEnd()}){c,a->c.consume();drag(a.x,a.y)}},
+                                    dragOnly=true){}
+                            }else ChromeButton(action,Modifier.weight(1f)){
+                                when(action){
+                                    ChromeAction.BACK->if(web.canGoBack())web.goBack()
+                                    ChromeAction.SESSIONS->showManager(true,0)
+                                    ChromeAction.MINIMIZE->change(Mode.MINI)
+                                    ChromeAction.EXPAND,ChromeAction.FLOAT->change(if(s.mode==Mode.FULL)Mode.FLOAT else Mode.FULL)
+                                    else->Unit
+                                }
+                            }
                         }
                     }
-                    Tool("−","Küçült"){change(Mode.MINI)}
-                    Tool("□","Tam ekran / yüzen"){change(if(s.mode==Mode.FULL)Mode.FLOAT else Mode.FULL)}
-                    Tool("×","Pencereyi kapat"){remove(this@BrowserWindow)}
                 }
-                Row(Modifier.fillMaxWidth().height(46.dp).padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically){
-                    Tool("‹","Geri",Modifier.weight(1f)){if(web.canGoBack())web.goBack()}
-                    Tool("›","İleri",Modifier.weight(1f)){if(web.canGoForward())web.goForward()}
-                    Tool("↻","Yenile",Modifier.weight(1f)){if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()}
-                    Tool("▣","Oturumlar",Modifier.weight(1f)){showManager(!managerOpen)}
-                    Tool("↓","İndirmeler",Modifier.weight(1f)){showDownloads()}
-                    Box(Modifier.weight(1f),contentAlignment=Alignment.Center){Tool("⋯","Diğer seçenekler"){menuOpen=true};DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false}){
-                        Row(Modifier.width(236.dp).padding(horizontal=10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
-                            TextButton(onClick={setPageZoom(s.zoom-10)},enabled=s.zoom>PageZoom.MIN){Text("−",fontSize=22.sp)}
-                            Column(Modifier.weight(1f).clickable{setPageZoom(100)},horizontalAlignment=Alignment.CenterHorizontally){
-                                Text("${s.zoom}%",fontWeight=FontWeight.SemiBold)
-                                Text("Sıfırla",fontSize=10.sp,color=Accent)
-                            }
-                            TextButton(onClick={setPageZoom(s.zoom+10)},enabled=s.zoom<PageZoom.MAX){Text("+",fontSize=22.sp)}
+            }
+        }
+        @Composable private fun MenuHeading(title:String){
+            Text(title,color=Accent,fontSize=11.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.fillMaxWidth().padding(start=16.dp,top=8.dp,bottom=3.dp))
+        }
+        @Composable private fun MenuPair(left:String,onLeft:()->Unit,right:String,onRight:()->Unit,rightEnabled:Boolean=true){
+            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                TextButton(onClick=onLeft,modifier=Modifier.weight(1f).heightIn(min=44.dp),contentPadding=PaddingValues(6.dp)){Text(left,fontSize=13.sp,textAlign=TextAlign.Center)}
+                TextButton(onClick=onRight,enabled=rightEnabled,modifier=Modifier.weight(1f).heightIn(min=44.dp),contentPadding=PaddingValues(6.dp)){Text(right,fontSize=13.sp,textAlign=TextAlign.Center)}
+            }
+        }
+        @Composable private fun ChromeButton(action:ChromeAction,modifier:Modifier,active:Boolean=false,dragOnly:Boolean=false,onClick:()->Unit){
+            val shape=RoundedCornerShape(10.dp)
+            val base=modifier.fillMaxHeight().padding(horizontal=1.dp,vertical=3.dp).background(if(active)PrimaryFill else Color.Transparent,shape)
+            val touch=if(dragOnly)base else base.clickable(onClickLabel=action.label,onClick=onClick)
+            Column(touch,horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                val tint=if(active)Color.White else Accent
+                Canvas(Modifier.size(17.dp)){
+                    val k=size.minDimension/24f;val sw=1.9f*k
+                    fun line(x1:Float,y1:Float,x2:Float,y2:Float)=drawLine(tint,Offset(x1*k,y1*k),Offset(x2*k,y2*k),sw,StrokeCap.Round)
+                    fun box(x:Float,y:Float,w:Float,h:Float)=drawRect(tint,Offset(x*k,y*k),androidx.compose.ui.geometry.Size(w*k,h*k),style=Stroke(sw))
+                    when(action){
+                        ChromeAction.BACK->{line(17f,5f,8f,12f);line(8f,12f,17f,19f)}
+                        ChromeAction.MOVE->{
+                            line(3f,12f,21f,12f);line(12f,3f,12f,21f)
+                            line(3f,12f,6f,9f);line(3f,12f,6f,15f);line(21f,12f,18f,9f);line(21f,12f,18f,15f)
+                            line(12f,3f,9f,6f);line(12f,3f,15f,6f);line(12f,21f,9f,18f);line(12f,21f,15f,18f)
                         }
-                        HorizontalDivider()
-                        DropdownMenuItem(text={Text("Ana sayfa")},onClick={menuOpen=false;change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
-                        val favorite=PageLibrary.favorites.any{it.url==s.url}
-                        DropdownMenuItem(text={Text(if(favorite)"★ Favorilerden çıkar" else "☆ Favorilere ekle")},enabled=LibraryPolicy.recordable(s.url),
-                            onClick={menuOpen=false;PageLibrary.toggleFavorite(this@BrowserService,s.url,s.title)})
-                        DropdownMenuItem(text={Text(if(archiveSaving)"Kaydediliyor…" else "Sayfayı çevrimdışı kaydet")},enabled=!archiveSaving&&LibraryPolicy.recordable(s.url),onClick={menuOpen=false;saveCurrentPage()})
-                        DropdownMenuItem(text={Text("İndirmeler")},onClick={menuOpen=false;showDownloads()})
-                        DropdownMenuItem(text={Text("Medya / ekler")},onClick={menuOpen=false;change(Mode.MINI);MediaHistory.open(this@BrowserService)})
-                        DropdownMenuItem(text={Text("Tarayıcıda aç")},onClick={menuOpen=false;openExternal(s.url)})
-                        DropdownMenuItem(text={Text("Yenile")},onClick={menuOpen=false;if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()})
-                        DropdownMenuItem(text={Text(if(s.mode==Mode.FULL)"Yüzen pencere" else "Tam ekran")},onClick={menuOpen=false;change(if(s.mode==Mode.FULL)Mode.FLOAT else Mode.FULL)})
-                        DropdownMenuItem(text={Text("Masaüstü: "+if(s.desktop)"açık" else "kapalı")},onClick={menuOpen=false;s.desktop=!s.desktop;applyDesktop(web);web.reload();BrowserState.store(this@BrowserService)})
-                        HorizontalDivider()
-                        DropdownMenuItem(text={Text("Pencereyi kapat",color=Color(0xFFFF8189))},onClick={menuOpen=false;remove(this@BrowserWindow)})
-                    }}
+                        ChromeAction.MINIMIZE->line(5f,17f,19f,17f)
+                        ChromeAction.EXPAND->{line(4f,10f,4f,4f);line(4f,4f,10f,4f);line(14f,4f,20f,4f);line(20f,4f,20f,10f);line(20f,14f,20f,20f);line(20f,20f,14f,20f);line(10f,20f,4f,20f);line(4f,20f,4f,14f)}
+                        ChromeAction.FLOAT->{box(3f,3f,18f,18f);box(10f,11f,8f,7f)}
+                        ChromeAction.SESSIONS->{box(3f,3f,13f,13f);line(8f,21f,21f,21f);line(21f,21f,21f,8f)}
+                        ChromeAction.MENU->{for(x in listOf(5f,12f,19f))drawCircle(tint,1.6f*k,Offset(x*k,12f*k))}
+                    }
                 }
+                Text(action.label,fontSize=10.sp,fontWeight=FontWeight.Medium,color=if(active)Color.White else Color(0xFFE8E5F0),maxLines=1,overflow=TextOverflow.Ellipsis)
             }
         }
         @Composable private fun ManagerPanel(){
@@ -1174,7 +1255,7 @@ class BrowserService:Service() {
                             Text("${BrowserState.sessions.size} açık pencere",fontSize=11.sp,color=Color(0xFF9C9FA8))
                         }
                     }
-                    var tab by remember{mutableIntStateOf(0)}
+                    val tab=managerTab
                     if(tab==2)LibraryPanel(this@BrowserService,Modifier.weight(1f),
                         onOpen={showManager(false);openLibraryLink(it)},
                         onArchive={id->showManager(false);change(Mode.MINI);PageLibrary.openArchive(this@BrowserService,id)})
@@ -1220,17 +1301,25 @@ class BrowserService:Service() {
                     }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                            FilterChip(selected=tab==0,onClick={tab=0},label={Text("Oturumlar")})
-                            FilterChip(selected=tab==1,onClick={tab=1},label={Text("Ayarlar")})
-                            FilterChip(selected=tab==2,onClick={tab=2},label={Text("Kitaplık")})
+                            FilterChip(selected=tab==0,onClick={managerTab=0},label={Text("Oturumlar")})
+                            FilterChip(selected=tab==1,onClick={managerTab=1},label={Text("Ayarlar")})
+                            FilterChip(selected=tab==2,onClick={managerTab=2},label={Text("Kitaplık")})
                         }
                         TextButton(onClick={showManager(false)}){Text("Bitti")}
                     }
                 }
             }
         }
-        @Composable private fun Tool(symbol:String,label:String=symbol,modifier:Modifier=Modifier.width(36.dp),action:()->Unit){
-            Box(modifier.height(44.dp).clickable(onClickLabel=label,onClick=action),contentAlignment=Alignment.Center){Text(symbol,fontSize=23.sp,color=Accent)}
-        }
+
     }
+}
+
+internal enum class ChromeAction(val label:String){
+    BACK("Geri"),MOVE("Taşı"),SESSIONS("Oturum"),MINIMIZE("Küçült"),EXPAND("Büyüt"),FLOAT("Yüzen"),MENU("Menü")
+}
+internal object CompactToolbar{
+    const val HEIGHT=50
+    fun actions(mode:Mode):List<ChromeAction> = listOf(
+        ChromeAction.BACK,if(mode==Mode.FULL)ChromeAction.SESSIONS else ChromeAction.MOVE,
+        ChromeAction.MINIMIZE,if(mode==Mode.FULL)ChromeAction.FLOAT else ChromeAction.EXPAND,ChromeAction.MENU)
 }
