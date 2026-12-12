@@ -12,6 +12,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,20 +27,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-val Ink=Color(0xFF101113)
-val Panel=Color(0xFF1C1E23)
-val Accent=Color(0xFFA9BDEB)
+val Ink=Color(0xFF10121A)
+val Panel=Color(0xFF1D2130)
+val Accent=Color(0xFFB7A5FF)
+val Muted=Color(0xFFA0A5B6)
+val PrimaryFill=Color(0xFF6651B9)
 fun phaseColor(p:Phase)=when(p) {
     Phase.BUSY -> Color(0xFF88AEFF);Phase.READY -> Color(0xFF6DE1B5);Phase.ACTION -> Color(0xFFF2C47B)
     Phase.ERROR -> Color(0xFFFF8189);else -> Color(0xFF8C909A)
 }
 @Composable fun FloatTheme(content:@Composable ()->Unit) {
     MaterialTheme(colorScheme=darkColorScheme(primary=Accent,background=Ink,surface=Panel,onSurface=Color(0xFFF2F2F5),
-        onBackground=Color(0xFFF2F2F5),secondary=Color(0xFFAFB2BE)),content=content)
+        onBackground=Color(0xFFF2F2F5),secondary=Muted,primaryContainer=PrimaryFill,onPrimaryContainer=Color.White,surfaceVariant=Color(0xFF292E40),onSurfaceVariant=Muted),content=content)
 }
 class MainActivity:ComponentActivity() {
     private var allowed by mutableStateOf(false)
     private var pending:String?=null
+    private var stored by mutableStateOf<List<Session>>(emptyList())
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         AutomationSettings.load(this)
@@ -46,116 +51,151 @@ class MainActivity:ComponentActivity() {
         AppearanceSettings.load(this)
         PageLibrary.load(this)
         pending=intent.dataString
+        stored=BrowserState.resumeCandidates(this)
         setContent { FloatTheme {
-            var address by remember { mutableStateOf("https://chatgpt.com/") }
-            var library by remember{mutableStateOf<String?>(null)}
-            androidx.activity.compose.BackHandler(library!=null){library=null}
-            Surface(color=Ink,modifier=Modifier.fillMaxSize()) {
-                if(library!=null){
-                    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)){
-                        Row(verticalAlignment=Alignment.CenterVertically){
-                            TextButton(onClick={library=null}){Text("‹ Ana menü")}
-                            Text("Kitaplık",fontSize=20.sp,fontWeight=FontWeight.SemiBold)
-                        }
-                        LibraryPanel(this@MainActivity,Modifier.weight(1f),initial=library?:"Favoriler",
-                            onOpen={url->if(allowed){dispatch("library",url);moveTaskToBack(true)}else open(url)},
-                            onArchive={PageLibrary.openArchive(this@MainActivity,it)})
+            var address by rememberSaveable{mutableStateOf("")}
+            var page by rememberSaveable{mutableStateOf("Ana sayfa")}
+            val tabs=listOf("Ana sayfa" to "⌂","Favoriler" to "☆","Oturumlar" to "▣","İndirmeler" to "↓","Ayarlar" to "⚙")
+            val live=orderedSessions(BrowserState.sessions.toList())
+            val recent=if(live.isNotEmpty())live else stored
+            val ctx=this@MainActivity
+            androidx.activity.compose.BackHandler(page!="Ana sayfa"){page="Ana sayfa"}
+            Scaffold(containerColor=Ink,bottomBar={
+                NavigationBar(containerColor=Panel){
+                    tabs.forEach{(name,symbol)->
+                        NavigationBarItem(selected=page==name,onClick={if(name=="İndirmeler")DownloadCenter.open(ctx)else page=name},
+                            icon={Text(symbol,fontSize=23.sp)},label={Text(name,fontSize=10.sp,maxLines=1)},
+                            colors=NavigationBarItemDefaults.colors(indicatorColor=PrimaryFill,selectedIconColor=Color.White,selectedTextColor=Accent))
                     }
-                }else LazyColumn(contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp),
-                    modifier=Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
-                    item {
-                        Text("FLOATING",fontSize=11.sp,letterSpacing=3.sp,color=Accent,fontWeight=FontWeight.SemiBold)
-                        Spacer(Modifier.height(8.dp))
-                        Text("Çalışma alanı",style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.SemiBold)
-                        Text("Sohbetlerin yanında kalsın.",color=Color(0xFF9C9FA8),fontSize=14.sp)
-                    }
-                    item {
-                        if(!allowed) ElevatedCard(onClick={ requestOverlay() }) {
-                            Column(Modifier.padding(16.dp)){Text("Yüzen pencere izni",fontWeight=FontWeight.SemiBold)
-                                Text("Diğer uygulamaların üzerinde çalışmak için etkinleştir.",fontSize=13.sp)}
-                        }
-                        OutlinedTextField(address,{address=it},singleLine=true,label={Text("Adres veya arama")},modifier=Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(8.dp))
-                        Button(onClick={open(normalizeUrl(address))},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp)){
-                            Text("Yeni pencere",Modifier.padding(vertical=5.dp))
-                        }
-                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            AssistChip(onClick={open("https://chatgpt.com/")},label={Text("ChatGPT")})
-                            AssistChip(onClick={open("https://colab.research.google.com/")},label={Text("Colab")})
-                            AssistChip(onClick={open("https://github.com/")},label={Text("GitHub")})
-                        }
-                    }
-                    item {
-                        Text("KİTAPLIK",fontSize=11.sp,letterSpacing=2.sp,color=Color(0xFF9C9FA8))
-                        OutlinedButton(onClick={DownloadCenter.open(this@MainActivity)},modifier=Modifier.fillMaxWidth()){Text("↓ İndirmeler")}
-                        Surface(shape=RoundedCornerShape(16.dp),color=Panel){
-                            Column {
-                                listOf("Favoriler" to "★","Kayıtlı sayfalar" to "▤","Geçmiş" to "◷").forEachIndexed{i,(label,symbol)->
-                                    if(i>0)HorizontalDivider(Modifier.padding(horizontal=14.dp),color=Color(0xFF33353B))
-                                    Row(Modifier.fillMaxWidth().clickable{library=label}.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
-                                        Text(symbol,color=Accent,fontSize=20.sp)
-                                        Spacer(Modifier.width(12.dp))
-                                        Text(label,Modifier.weight(1f),fontWeight=FontWeight.Medium)
-                                        Text("›",color=Accent,fontSize=20.sp)
+                }
+            }){insets->
+                Column(Modifier.fillMaxSize().padding(insets).imePadding().padding(horizontal=16.dp)){
+                    when(page){
+                        "Ana sayfa"->LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(top=20.dp,bottom=16.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
+                            item{
+                                Text("FLOATING BROWSER",color=Accent,fontSize=11.sp,letterSpacing=2.sp,fontWeight=FontWeight.SemiBold)
+                                Text("Çalışma alanın",fontSize=29.sp,fontWeight=FontWeight.SemiBold)
+                                Text("Kaldığın yerden devam et.",color=Muted,fontSize=14.sp)
+                            }
+                            if(!allowed)item{
+                                Surface(color=Panel,shape=RoundedCornerShape(18.dp),onClick={requestOverlay()}){
+                                    Column(Modifier.fillMaxWidth().padding(16.dp)){Text("Yüzen pencere izni gerekli",fontWeight=FontWeight.SemiBold);Text("Etkinleştirmek için dokun",color=Accent,fontSize=13.sp)}
+                                }
+                            }
+                            item{
+                                Text("SON OTURUM",color=Muted,fontSize=11.sp,letterSpacing=1.5.sp)
+                                Spacer(Modifier.height(8.dp))
+                                val last=recent.firstOrNull()
+                                Surface(color=Panel,shape=RoundedCornerShape(20.dp),modifier=Modifier.fillMaxWidth()){
+                                    Column(Modifier.padding(16.dp)){
+                                        Text(last?.let{miniTitle(it.title)}?:"Henüz oturum yok",fontSize=19.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                        Text(if(last==null)"İlk pencereni aç" else "${recent.size} pencere · "+(if(live.isNotEmpty())"Canlı oturum" else "Kayıtlı oturum"),color=Muted,fontSize=13.sp)
+                                        Spacer(Modifier.height(12.dp))
+                                        Button(onClick={if(last!=null)resumeWorkspace()else open("https://chatgpt.com/")},modifier=Modifier.fillMaxWidth(),
+                                            colors=ButtonDefaults.buttonColors(containerColor=PrimaryFill,contentColor=Color.White),shape=RoundedCornerShape(14.dp)){
+                                            Text(if(last!=null)"▶ Kaldığın yerden devam et" else "+ ChatGPT'yi aç")
+                                        }
                                     }
                                 }
-                                HorizontalDivider(Modifier.padding(horizontal=14.dp),color=Color(0xFF33353B))
-                                Row(Modifier.fillMaxWidth().clickable{MediaHistory.open(this@MainActivity)}.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
-                                    Text("▶",color=Accent,fontSize=20.sp);Spacer(Modifier.width(12.dp))
-                                    Text("Medya / ekler",Modifier.weight(1f),fontWeight=FontWeight.Medium)
-                                    Text("›",color=Accent,fontSize=20.sp)
+                            }
+                            item{
+                                Text("YENİ PENCERE",color=Muted,fontSize=11.sp,letterSpacing=1.5.sp)
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(address,{address=it},singleLine=true,placeholder={Text("Adres gir veya ara")},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp),
+                                    keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Go),
+                                    keyboardActions=androidx.compose.foundation.text.KeyboardActions(onGo={open(normalizeUrl(address.ifBlank{"https://chatgpt.com/"}))}))
+                                Spacer(Modifier.height(8.dp))
+                                Button(onClick={open(normalizeUrl(address.ifBlank{"https://chatgpt.com/"}))},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp)){Text("+ Yeni yüzen pencere")}
+                            }
+                            item{
+                                Row(verticalAlignment=Alignment.CenterVertically){Text("Hızlı erişim",fontSize=19.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f));TextButton(onClick={page="Favoriler"}){Text("Tümü ›")}}
+                                val shortcuts=if(PageLibrary.favorites.isNotEmpty())PageLibrary.favorites.take(4).map{it.title to it.url}
+                                    else listOf("ChatGPT" to "https://chatgpt.com/","GitHub" to "https://github.com/","Colab" to "https://colab.research.google.com/","Drive" to "https://drive.google.com/")
+                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                    shortcuts.forEach{(label,url)->
+                                        Surface(onClick={openLibrary(url)},modifier=Modifier.weight(1f),shape=RoundedCornerShape(15.dp),color=Panel){
+                                            Column(Modifier.padding(vertical=12.dp,horizontal=3.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                                                Text(label.take(1).uppercase(),color=Accent,fontWeight=FontWeight.Bold,fontSize=24.sp)
+                                                Text(label,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=11.sp)
+                                            }
+                                        }
+                                    }
                                 }
-                                TextButton(onClick={
-                                    val url=normalizeUrl(address)
-                                    if(LibraryPolicy.recordable(url))PageLibrary.toggleFavorite(this@MainActivity,url,url)
-                                }){Text("Adres kutusundaki sayfayı favorile")}
+                            }
+                            item{
+                                Text("Araçlar",fontSize=19.sp,fontWeight=FontWeight.SemiBold)
+                                Spacer(Modifier.height(8.dp))
+                                Surface(color=Panel,shape=RoundedCornerShape(18.dp)){
+                                    Column{
+                                        WorkspaceLink("◷","Geçmiş","Son ziyaret edilen sayfalar"){page="Geçmiş"}
+                                        HorizontalDivider(color=Ink)
+                                        WorkspaceLink("▤","Kayıtlı sayfalar","Çevrimdışı arşiv"){page="Kayıtlı sayfalar"}
+                                        HorizontalDivider(color=Ink)
+                                        WorkspaceLink("▶","Medya ve ekler","Görsel, video ve ses"){MediaHistory.open(ctx)}
+                                    }
+                                }
                             }
                         }
-                    }
-                    item {
-                        Text("PENCERE AYARLARI",fontSize=11.sp,letterSpacing=2.sp,color=Color(0xFF9C9FA8))
-                        Spacer(Modifier.height(10.dp))
-                        Surface(shape=RoundedCornerShape(20.dp),color=Panel) {
-                            Column {
-                                val a=AutomationSettings.value
-                                AutomationToggle("Dışarı dokununca küçült","Pencereyi mini konumuna döndür.",a.minimizeOutside) {
-                                    AutomationSettings.save(this@MainActivity,a.copy(minimizeOutside=it))
+                        "Favoriler","Geçmiş","Kayıtlı sayfalar"->{
+                            WorkspaceHeading(page,if(page=="Favoriler")"Kaydettiğin bağlantılar" else "Sayfa kitaplığı")
+                            if(page=="Favoriler"){
+                                var adding by remember{mutableStateOf(false)}
+                                var link by remember{mutableStateOf("")}
+                                if(adding){
+                                    OutlinedTextField(link,{link=it},label={Text("Bağlantı")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                                    Row{TextButton(onClick={adding=false;link=""}){Text("İptal")};Button(onClick={
+                                        val url=normalizeUrl(link)
+                                        if(LibraryPolicy.recordable(url)&&PageLibrary.favorites.none{it.url==url})PageLibrary.toggleFavorite(ctx,url,url)
+                                        adding=false;link=""
+                                    },enabled=link.isNotBlank()){Text("Kaydet")}}
+                                }else OutlinedButton(onClick={adding=true},modifier=Modifier.fillMaxWidth()){Text("+ Bağlantı ekle")}
+                            }
+                            LibraryPanel(ctx,Modifier.weight(1f),initial=page,fixedTab=true,onOpen={openLibrary(it)},onArchive={PageLibrary.openArchive(ctx,it)})
+                        }
+                        "Oturumlar"->LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                            item{WorkspaceHeading("Oturumlar","${live.size} canlı pencere · ${if(live.isEmpty())stored.size else 0} geri yüklenebilir")}
+                            item{Button(onClick={resumeWorkspace()},enabled=recent.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("▶ Son oturumu aç")}}
+                            if(recent.isEmpty())item{Text("Henüz kayıtlı oturum yok.",color=Muted)}
+                            items(recent,key={it.id}){s->
+                                Surface(color=Panel,shape=RoundedCornerShape(16.dp)){
+                                    Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically){
+                                        Column(Modifier.weight(1f).clickable{resumeWorkspace(s.id)}){
+                                            Text(miniTitle(s.title),maxLines=2,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium)
+                                            Text(s.url,color=Muted,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                            Text(if(live.isEmpty())"Kayıtlı" else s.phase.label,color=if(live.isEmpty())Accent else phaseColor(s.phase),fontSize=12.sp)
+                                        }
+                                        TextButton(onClick={resumeWorkspace(s.id)}){Text("Aç")}
+                                        if(live.isNotEmpty())TextButton(onClick={dispatch("close",id=s.id)}){Text("×")}
+                                    }
                                 }
-                                HorizontalDivider(Modifier.padding(horizontal=16.dp),color=Color(0xFF33353B))
-                                ReplyControls(this@MainActivity)
-                                HorizontalDivider(Modifier.padding(horizontal=16.dp),color=Color(0xFF33353B))
-                                AppearanceControls(this@MainActivity)
-                                HorizontalDivider(Modifier.padding(horizontal=16.dp),color=Color(0xFF33353B))
-                                Column(Modifier.padding(16.dp)){
-                                    Text("Mikrofon ve kamera",fontWeight=FontWeight.Medium,fontSize=14.sp)
-                                    Text("Siteye özel tek seferlik veya kalıcı izin.",fontSize=12.sp,color=Color.Gray)
-                                    TextButton(onClick={
-                                        RememberedMedia.clear(this@MainActivity)
-                                        Toast.makeText(this@MainActivity,"Hatırlanan izinler silindi. Açık sayfayı yenile.",Toast.LENGTH_LONG).show()
-                                    }){Text("Hatırlanan site izinlerini temizle")}
+                            }
+                            item{OutlinedButton(onClick={open("https://chatgpt.com/")},modifier=Modifier.fillMaxWidth()){Text("+ Yeni pencere")}}
+                            if(live.isNotEmpty())item{
+                                OutlinedButton(onClick={BrowserState.saveWorkspace(ctx);stored=BrowserState.resumeCandidates(ctx);Toast.makeText(ctx,"Oturum kaydedildi",Toast.LENGTH_SHORT).show()},modifier=Modifier.fillMaxWidth()){Text("Oturumu kaydet")}
+                                TextButton(onClick={BrowserState.saveWorkspace(ctx);stored=BrowserState.resumeCandidates(ctx);dispatch("stop")}){Text("Kaydet ve tümünü kapat")}
+                            }
+                        }
+                        "Ayarlar"->LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                            item{WorkspaceHeading("Ayarlar","Tüm pencerelerde ortak tercihler")}
+                            item{SettingsCard("Pencere ve görünüm"){AppearanceControls(ctx)}}
+                            item{SettingsCard("Davranış ve hızlı yanıt"){
+                                val a=AutomationSettings.value
+                                AutomationToggle("Dışarı dokununca küçült","Pencereyi mini konumuna döndür.",a.minimizeOutside){AutomationSettings.save(ctx,a.copy(minimizeOutside=it))}
+                                HorizontalDivider(color=Ink)
+                                ReplyControls(ctx)
+                            }}
+                            item{SettingsCard("Gizlilik ve izinler"){
+                                Column(Modifier.padding(12.dp)){
+                                    Text("Mikrofon ve kamera",fontWeight=FontWeight.Medium)
+                                    Text("Siteye özel tek seferlik veya kalıcı izin.",color=Muted,fontSize=12.sp)
+                                    TextButton(onClick={RememberedMedia.clear(ctx);Toast.makeText(ctx,"Hatırlanan izinler silindi. Açık sayfayı yenile.",Toast.LENGTH_LONG).show()}){Text("Hatırlanan izinleri temizle")}
                                     TextButton(onClick={startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+packageName)))}){Text("Android uygulama izinleri")}
                                 }
-                            }
-                        }
-                    }
-                    item { Text("AKTİF OTURUMLAR",fontSize=11.sp,letterSpacing=2.sp,color=Color(0xFF9C9FA8)) }
-                    if(BrowserState.sessions.isEmpty()) item { Text("Henüz açık pencere yok.",color=Color.Gray) }
-                    items(BrowserState.sessions,key={it.id}) { s ->
-                        Surface(shape=RoundedCornerShape(20.dp),color=Panel,modifier=Modifier.fillMaxWidth().clickable{
-                            dispatch("expand",id=s.id);moveTaskToBack(true)
-                        }) {
-                            Row(Modifier.padding(16.dp),verticalAlignment=Alignment.CenterVertically) {
-                                Box(Modifier.size(10.dp).background(phaseColor(s.phase),RoundedCornerShape(5.dp)))
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)){Text(s.title,maxLines=1,fontWeight=FontWeight.Medium);Text(s.phase.label,color=phaseColor(s.phase),fontSize=12.sp)}
-                                TextButton(onClick={dispatch("close",id=s.id)}) { Text("Kapat") }
-                            }
-                        }
-                    }
-                    item {
-                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick={if(allowed){dispatch("restore");moveTaskToBack(true)}else requestOverlay()}){Text("Oturumları aç")}
-                            TextButton(onClick={if(BrowserState.sessions.isNotEmpty())dispatch("stop")}){Text("Tümünü kapat")}
+                            }}
+                            item{SettingsCard("İndirme ve medya"){
+                                WorkspaceLink("↓","İndirmeler","Aktarım ve hata tanılama"){DownloadCenter.open(ctx)}
+                                WorkspaceLink("▶","Medya ve ekler","Görüntüleyici ve dosya seçici"){MediaHistory.open(ctx)}
+                            }}
                         }
                     }
                 }
@@ -166,15 +206,42 @@ class MainActivity:ComponentActivity() {
         if(Build.VERSION.SDK_INT<=28 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),3)
     }
-    override fun onResume(){super.onResume();allowed=Settings.canDrawOverlays(this);if(allowed)pending?.let{pending=null;open(normalizeUrl(it))}}
+    override fun onResume(){super.onResume();stored=BrowserState.resumeCandidates(this);allowed=Settings.canDrawOverlays(this);if(allowed)pending?.let{pending=null;open(normalizeUrl(it))}}
     override fun onNewIntent(intent:Intent){super.onNewIntent(intent);intent.dataString?.let{open(normalizeUrl(it))}}
     private fun requestOverlay(){startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+packageName)))}
     private fun open(url:String){if(!Settings.canDrawOverlays(this)){pending=url;requestOverlay();return};dispatch("open",url);moveTaskToBack(true)}
+    private fun resumeWorkspace(id:String?=null){
+        if(!Settings.canDrawOverlays(this)){requestOverlay();return}
+        dispatch("resume",id=id);moveTaskToBack(true)
+    }
+    private fun openLibrary(url:String){
+        if(!Settings.canDrawOverlays(this)){open(url);return}
+        dispatch("library",url);moveTaskToBack(true)
+    }
     private fun dispatch(action:String,url:String?=null,id:String?=null){
         startForegroundService(Intent(this,BrowserService::class.java).setAction(action).putExtra("url",url).putExtra("id",id))
     }
 }
 
+@Composable private fun WorkspaceHeading(title:String,subtitle:String){
+    Column(Modifier.fillMaxWidth().padding(vertical=14.dp)){
+        Text(title,fontSize=26.sp,fontWeight=FontWeight.SemiBold)
+        Text(subtitle,color=Muted,fontSize=13.sp)
+    }
+}
+@Composable private fun WorkspaceLink(symbol:String,title:String,subtitle:String,action:()->Unit){
+    Row(Modifier.fillMaxWidth().clickable(onClick=action).padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+        Box(Modifier.size(40.dp).background(PrimaryFill.copy(alpha=.25f),RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center){Text(symbol,color=Accent,fontSize=22.sp)}
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)){Text(title,fontWeight=FontWeight.Medium);Text(subtitle,color=Muted,fontSize=12.sp)}
+        Text("›",color=Accent,fontSize=22.sp)
+    }
+}
+@Composable private fun SettingsCard(title:String,content:@Composable ()->Unit){
+    Surface(color=Panel,shape=RoundedCornerShape(18.dp),modifier=Modifier.fillMaxWidth()){
+        Column{Text(title,fontWeight=FontWeight.SemiBold,color=Accent,modifier=Modifier.padding(16.dp));HorizontalDivider(color=Ink);content()}
+    }
+}
 @Composable internal fun AutomationToggle(title:String,description:String,checked:Boolean,onChange:(Boolean)->Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {

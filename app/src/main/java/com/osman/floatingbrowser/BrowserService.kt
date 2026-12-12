@@ -180,9 +180,14 @@ class BrowserService:Service() {
             "library"->{if(windows.isEmpty())restoreWindows()
                 intent.getStringExtra("url")?.let(::openLibraryLink)}
             "restore"->if(windows.isEmpty())restoreWindows()
+            "resume"->{
+                if(windows.isEmpty())restoreWindows(BrowserState.resumeCandidates(this))
+                val target=intent.getStringExtra("id")?.takeIf{windows.containsKey(it)}?:recent().firstOrNull()?.id
+                target?.let{selectWindow(it)}
+            }
             "expand"->intent.getStringExtra("id")?.let(::selectWindow)
             "close"->windows[intent.getStringExtra("id")]?.let{remove(it)}
-            "stop"->{windows.values.toList().forEach{remove(it)};stopSelf()}
+            "stop"->{BrowserState.saveWorkspace(this);windows.values.toList().forEach{remove(it)};stopSelf()}
             else -> if(windows.isEmpty())restoreWindows()
         }
         if(windows.isEmpty())stopSelf() else notifyForeground()
@@ -193,8 +198,7 @@ class BrowserService:Service() {
         val existing=windows.values.firstOrNull{it.s.url==url}
         if(existing!=null)selectWindow(existing.s.id)else add(Session(start=url))
     }
-    private fun restoreWindows(){
-        val restored=BrowserState.restore(this)
+    private fun restoreWindows(restored:List<Session> = BrowserState.restore(this)){
         val active=orderedSessions(restored).firstOrNull{it.mode!=Mode.MINI}?.id
         switching=true
         try{restored.forEach{session->
@@ -588,7 +592,7 @@ class BrowserService:Service() {
                 softInputMode=WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
                 if(Build.VERSION.SDK_INT>=30)setFitInsetsTypes(0)
             }
-        private val windowBackground=GradientDrawable().apply{setColor(0xFF101113.toInt());cornerRadius=dp(18).toFloat();setStroke(dp(1),0xFF41454E.toInt())}
+        private val windowBackground=GradientDrawable().apply{setColor(0xFF10121A.toInt());cornerRadius=dp(18).toFloat();setStroke(dp(1),0xFF7062A0.toInt())}
         fun attach(load:Boolean){
             root.setViewTreeLifecycleOwner(owner);root.setViewTreeViewModelStoreOwner(owner);root.setViewTreeSavedStateRegistryOwner(owner)
             root.clipChildren=true;root.clipToOutline=true
@@ -1099,9 +1103,9 @@ class BrowserService:Service() {
             var address by remember(s.url){mutableStateOf(s.url)}
             var editing by remember{mutableStateOf(false)}
             val shape=RoundedCornerShape(15.dp)
-            Column(Modifier.fillMaxWidth().background(Color(0xFF191B21))){
-                Row(Modifier.fillMaxWidth().height(46.dp).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically){
-                    Tool("‹"){if(web.canGoBack())web.goBack()}
+            Column(Modifier.fillMaxWidth().background(Panel)){
+                if(s.progress in 1..99)LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxWidth().height(2.dp))
+                Row(Modifier.fillMaxWidth().height(44.dp).padding(horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
                     if(editing){
                         BasicTextField(value=address,onValueChange={address=it},singleLine=true,
                             modifier=Modifier.weight(1f).background(Color(0xFF292C33),shape).padding(horizontal=8.dp,vertical=8.dp),
@@ -1115,12 +1119,20 @@ class BrowserService:Service() {
                             .clickable{editing=true}.padding(horizontal=9.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
                             Box(Modifier.size(7.dp).background(phaseColor(s.phase),CircleShape))
                             Spacer(Modifier.width(6.dp))
-                            Text(miniTitle(s.title),Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=12.sp,fontWeight=FontWeight.Medium,color=Color(0xFFF0F1F4))
+                            Text(runCatching{Uri.parse(s.url).host}.getOrNull()?:miniTitle(s.title),Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=12.sp,fontWeight=FontWeight.Medium,color=Color(0xFFF0F1F4))
                         }
                     }
-                    Tool("▤"){showManager(!managerOpen)}
-                    Tool("−"){change(Mode.MINI)}
-                    Box{Tool("⋯"){menuOpen=true};DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false}){
+                    Tool("−","Küçült"){change(Mode.MINI)}
+                    Tool("□","Tam ekran / yüzen"){change(if(s.mode==Mode.FULL)Mode.FLOAT else Mode.FULL)}
+                    Tool("×","Pencereyi kapat"){remove(this@BrowserWindow)}
+                }
+                Row(Modifier.fillMaxWidth().height(46.dp).padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically){
+                    Tool("‹","Geri",Modifier.weight(1f)){if(web.canGoBack())web.goBack()}
+                    Tool("›","İleri",Modifier.weight(1f)){if(web.canGoForward())web.goForward()}
+                    Tool("↻","Yenile",Modifier.weight(1f)){if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()}
+                    Tool("▣","Oturumlar",Modifier.weight(1f)){showManager(!managerOpen)}
+                    Tool("↓","İndirmeler",Modifier.weight(1f)){showDownloads()}
+                    Box(Modifier.weight(1f),contentAlignment=Alignment.Center){Tool("⋯","Diğer seçenekler"){menuOpen=true};DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false}){
                         Row(Modifier.width(236.dp).padding(horizontal=10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
                             TextButton(onClick={setPageZoom(s.zoom-10)},enabled=s.zoom>PageZoom.MIN){Text("−",fontSize=22.sp)}
                             Column(Modifier.weight(1f).clickable{setPageZoom(100)},horizontalAlignment=Alignment.CenterHorizontally){
@@ -1130,6 +1142,7 @@ class BrowserService:Service() {
                             TextButton(onClick={setPageZoom(s.zoom+10)},enabled=s.zoom<PageZoom.MAX){Text("+",fontSize=22.sp)}
                         }
                         HorizontalDivider()
+                        DropdownMenuItem(text={Text("Ana sayfa")},onClick={menuOpen=false;change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
                         val favorite=PageLibrary.favorites.any{it.url==s.url}
                         DropdownMenuItem(text={Text(if(favorite)"★ Favorilerden çıkar" else "☆ Favorilere ekle")},enabled=LibraryPolicy.recordable(s.url),
                             onClick={menuOpen=false;PageLibrary.toggleFavorite(this@BrowserService,s.url,s.title)})
@@ -1144,7 +1157,6 @@ class BrowserService:Service() {
                         DropdownMenuItem(text={Text("Pencereyi kapat",color=Color(0xFFFF8189))},onClick={menuOpen=false;remove(this@BrowserWindow)})
                     }}
                 }
-                if(s.progress in 1..99)LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxWidth().height(1.dp))
             }
         }
         @Composable private fun ManagerPanel(){
@@ -1206,8 +1218,8 @@ class BrowserService:Service() {
                 }
             }
         }
-        @Composable private fun Tool(symbol:String,action:()->Unit){
-            Box(Modifier.width(34.dp).height(44.dp).clickable(onClick=action),contentAlignment=Alignment.Center){Text(symbol,fontSize=22.sp,color=Accent)}
+        @Composable private fun Tool(symbol:String,label:String=symbol,modifier:Modifier=Modifier.width(36.dp),action:()->Unit){
+            Box(modifier.height(44.dp).clickable(onClickLabel=label,onClick=action),contentAlignment=Alignment.Center){Text(symbol,fontSize=23.sp,color=Accent)}
         }
     }
 }

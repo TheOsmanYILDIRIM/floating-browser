@@ -141,13 +141,13 @@ object PageLibrary {
             .onFailure{Toast.makeText(c,"Kayıt açılamadı.",Toast.LENGTH_SHORT).show()}
     }
 }
-@Composable internal fun LibraryPanel(context:Context,modifier:Modifier=Modifier,initial:String="Favoriler",onOpen:(String)->Unit,onArchive:(String)->Unit){
+@Composable internal fun LibraryPanel(context:Context,modifier:Modifier=Modifier,initial:String="Favoriler",fixedTab:Boolean=false,onOpen:(String)->Unit,onArchive:(String)->Unit){
     var tab by remember(initial){mutableStateOf(initial)}
     var clear by remember{mutableStateOf(false)}
     var query by remember{mutableStateOf("")}
     val entries=when(tab){"Geçmiş"->PageLibrary.history;"Kayıtlı sayfalar"->PageLibrary.archives;else->PageLibrary.favorites}
     Column(modifier.fillMaxWidth()){
-        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        if(!fixedTab)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
             listOf("Favoriler","Kayıtlı sayfalar","Geçmiş").forEach{name->FilterChip(selected=tab==name,onClick={tab=name;query=""},label={Text(name)})}
         }
         OutlinedTextField(value=query,onValueChange={query=it},singleLine=true,label={Text("Ara")},modifier=Modifier.fillMaxWidth())

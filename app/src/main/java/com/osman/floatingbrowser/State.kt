@@ -66,7 +66,7 @@ object AutomationSettings {
     }
 }
 data class WindowAppearance(
-    val bottomBar:Boolean=false,val miniSize:Int=76,val miniOpacity:Float=1f,
+    val bottomBar:Boolean=true,val miniSize:Int=76,val miniOpacity:Float=1f,
     val zoom:Int=100,val width:Float=.90f,val height:Float=.70f,val opacity:Float=1f,
     val floating:Position=Position(.5f,.4f)
 ) {
@@ -84,7 +84,7 @@ object AppearanceSettings {
         private set
     fun load(c:Context) {
         val p=c.getSharedPreferences(PREFS,0)
-        val common=WindowAppearance(p.getBoolean("bottomBar",false),p.getInt("miniSize",76),p.getFloat("miniOpacity",1f))
+        val common=WindowAppearance(if(p.getBoolean("oneHandLayout",false))p.getBoolean("bottomBar",true)else true,p.getInt("miniSize",76),p.getFloat("miniOpacity",1f))
         if(!p.getBoolean("sharedGeometry",false)){
             // One-time migration: keep the most recently used existing window's settings.
             val previous=BrowserState.restore(c).maxByOrNull{it.lastUsed}
@@ -93,12 +93,13 @@ object AppearanceSettings {
             value=common.copy(zoom=p.getInt("zoom",100),width=p.getFloat("width",.9f),
                 height=p.getFloat("height",.7f),opacity=p.getFloat("opacity",1f),
                 floating=Position(p.getFloat("floatX",.5f),p.getFloat("floatY",.4f))).normalized()
+            if(!p.getBoolean("oneHandLayout",false))save(c,value)
         }
     }
     fun save(c:Context,next:WindowAppearance) {
         value=next.normalized()
         c.getSharedPreferences(PREFS,0).edit()
-            .putBoolean("bottomBar",value.bottomBar).putInt("miniSize",value.miniSize)
+            .putBoolean("oneHandLayout",true).putBoolean("bottomBar",value.bottomBar).putInt("miniSize",value.miniSize)
             .putFloat("miniOpacity",value.miniOpacity)
             .putBoolean("sharedGeometry",true).putInt("zoom",value.zoom)
             .putFloat("width",value.width).putFloat("height",value.height).putFloat("opacity",value.opacity)
@@ -136,17 +137,27 @@ object BrowserState {
         val p=c.getSharedPreferences("sessions",0)
         dockPosition=Position(p.getFloat("dockX",1f),p.getFloat("dockY",.35f))
     }
-    fun store(c: Context) {
-        val a = JSONArray()
-        sessions.forEach { s -> a.put(JSONObject().apply {
+    private fun encode(items:List<Session>):String {
+        val a=JSONArray()
+        items.forEach { s -> a.put(JSONObject().apply {
             put("lastUsed",s.lastUsed);put("id",s.id); put("url",s.url); put("title",s.title); put("mode",s.mode.name); put("restoreMode",s.restoreMode.name)
             put("mx",s.mini.x);put("my",s.mini.y);put("fx",s.floating.x);put("fy",s.floating.y)
             put("w",s.width);put("h",s.height);put("zoom",s.zoom);put("desktop",s.desktop);put("opacity",s.opacity)
         }) }
-        c.getSharedPreferences("sessions",0).edit().putString("items",a.toString()).putFloat("dockX",dockPosition.x).putFloat("dockY",dockPosition.y).apply()
+        return a.toString()
     }
-    fun restore(c: Context): List<Session> = runCatching {
-        val a=JSONArray(c.getSharedPreferences("sessions",0).getString("items","[]"))
+    fun store(c: Context) {
+        c.getSharedPreferences("sessions",0).edit().putString("items",encode(sessions.toList())).putFloat("dockX",dockPosition.x).putFloat("dockY",dockPosition.y).apply()
+    }
+    fun saveWorkspace(c:Context){
+        if(sessions.isNotEmpty())c.getSharedPreferences("sessions",0).edit().putString("savedWorkspace",encode(sessions.toList())).apply()
+    }
+    fun restore(c:Context):List<Session> = decode(c.getSharedPreferences("sessions",0).getString("items","[]"))
+    fun resumeCandidates(c:Context):List<Session> = orderedSessions(restore(c).ifEmpty{
+        decode(c.getSharedPreferences("sessions",0).getString("savedWorkspace","[]"))
+    })
+    private fun decode(raw:String?):List<Session> = runCatching{
+        val a=JSONArray(raw?:"[]")
         (0 until a.length()).map { i -> val o=a.getJSONObject(i)
             Session(o.getString("id"),o.getString("url")).apply {
                 lastUsed=o.optLong("lastUsed",0L);title=o.optString("title","ChatGPT"); mode=Mode.valueOf(o.optString("mode","MINI"))
