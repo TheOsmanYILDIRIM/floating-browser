@@ -422,7 +422,7 @@ class BrowserService:Service() {
             val started=SystemClock.elapsedRealtime()
             fun current()=attached&&v===web&&pageEpoch==epoch&&v.url==reply.url
             fun finish(error:String){
-                quickSending=false
+                if(v===web)quickSending=false
                 if(error.isEmpty()){
                     if(current()){
                         s.phase=Phase.BUSY;completedReply=null
@@ -469,6 +469,33 @@ class BrowserService:Service() {
         }
         private var web=WebView(overlayContext)
         private val pageViewport=ZoomViewport(overlayContext)
+        private var rendererUnresponsive by mutableStateOf(false)
+        // Replace only this window's WebView, never kill a potentially shared renderer.
+        private fun replaceWebView(dead:Boolean=false,load:Boolean=true){
+            if(!attached)return
+            val old=web
+            val url=if(dead)s.url else recoveryPageUrl(old.url,s.url)
+            closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest()
+            mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply()
+            pageEpoch++;pollPending=false;quickSending=false;archiveSaving=false
+            downloads.cancelAll();downloadAllowedUntil=0L;lastGesture=0L;previewTicket=""
+            popupSource=null;popupParentId=null;popupRouting=false
+            rendererUnresponsive=false;faviconSource=null
+            resetSiteIcon(url)
+            s.url=url;s.phase=if(load)Phase.UNKNOWN else Phase.ERROR
+            s.progress=0;s.error=if(load)"" else "WebView kapandı; Yenile ile geri aç."
+            pageViewport.removeView(old)
+            old.destroy()
+            val replacement=WebView(overlayContext)
+            web=replacement
+            configureWeb(replacement)
+            pageViewport.addView(replacement,FrameLayout.LayoutParams(-1,-1))
+            pageViewport.setPageZoom(s.zoom)
+            pageViewport.requestLayout();pageViewport.invalidate()
+            MonitorFixture.attach(web,{change(Mode.MINI)},{val xy=IntArray(2);bubble.getLocationOnScreen(xy);Rect(xy[0],xy[1],xy[0]+bubble.width,xy[1]+bubble.height)})
+            BrowserState.store(this@BrowserService)
+            if(load)replacement.loadUrl(normalizeUrl(url))
+        }
         private var archiveSaving by mutableStateOf(false)
         private fun setPageZoom(percent:Int){
             AppearanceSettings.save(this@BrowserService,AppearanceSettings.value.copy(zoom=percent))
@@ -482,9 +509,11 @@ class BrowserService:Service() {
             val id=java.util.UUID.randomUUID().toString()
             val file=PageLibrary.archiveFile(this@BrowserService,id)?:return
             val title=s.title
+            val source=web
             archiveSaving=true
             runCatching{
-                web.saveWebArchive(file.absolutePath,false){result->
+                source.saveWebArchive(file.absolutePath,false){result->
+                    if(source!==web||!attached){file.delete();return@saveWebArchive}
                     archiveSaving=false
                     val ok=result!=null&&file.isFile&&PageLibrary.addArchive(this@BrowserService,id,url,title)
                     if(!ok)file.delete()
@@ -891,6 +920,19 @@ class BrowserService:Service() {
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(v,true)
             v.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT,false)
+            if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_CLIENT_BASIC_USAGE)){
+                WebViewCompat.setWebViewRenderProcessClient(v,object:androidx.webkit.WebViewRenderProcessClient(){
+                    override fun onRenderProcessUnresponsive(view:WebView,renderer:androidx.webkit.WebViewRenderProcess?){
+                        if(view!==web||!attached||rendererUnresponsive)return
+                        rendererUnresponsive=true
+                        android.util.Log.w("FloatingBrowser","WebView renderer reported unresponsive")
+                        if(s.mode!=Mode.MINI)Toast.makeText(this@BrowserService,"WebView yanıt vermiyor. Menüden yeniden açabilirsin.",Toast.LENGTH_LONG).show()
+                    }
+                    override fun onRenderProcessResponsive(view:WebView,renderer:androidx.webkit.WebViewRenderProcess?){
+                        if(view===web&&attached)rendererUnresponsive=false
+                    }
+                })
+            }
             applyDesktop(v)
             val rules=setOf("https://chatgpt.com","https://chat.openai.com","https://colab.research.google.com")
             if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
@@ -954,7 +996,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         s.url=url;BrowserState.store(this@BrowserService)
@@ -970,20 +1012,20 @@ class BrowserService:Service() {
                     };CookieManager.getInstance().flush()
                 }
                 override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){
-                    if(request.isForMainFrame){s.phase=Phase.ERROR;s.error=error.description.toString()}
+                    if(view===web&&request.isForMainFrame){s.phase=Phase.ERROR;s.error=error.description.toString()}
                 }
                 override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
                     if(view!==web)return true
-                    closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCompletedReply();pageEpoch++;pollPending=false;downloads.cancelAll();pageViewport.removeView(view);view.destroy();clearCaptureTypes(s.id);s.phase=Phase.ERROR;s.error="WebView kapandı; Yenile ile geri aç."
-                    web=WebView(overlayContext);configureWeb(web);pageViewport.addView(web,FrameLayout.LayoutParams(-1,-1));return true
+                    replaceWebView(dead=true,load=false);return true
                 }
             }
             v.webChromeClient=object:WebChromeClient(){
                 override fun onReceivedIcon(view:WebView,icon:Bitmap){
                     receiveSiteIcon(view,icon)
                 }
-                override fun onProgressChanged(view:WebView,newProgress:Int){s.progress=newProgress}
+                override fun onProgressChanged(view:WebView,newProgress:Int){if(view===web)s.progress=newProgress}
                 override fun onReceivedTitle(view:WebView,title:String?){
+                    if(view!==web)return
                     val next=title?.take(100)?.takeIf{it.isNotBlank()}?:return
                     if(s.title!=next){s.title=next;BrowserState.store(this@BrowserService)}
                     if(view===web)PageLibrary.updateTitle(this@BrowserService,view.url.orEmpty(),next)
@@ -1104,7 +1146,6 @@ class BrowserService:Service() {
             // Retain the existing viewport and show a small live area behind the status badge.
             content.translationY=if(mode==Mode.MINI&&!bottomBar)-chrome.height.toFloat() else 0f
             content.alpha=if(mode==Mode.MINI)0f else 1f
-            pageViewport.setPageDrawingSuppressed(suppressMiniPageDraw(mode,AppearanceSettings.value.reduceMiniDrawing))
             root.background=if(mode==Mode.MINI)null else windowBackground
             root.clipToOutline=mode!=Mode.MINI
             content.importantForAccessibility=if(mode==Mode.MINI)View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -1255,6 +1296,7 @@ class BrowserService:Service() {
             var editing by remember{mutableStateOf(false)}
             SideEffect{toolbarEditing=editing}
             var advanced by remember{mutableStateOf(false)}
+            var confirmReopen by remember{mutableStateOf(false)}
             val requester=remember{FocusRequester()}
             val keyboardController=LocalSoftwareKeyboardController.current
             LaunchedEffect(s.mode){if(s.mode==Mode.MINI)editing=false}
@@ -1288,9 +1330,13 @@ class BrowserService:Service() {
                         for(action in CompactToolbar.actions(s.mode)){
                             if(action==ChromeAction.MENU){
                                 Box(Modifier.weight(1f),contentAlignment=Alignment.Center){
-                                    ChromeButton(action,Modifier.fillMaxWidth(),active=menuOpen){advanced=false;menuOpen=true}
+                                    ChromeButton(action,Modifier.fillMaxWidth(),active=menuOpen){advanced=false;confirmReopen=false;menuOpen=true}
                                     DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false},modifier=Modifier.width(menuWidth).heightIn(max=440.dp).background(Panel)){
-                                        if(!advanced){
+                                        if(confirmReopen){
+                                            MenuHeading("WebView'i yeniden aç")
+                                            Text("Aynı adres ve hesap oturumu korunur. Gönderilmemiş taslak, devam eden üretim ve sayfaya bağlı indirme kesilebilir.",fontSize=13.sp,color=Color.White,modifier=Modifier.padding(16.dp))
+                                            MenuPair("Vazgeç",{confirmReopen=false},"Yeniden aç",{menuOpen=false;confirmReopen=false;replaceWebView()})
+                                        }else if(!advanced){
                                             MenuHeading("Pencere menüsü")
                                             // Shared zoom is available immediately, with explicit labels.
                                             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
@@ -1303,7 +1349,8 @@ class BrowserService:Service() {
                                             }
                                             HorizontalDivider(color=Ink)
                                             MenuHeading("Sayfa")
-                                            MenuPair("Yenile",{menuOpen=false;reload()},"İleri",{menuOpen=false;if(web.canGoForward())web.goForward()},rightEnabled=web.canGoForward())
+                                            MenuPair("Yenile",{if(rendererUnresponsive)confirmReopen=true else {menuOpen=false;reload()}},"İleri",{menuOpen=false;if(web.canGoForward())web.goForward()},rightEnabled=web.canGoForward())
+                                            DropdownMenuItem(text={Text(if(rendererUnresponsive)"WebView yanıt vermiyor · Yeniden aç" else "WebView'i yeniden aç",color=if(rendererUnresponsive)Color(0xFFFF8189)else Color.White,fontSize=13.sp)},onClick={confirmReopen=true})
                                             MenuPair("Adres aç",{menuOpen=false;address=s.url;editing=true},"Ana sayfa",{menuOpen=false;change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
                                             HorizontalDivider(color=Ink)
                                             MenuHeading("Çalışma alanı")

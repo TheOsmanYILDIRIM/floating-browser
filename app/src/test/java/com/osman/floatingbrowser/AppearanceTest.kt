@@ -48,17 +48,17 @@ class AppearanceTest {
         assertEquals(-2f to 6f,g.move(107f,218f))
         assertEquals(0f to 0f,g.move(107f,218f))
     }
-    @Test fun drawGateNeverSuppressesExpandedPages(){
-        assertTrue(suppressMiniPageDraw(Mode.MINI,true))
-        assertFalse(suppressMiniPageDraw(Mode.MINI,false))
-        assertFalse(suppressMiniPageDraw(Mode.FLOAT,true))
-        assertFalse(suppressMiniPageDraw(Mode.FULL,true))
-        assertTrue(WindowAppearance().reduceMiniDrawing)
-    }
     @Test fun miniLabelsKeepGenerationAndCompletionDistinct(){
         assertEquals("Üretiyor",miniPhaseText(Phase.BUSY))
         assertEquals("Hazır",miniPhaseText(Phase.READY))
         assertEquals("Boşta",miniPhaseText(Phase.IDLE))
         assertEquals("Belirsiz",miniPhaseText(Phase.UNKNOWN))
+    }
+    @Test fun recoveryKeepsCurrentOrSavedConversation(){
+        val saved="https://chatgpt.com/c/saved"
+        assertEquals("https://chatgpt.com/c/current",recoveryPageUrl("https://chatgpt.com/c/current",saved))
+        assertEquals(saved,recoveryPageUrl("about:blank",saved))
+        assertEquals(saved,recoveryPageUrl(null,saved))
+        assertEquals(saved,recoveryPageUrl("data:text/html,test",saved))
     }
 }

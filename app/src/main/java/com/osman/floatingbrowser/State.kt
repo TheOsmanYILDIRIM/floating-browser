@@ -71,7 +71,7 @@ object AutomationSettings {
 data class WindowAppearance(
     val bottomBar:Boolean=true,val miniSize:Int=76,val miniOpacity:Float=1f,
     val zoom:Int=100,val width:Float=.90f,val height:Float=.70f,val opacity:Float=1f,
-    val floating:Position=Position(.5f,.4f),val reduceMiniDrawing:Boolean=true
+    val floating:Position=Position(.5f,.4f)
 ) {
     fun normalized()=copy(miniSize=miniSize.coerceIn(52,120),miniOpacity=miniOpacity.coerceIn(.35f,1f),
         zoom=PageZoom.clamp(zoom),width=width.coerceIn(.65f,1f),height=height.coerceIn(.35f,.95f),
@@ -87,7 +87,7 @@ object AppearanceSettings {
         private set
     fun load(c:Context) {
         val p=c.getSharedPreferences(PREFS,0)
-        val common=WindowAppearance(if(p.getBoolean("oneHandLayout",false))p.getBoolean("bottomBar",true)else true,p.getInt("miniSize",76),p.getFloat("miniOpacity",1f),reduceMiniDrawing=p.getBoolean("reduceMiniDrawing",true))
+        val common=WindowAppearance(if(p.getBoolean("oneHandLayout",false))p.getBoolean("bottomBar",true)else true,p.getInt("miniSize",76),p.getFloat("miniOpacity",1f))
         if(!p.getBoolean("sharedGeometry",false)){
             // One-time migration: keep the most recently used existing window's settings.
             val previous=BrowserState.restore(c).maxByOrNull{it.lastUsed}
@@ -103,7 +103,7 @@ object AppearanceSettings {
         value=next.normalized()
         c.getSharedPreferences(PREFS,0).edit()
             .putBoolean("oneHandLayout",true).putBoolean("bottomBar",value.bottomBar).putInt("miniSize",value.miniSize)
-            .putFloat("miniOpacity",value.miniOpacity).putBoolean("reduceMiniDrawing",value.reduceMiniDrawing)
+            .putFloat("miniOpacity",value.miniOpacity).remove("reduceMiniDrawing")
             .putBoolean("sharedGeometry",true).putInt("zoom",value.zoom)
             .putFloat("width",value.width).putFloat("height",value.height).putFloat("opacity",value.opacity)
             .putFloat("floatX",value.floating.x).putFloat("floatY",value.floating.y).apply()
@@ -194,4 +194,6 @@ fun miniPhaseText(phase:Phase)=when(phase){
     Phase.IDLE->"Boşta"
     Phase.UNKNOWN->"Belirsiz"
 }
-fun suppressMiniPageDraw(mode:Mode,enabled:Boolean)=enabled&&mode==Mode.MINI
+
+/** Preserve the saved session if a failed renderer has no usable current address. */
+internal fun recoveryPageUrl(current:String?,saved:String):String = current?.takeIf{it.startsWith("https://")||it.startsWith("http://")}?:saved
