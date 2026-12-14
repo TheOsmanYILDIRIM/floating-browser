@@ -345,7 +345,7 @@ class BrowserService:Service() {
                                     dragEnd()
                                 }else if(toolbarAxis==2&&event.actionMasked==MotionEvent.ACTION_UP){
                                     val direction=gesture.sessionDirection(event.rawX,event.rawY,dp(48).toFloat())
-                                    if(direction!=0){root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);switchAdjacent(s.id,direction)}
+                                    if(direction!=0){performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);switchAdjacent(s.id,direction)}
                                 }
                                 return true
                             }
