@@ -95,9 +95,6 @@ class BrowserService:Service() {
         sessionChooser=chooser
         if(!chooser.show())closeSessionChooser() else downloadBar?.raise()
     }
-    private fun switchAdjacent(id:String,direction:Int){
-        adjacentSessionId(windows.keys.toList(),id,direction)?.let{selectWindow(it)}
-    }
     private var replyPopup:ReplyPopup?=null
     private var replyPopupId:String?=null
     private fun closeReplyPopup(){
@@ -268,8 +265,6 @@ class BrowserService:Service() {
         private var toolbarEditing by mutableStateOf(false)
         private var toolbarGesture:ToolbarDragGesture?=null
         private var toolbarCancelled=false
-        // 1 = existing floating drag, 2 = horizontal session swipe, 3 = consumed without motion.
-        private var toolbarAxis=0
         private val root=object:FrameLayout(overlayContext){
             override fun startActionModeForChild(originalView:View,callback:ActionMode.Callback):ActionMode? =
                 beginSelectionMode(originalView,callback,ActionMode.TYPE_PRIMARY)
@@ -294,10 +289,10 @@ class BrowserService:Service() {
                 }
                 if(s.mode==Mode.MINI)return miniTouch(event)
                 if(event.actionMasked==MotionEvent.ACTION_DOWN){
-                    toolbarGesture=null;toolbarCancelled=false;toolbarAxis=0
+                    toolbarGesture=null;toolbarCancelled=false
                     if(!focused)focus(this@BrowserWindow)
                     // Use screen coordinates: local coordinates move with the overlay.
-                    if((s.mode==Mode.FLOAT||(bottomBar&&windows.size>1))&&!toolbarEditing&&!managerOpen&&!menuOpen&&keyboard==0&&!imeVisible()){
+                    if(s.mode==Mode.FLOAT&&!toolbarEditing&&!managerOpen&&!menuOpen&&keyboard==0&&!imeVisible()){
                         val pos=IntArray(2);chrome.getLocationOnScreen(pos)
                         if(event.rawX>=pos[0]&&event.rawX<pos[0]+chrome.width&&
                             event.rawY>=pos[1]&&event.rawY<pos[1]+chrome.height){
@@ -315,23 +310,15 @@ class BrowserService:Service() {
                             val wasDragging=gesture.dragging
                             val delta=gesture.move(event.rawX,event.rawY)
                             if(delta!=null){
-                                if(!wasDragging){
-                                    cancelToolbarChild(event)
-                                    toolbarAxis=when{
-                                        bottomBar&&windows.size>1&&horizontalSwipe(delta.first,delta.second)->2
-                                        s.mode==Mode.FLOAT->1
-                                        else->3
-                                    }
-                                    if(toolbarAxis==1)dragStart()
-                                }
-                                if(toolbarAxis==1)drag(delta.first,delta.second)
+                                if(!wasDragging){cancelToolbarChild(event);dragStart()}
+                                drag(delta.first,delta.second)
                                 return true
                             }
                             super.dispatchTouchEvent(event);return true
                         }
                         MotionEvent.ACTION_POINTER_DOWN->{
                             if(!toolbarCancelled){
-                                if(gesture.dragging){if(toolbarAxis==1)dragEnd()}else cancelToolbarChild(event)
+                                if(gesture.dragging)dragEnd()else cancelToolbarChild(event)
                                 toolbarCancelled=true
                             }
                             return true
@@ -340,13 +327,8 @@ class BrowserService:Service() {
                             toolbarGesture=null
                             if(toolbarCancelled){toolbarCancelled=false;return true}
                             if(gesture.dragging){
-                                if(toolbarAxis==1){
-                                    if(event.actionMasked==MotionEvent.ACTION_UP)gesture.move(event.rawX,event.rawY)?.let{drag(it.first,it.second)}
-                                    dragEnd()
-                                }else if(toolbarAxis==2&&event.actionMasked==MotionEvent.ACTION_UP){
-                                    val direction=gesture.sessionDirection(event.rawX,event.rawY,dp(48).toFloat())
-                                    if(direction!=0){performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);switchAdjacent(s.id,direction)}
-                                }
+                                if(event.actionMasked==MotionEvent.ACTION_UP)gesture.move(event.rawX,event.rawY)?.let{drag(it.first,it.second)}
+                                dragEnd()
                                 return true
                             }
                             super.dispatchTouchEvent(event);return true
@@ -687,18 +669,9 @@ class BrowserService:Service() {
         private var miniActive=false
         private var miniMoved=false
         private var miniLongPressed=false
-        private var miniSecondTap=false
-        private var pendingTapId:String?=null
-        private var lastTapTime=0L
-        private var lastTapX=0f
-        private var lastTapY=0f
-        private val miniTapCommit=Runnable {
-            val id=pendingTapId;pendingTapId=null;pendingDockId=null
-            if(id!=null&&attached&&s.mode==Mode.MINI&&dockShown&&sessionChooser==null&&!Picker.active&&MediaPermissionFlow.current==null)selectWindow(id)
-        }
         private val miniLongPress=Runnable {
             if(miniActive&&!miniMoved&&attached&&s.mode==Mode.MINI&&dockShown&&!Picker.active&&MediaPermissionFlow.current==null){
-                miniLongPressed=true;pendingDockId=null;pendingTapId=null;root.removeCallbacks(miniTapCommit)
+                miniLongPressed=true;pendingDockId=null
                 root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);showSessionChooser(false)
             }
         }
@@ -819,7 +792,7 @@ class BrowserService:Service() {
             showManager(false)
             if(s.mode==Mode.MINI)change(wasMode,requestFocus)else if(requestFocus)focus(this)
         }
-        fun isDockGestureActive()=miniActive||pendingTapId!=null
+        fun isDockGestureActive()=miniActive
         fun deferDockExpansion(id:String):Boolean {
             if(!isDockGestureActive())return false
             pendingDockId=id;return true
@@ -1168,8 +1141,8 @@ class BrowserService:Service() {
         fun change(mode:Mode,requestFocus:Boolean=true){
             if(mode==s.mode)return
             if(mode==Mode.MINI){closeContextMenus();cancelFilePicker();cancelMediaRequest()}
-            root.removeCallbacks(miniFrame);root.removeCallbacks(miniLongPress);root.removeCallbacks(miniTapCommit)
-            miniFrameScheduled=false;miniActive=false;pendingDockId=null;pendingTapId=null
+            root.removeCallbacks(miniFrame);root.removeCallbacks(miniLongPress)
+            miniFrameScheduled=false;miniActive=false;pendingDockId=null
             if(mode==Mode.MINI){menuOpen=false;showManager(false);wasMode=s.mode;s.restoreMode=wasMode; if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
             s.mode=mode
             if(mode==Mode.MINI||!requestFocus)setFocus(false)else focus(this)
@@ -1228,9 +1201,6 @@ class BrowserService:Service() {
                     miniDownX=e.rawX;miniDownY=e.rawY;miniStartX=lp.x;miniStartY=lp.y
                     miniTargetX=lp.x;miniTargetY=lp.y;miniBounds=bounds()
                     tapSessionId=recent().getOrNull(dockGeometry.target(e.x,e.y))?.id
-                    val doubleSlop=ViewConfiguration.get(overlayContext).scaledDoubleTapSlop.toFloat()
-                    miniSecondTap=pendingTapId!=null&&pendingTapId==tapSessionId&&isMiniDoubleTap(e.eventTime-lastTapTime,e.rawX-lastTapX,e.rawY-lastTapY,ViewConfiguration.getDoubleTapTimeout().toLong(),doubleSlop)
-                    root.removeCallbacks(miniTapCommit);pendingTapId=null
                     root.removeCallbacks(miniLongPress);root.postDelayed(miniLongPress,ViewConfiguration.getLongPressTimeout().toLong())
                 }
                 MotionEvent.ACTION_MOVE->{
@@ -1244,7 +1214,7 @@ class BrowserService:Service() {
                     if(!miniFrameScheduled){miniFrameScheduled=true;root.postOnAnimation(miniFrame)}
                 }
                 MotionEvent.ACTION_POINTER_DOWN->{
-                    root.removeCallbacks(miniLongPress);root.removeCallbacks(miniTapCommit);pendingTapId=null
+                    root.removeCallbacks(miniLongPress)
                     root.removeCallbacks(miniFrame);miniFrameScheduled=false
                     if(miniMoved){flushMini();BrowserState.dockPosition=Position.from(lastX,lastY,miniBounds.width(),miniBounds.height(),lp.width,lp.height);BrowserState.store(this@BrowserService)}
                     miniActive=false;pendingDockId=null
@@ -1259,13 +1229,8 @@ class BrowserService:Service() {
                     }
                     val pending=pendingDockId
                     miniActive=false;pendingDockId=null
-                    if(!miniMoved&&!miniLongPressed&&e.actionMasked==MotionEvent.ACTION_UP){
-                        if(miniSecondTap){
-                            root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);showSessionChooser(true)
-                        }else if(tapSessionId!=null){
-                            pendingTapId=tapSessionId;lastTapTime=e.eventTime;lastTapX=e.rawX;lastTapY=e.rawY
-                            root.postDelayed(miniTapCommit,ViewConfiguration.getDoubleTapTimeout().toLong())
-                        }
+                    if(shouldOpenMiniOnRelease(miniMoved,miniLongPressed,e.actionMasked==MotionEvent.ACTION_UP)){
+                        tapSessionId?.let{selectWindow(it)}
                     }else if(!miniLongPressed&&pending!=null&&windows[pending]?.s?.phase==Phase.READY&&AutomationSettings.value.expandOnReady&&!Picker.active)autoExpand(pending)
                 }
             }
@@ -1301,7 +1266,7 @@ class BrowserService:Service() {
                 if(varied)bitmap.asImageBitmap()else {bitmap.recycle();null}
             }.getOrNull()
         }
-        fun dispose(){root.removeCallbacks(miniLongPress);root.removeCallbacks(miniTapCommit);pendingTapId=null;closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
+        fun dispose(){root.removeCallbacks(miniLongPress);closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
             chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();pageViewport.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
         @Composable private fun SiteMark(session:Session,modifier:Modifier){
             val icon=session.siteIcon
@@ -1443,6 +1408,7 @@ class BrowserService:Service() {
                                             MenuPair("Adres aç",{menuOpen=false;address=s.url;editing=true},"Ana sayfa",{menuOpen=false;change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
                                             HorizontalDivider(color=Ink)
                                             MenuHeading("Çalışma alanı")
+                                            DropdownMenuItem(text={Text("+ Yeni sekme",fontSize=13.sp)},onClick={menuOpen=false;change(Mode.MINI);showSessionChooser(true)})
                                             MenuPair("Oturumlar",{showManager(true,0)},"İndirmeler",{menuOpen=false;showDownloads()})
                                             MenuPair("Ayarlar",{showManager(true,1)},"Medya / ekler",{menuOpen=false;change(Mode.MINI);MediaHistory.open(this@BrowserService)})
                                             DropdownMenuItem(text={Text("Diğer sayfa işlemleri",fontSize=13.sp)},trailingIcon={Text("›",color=Accent,fontSize=20.sp)},onClick={advanced=true})
@@ -1558,8 +1524,7 @@ class BrowserService:Service() {
                     }
                     HorizontalDivider(color=Panel)
                     if(tab==0){
-                            Button(onClick={if(windows.size<MAX_LIVE_SESSIONS){showManager(false);change(Mode.MINI);add(Session())}
-                                else Toast.makeText(this@BrowserService,"En fazla $MAX_LIVE_SESSIONS canlı pencere",Toast.LENGTH_SHORT).show()},modifier=Modifier.fillMaxWidth()){Text("+ Yeni ChatGPT penceresi")}
+                            Button(onClick={showManager(false);change(Mode.MINI);showSessionChooser(true)},modifier=Modifier.fillMaxWidth()){Text("+ Yeni sekme")}
                     }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
@@ -1596,7 +1561,6 @@ internal class ToolbarDragGesture(private val downX:Float,private val downY:Floa
         private set
     private var lastX=downX
     private var lastY=downY
-    fun sessionDirection(x:Float,y:Float,threshold:Float)=sessionSwipeDirection(x-downX,y-downY,threshold)
     fun move(x:Float,y:Float):Pair<Float,Float>?{
         if(!dragging){
             val dx=x-downX;val dy=y-downY

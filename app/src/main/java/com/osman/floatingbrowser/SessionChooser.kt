@@ -26,18 +26,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.*
 import androidx.savedstate.*
-import kotlin.math.abs
 
-internal fun horizontalSwipe(dx:Float,dy:Float):Boolean = abs(dx)>abs(dy)*1.25f
-internal fun sessionSwipeDirection(dx:Float,dy:Float,threshold:Float):Int =
-    if(abs(dx)<threshold||!horizontalSwipe(dx,dy))0 else if(dx<0f)1 else -1
-internal fun adjacentSessionId(ids:List<String>,id:String,direction:Int):String? {
-    val index=ids.indexOf(id)
-    if(index<0||ids.size<2||direction==0)return null
-    return ids[(index+(if(direction>0)1 else -1)+ids.size)%ids.size]
+internal fun shouldOpenMiniOnRelease(moved:Boolean,longPressed:Boolean,released:Boolean):Boolean =
+    released&&!moved&&!longPressed
+
+internal fun newTabHistory(entries:List<LibraryEntry>,query:String,limit:Int=30):List<LibraryEntry>{
+    val q=query.trim()
+    return entries.asSequence().filter{LibraryPolicy.recordable(it.url)}
+        .filter{q.isEmpty()||it.title.contains(q,ignoreCase=true)||it.url.contains(q,ignoreCase=true)}
+        .distinctBy{it.url}.take(limit.coerceIn(0,LibraryPolicy.MAX_HISTORY)).toList()
 }
-internal fun isMiniDoubleTap(elapsed:Long,dx:Float,dy:Float,timeout:Long,slop:Float):Boolean =
-    elapsed in 0..timeout&&dx*dx+dy*dy<=slop*slop
 
 internal data class SessionCard(val session:Session,val preview:ImageBitmap?)
 private class ChooserOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistryOwner{
@@ -98,6 +96,7 @@ internal class SessionChooser(
     @Composable private fun Content(){
         var shortcuts by remember{mutableStateOf(startShortcuts)}
         var address by remember{mutableStateOf("")}
+        var historyLimit by remember{mutableIntStateOf(30)}
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.48f)).imePadding()){
             Box(Modifier.fillMaxSize().clickable(onClickLabel="Paneli kapat",onClick=onDismiss))
             val panelHeight=(maxHeight-24.dp).coerceAtLeast(1.dp)
@@ -133,6 +132,20 @@ internal class SessionChooser(
                             Button(onClick={onNew(normalizeUrl(address))},enabled=address.isNotBlank(),modifier=Modifier.fillMaxWidth()){Text("Aç")}
                         }
                         TextButton(onClick={loadPreviews();shortcuts=false},modifier=Modifier.fillMaxWidth()){Text("Açık pencereler · ${cards.size}")}
+                        HorizontalDivider(color=Muted.copy(alpha=.25f))
+                        Text("Geçmiş",fontSize=15.sp,fontWeight=FontWeight.SemiBold)
+                        val history=newTabHistory(PageLibrary.history,address,historyLimit)
+                        if(history.isEmpty())Text(if(address.isBlank())"Henüz ziyaret yok." else "Eşleşen geçmiş yok.",fontSize=12.sp,color=Muted)
+                        history.forEach{entry->
+                            Surface(onClick={onNew(entry.url)},enabled=canAdd(),modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(10.dp),color=Ink){
+                                Column(Modifier.padding(horizontal=12.dp,vertical=9.dp)){
+                                    Text(entry.title,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                    Text(android.net.Uri.parse(entry.url).host.orEmpty(),fontSize=11.sp,color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        if(history.size==historyLimit&&historyLimit<LibraryPolicy.MAX_HISTORY)
+                            TextButton(onClick={historyLimit=(historyLimit+30).coerceAtMost(LibraryPolicy.MAX_HISTORY)},modifier=Modifier.fillMaxWidth()){Text("Daha fazla geçmiş")}
                     }else{
                         cards.chunked(2).forEach{row->
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
