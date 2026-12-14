@@ -1293,8 +1293,11 @@ class BrowserService:Service() {
                 val bitmap=Bitmap.createBitmap((w*scale).roundToInt().coerceAtLeast(1),(h*scale).roundToInt().coerceAtLeast(1),Bitmap.Config.ARGB_8888)
                 val canvas=android.graphics.Canvas(bitmap);canvas.scale(scale,scale);pageViewport.draw(canvas)
                 // A renderer can produce a blank software snapshot; do not pretend it is a preview.
-                val first=bitmap.getPixel(0,0)
-                val varied=(0..6).any{y->(0..6).any{x->bitmap.getPixel(x*(bitmap.width-1)/6,y*(bitmap.height-1)/6)!=first}}
+                // The small bounded bitmap can be scanned in one bulk read; sparse samples
+                // could incorrectly reject a white page containing only a few lines of text.
+                val pixels=IntArray(bitmap.width*bitmap.height)
+                bitmap.getPixels(pixels,0,bitmap.width,0,0,bitmap.width,bitmap.height)
+                val varied=pixels.any{it!=pixels[0]}
                 if(varied)bitmap.asImageBitmap()else {bitmap.recycle();null}
             }.getOrNull()
         }

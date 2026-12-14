@@ -71,6 +71,11 @@ class MiniMonitorDeviceTest{
     }
     private fun panelText(label:String):Boolean =
         inst.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)?.isNotEmpty()==true
+    private fun hasPreview(node:android.view.accessibility.AccessibilityNodeInfo?):Boolean{
+        if(node==null)return false
+        if(node.contentDescription?.contains("Sayfa önizlemesi")==true)return true
+        return (0 until node.childCount).any{hasPreview(node.getChild(it))}
+    }
     private fun closePanel(){
         assertTrue(inst.uiAutomation.injectInputEvent(KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_BACK),true))
         assertTrue(inst.uiAutomation.injectInputEvent(KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_BACK),true))
@@ -103,6 +108,7 @@ class MiniMonitorDeviceTest{
         await("mini for long press"){main{BrowserState.sessions.single().mode==Mode.MINI}}
         bubbleTouch(ViewConfiguration.getLongPressTimeout().toLong()+150)
         await("long press opens overview"){panelText("Açık pencereler")}
+        await("actual page thumbnail rendered"){hasPreview(inst.uiAutomation.rootInActiveWindow)}
         assertTrue("Overview does not expand a page",main{BrowserState.sessions.single().mode==Mode.MINI})
         closePanel()
         await("overview closed"){!panelText("Açık pencereler")}
