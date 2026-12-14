@@ -73,7 +73,7 @@ data class WindowAppearance(
     val zoom:Int=100,val width:Float=.90f,val height:Float=.70f,val opacity:Float=1f,
     val floating:Position=Position(.5f,.4f)
 ) {
-    fun normalized()=copy(miniSize=miniSize.coerceIn(52,120),miniOpacity=miniOpacity.coerceIn(.35f,1f),
+    fun normalized()=copy(miniSize=miniSize.coerceIn(52,120),miniOpacity=miniOpacity.coerceIn(.10f,1f),
         zoom=PageZoom.clamp(zoom),width=width.coerceIn(.65f,1f),height=height.coerceIn(.35f,.95f),
         opacity=opacity.coerceIn(.45f,1f),floating=Position(floating.x.coerceIn(0f,1f),floating.y.coerceIn(0f,1f)))
     fun applyTo(s:Session){

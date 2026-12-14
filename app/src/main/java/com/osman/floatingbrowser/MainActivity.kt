@@ -269,7 +269,7 @@ class MainActivity:ComponentActivity() {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
             Text("Mini opaklığı",fontSize=13.sp);Text("${(opacity*100).toInt()}%",color=Accent,fontSize=12.sp)
         }
-        Slider(value=opacity,onValueChange={opacity=it},valueRange=.35f..1f,
+        Slider(value=opacity,onValueChange={opacity=it},valueRange=.10f..1f,
             onValueChangeFinished={AppearanceSettings.save(context,AppearanceSettings.value.copy(miniOpacity=opacity))})
         Text("Tüm pencereler",fontWeight=FontWeight.Medium,fontSize=13.sp)
         var zoom by remember(a.zoom){mutableFloatStateOf(a.zoom.toFloat())}

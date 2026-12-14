@@ -2,7 +2,7 @@ package com.osman.floatingbrowser
 import org.junit.Assert.*
 import org.junit.Test
 class AppearanceTest {
-    @Test fun clampAppearance(){val a=WindowAppearance(true,999,.1f).normalized();assertTrue(a.bottomBar);assertEquals(120,a.miniSize);assertEquals(.35f,a.miniOpacity,.001f)}
+    @Test fun clampAppearance(){val a=WindowAppearance(true,999,.1f).normalized();assertTrue(a.bottomBar);assertEquals(120,a.miniSize);assertEquals(.10f,a.miniOpacity,.001f);assertEquals(.10f,WindowAppearance(miniOpacity=0f).normalized().miniOpacity,.001f)}
     @Test fun sharedAppearanceAppliesToEverySession(){
         val first=Session().apply{zoom=70;width=.8f;height=.55f;opacity=.75f;floating=Position(.2f,.8f)}
         val shared=WindowAppearance().inherit(first)

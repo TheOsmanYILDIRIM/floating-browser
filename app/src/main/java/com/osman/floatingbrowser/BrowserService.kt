@@ -70,13 +70,34 @@ class BrowserService:Service() {
     private lateinit var wm:WindowManager
     private var downloadBar:DownloadBar?=null
     private fun showDownloads(){
-        closeReplyPopup()
+        closeSessionChooser();closeReplyPopup()
         windows.values.toList().filter{it.s.mode!=Mode.MINI}.forEach{it.change(Mode.MINI)}
         DownloadCenter.open(this)
     }
     private lateinit var overlayContext:Context
     private val appearanceListener=SharedPreferences.OnSharedPreferenceChangeListener{_,_->windows.values.toList().forEach{it.applyAppearance()}}
     private var switching=false
+    private var sessionChooser:SessionChooser?=null
+    private fun closeSessionChooser(){
+        val old=sessionChooser;sessionChooser=null;old?.close()
+    }
+    private fun showSessionChooser(shortcuts:Boolean){
+        if(shuttingDown||Picker.active||MediaPermissionFlow.current!=null||windows.isEmpty()||windows.values.any{it.s.mode!=Mode.MINI})return
+        closeSessionChooser();closeReplyPopup()
+        val cards=recent().mapNotNull{session->windows[session.id]?.let{window->SessionCard(session,if(shortcuts)null else window.capturePreview())}}
+        val chooser=SessionChooser(overlayContext,wm,bounds(),cards,shortcuts,
+            canAdd={windows.size<MAX_LIVE_SESSIONS},
+            capture={id->windows[id]?.capturePreview()},
+            onDismiss={closeSessionChooser()},
+            onSelect={id->closeSessionChooser();selectWindow(id)},
+            onRemove={id->windows[id]?.let{remove(it)}},
+            onNew={url->closeSessionChooser();add(Session(start=url))})
+        sessionChooser=chooser
+        if(!chooser.show())closeSessionChooser() else downloadBar?.raise()
+    }
+    private fun switchAdjacent(id:String,direction:Int){
+        adjacentSessionId(windows.keys.toList(),id,direction)?.let{selectWindow(it)}
+    }
     private var replyPopup:ReplyPopup?=null
     private var replyPopupId:String?=null
     private fun closeReplyPopup(){
@@ -87,7 +108,7 @@ class BrowserService:Service() {
         val target=windows[id]?:return
         if(shuttingDown||Picker.active||MediaPermissionFlow.current!=null||
             windows.values.any{it.s.mode!=Mode.MINI}||!target.matchesReply(reply))return
-        if(replyPopup!=null&&automatic)return
+        if(sessionChooser!=null||replyPopup!=null&&automatic)return
         closeReplyPopup()
         val popup=ReplyPopup(overlayContext,wm,bounds(),reply,target.s.title,
             onClose={closeReplyPopup()},
@@ -131,10 +152,10 @@ class BrowserService:Service() {
     }
     private fun recent()=orderedSessions(BrowserState.sessions.toList())
     private fun dockHost(id:String)=!switching&&windows.isNotEmpty()&&windows.values.all{it.s.mode==Mode.MINI}&&recent().firstOrNull()?.id==id
-    private fun refreshDock(){if(!switching){windows.values.toList().forEach{it.layout()};downloadBar?.sync()}}
+    private fun refreshDock(){if(Picker.active||MediaPermissionFlow.current!=null)closeSessionChooser();if(!switching){windows.values.toList().forEach{it.layout()};downloadBar?.sync()}}
     private fun selectWindow(id:String,requestFocus:Boolean=true){
         val target=windows[id]?:return
-        closeReplyPopup()
+        closeSessionChooser();closeReplyPopup()
         switching=true
         try{
             windows.values.toList().filter{it!==target&&it.s.mode!=Mode.MINI}.forEach{it.change(Mode.MINI)}
@@ -144,7 +165,7 @@ class BrowserService:Service() {
         }finally{switching=false;refreshDock()}
     }
     private fun autoExpand(id:String){
-        if(MediaPermissionFlow.current!=null||Picker.active||windows.values.any{it.s.mode!=Mode.MINI})return
+        if(sessionChooser!=null||MediaPermissionFlow.current!=null||Picker.active||windows.values.any{it.s.mode!=Mode.MINI})return
         val host=recent().firstOrNull()?.id?.let{windows[it]}
         if(host?.deferDockExpansion(id)==true)return
         selectWindow(id,false)
@@ -229,10 +250,10 @@ class BrowserService:Service() {
             windows.remove(s.id);BrowserState.sessions.remove(s);w.dispose();refreshDock();Toast.makeText(this,"Pencere açılamadı",Toast.LENGTH_SHORT).show();null}
     }
     private fun remove(w:BrowserWindow){if(replyPopupId==w.s.id)closeReplyPopup();windows.remove(w.s.id);BrowserState.sessions.remove(w.s);w.dispose();BrowserState.store(this)
-        if(windows.isEmpty())stopSelf() else {notifyForeground();refreshDock()}}
+        if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
-    override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
-    override fun onDestroy(){shuttingDown=true;downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
+    override fun onDestroy(){shuttingDown=true;closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -247,6 +268,8 @@ class BrowserService:Service() {
         private var toolbarEditing by mutableStateOf(false)
         private var toolbarGesture:ToolbarDragGesture?=null
         private var toolbarCancelled=false
+        // 1 = existing floating drag, 2 = horizontal session swipe, 3 = consumed without motion.
+        private var toolbarAxis=0
         private val root=object:FrameLayout(overlayContext){
             override fun startActionModeForChild(originalView:View,callback:ActionMode.Callback):ActionMode? =
                 beginSelectionMode(originalView,callback,ActionMode.TYPE_PRIMARY)
@@ -271,10 +294,10 @@ class BrowserService:Service() {
                 }
                 if(s.mode==Mode.MINI)return miniTouch(event)
                 if(event.actionMasked==MotionEvent.ACTION_DOWN){
-                    toolbarGesture=null;toolbarCancelled=false
+                    toolbarGesture=null;toolbarCancelled=false;toolbarAxis=0
                     if(!focused)focus(this@BrowserWindow)
                     // Use screen coordinates: local coordinates move with the overlay.
-                    if(s.mode==Mode.FLOAT&&!toolbarEditing&&!managerOpen&&!menuOpen&&keyboard==0&&!imeVisible()){
+                    if((s.mode==Mode.FLOAT||(bottomBar&&windows.size>1))&&!toolbarEditing&&!managerOpen&&!menuOpen&&keyboard==0&&!imeVisible()){
                         val pos=IntArray(2);chrome.getLocationOnScreen(pos)
                         if(event.rawX>=pos[0]&&event.rawX<pos[0]+chrome.width&&
                             event.rawY>=pos[1]&&event.rawY<pos[1]+chrome.height){
@@ -292,15 +315,23 @@ class BrowserService:Service() {
                             val wasDragging=gesture.dragging
                             val delta=gesture.move(event.rawX,event.rawY)
                             if(delta!=null){
-                                if(!wasDragging){cancelToolbarChild(event);dragStart()}
-                                drag(delta.first,delta.second)
+                                if(!wasDragging){
+                                    cancelToolbarChild(event)
+                                    toolbarAxis=when{
+                                        bottomBar&&windows.size>1&&horizontalSwipe(delta.first,delta.second)->2
+                                        s.mode==Mode.FLOAT->1
+                                        else->3
+                                    }
+                                    if(toolbarAxis==1)dragStart()
+                                }
+                                if(toolbarAxis==1)drag(delta.first,delta.second)
                                 return true
                             }
                             super.dispatchTouchEvent(event);return true
                         }
                         MotionEvent.ACTION_POINTER_DOWN->{
                             if(!toolbarCancelled){
-                                if(gesture.dragging)dragEnd()else cancelToolbarChild(event)
+                                if(gesture.dragging){if(toolbarAxis==1)dragEnd()}else cancelToolbarChild(event)
                                 toolbarCancelled=true
                             }
                             return true
@@ -309,8 +340,14 @@ class BrowserService:Service() {
                             toolbarGesture=null
                             if(toolbarCancelled){toolbarCancelled=false;return true}
                             if(gesture.dragging){
-                                if(event.actionMasked==MotionEvent.ACTION_UP)gesture.move(event.rawX,event.rawY)?.let{drag(it.first,it.second)}
-                                dragEnd();return true
+                                if(toolbarAxis==1){
+                                    if(event.actionMasked==MotionEvent.ACTION_UP)gesture.move(event.rawX,event.rawY)?.let{drag(it.first,it.second)}
+                                    dragEnd()
+                                }else if(toolbarAxis==2&&event.actionMasked==MotionEvent.ACTION_UP){
+                                    val direction=gesture.sessionDirection(event.rawX,event.rawY,dp(48).toFloat())
+                                    if(direction!=0){root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);switchAdjacent(s.id,direction)}
+                                }
+                                return true
                             }
                             super.dispatchTouchEvent(event);return true
                         }
@@ -649,6 +686,22 @@ class BrowserService:Service() {
         private var pendingIme=0
         private var miniActive=false
         private var miniMoved=false
+        private var miniLongPressed=false
+        private var miniSecondTap=false
+        private var pendingTapId:String?=null
+        private var lastTapTime=0L
+        private var lastTapX=0f
+        private var lastTapY=0f
+        private val miniTapCommit=Runnable {
+            val id=pendingTapId;pendingTapId=null;pendingDockId=null
+            if(id!=null&&attached&&s.mode==Mode.MINI&&dockShown&&sessionChooser==null&&!Picker.active&&MediaPermissionFlow.current==null)selectWindow(id)
+        }
+        private val miniLongPress=Runnable {
+            if(miniActive&&!miniMoved&&attached&&s.mode==Mode.MINI&&dockShown&&!Picker.active&&MediaPermissionFlow.current==null){
+                miniLongPressed=true;pendingDockId=null;pendingTapId=null;root.removeCallbacks(miniTapCommit)
+                root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);showSessionChooser(false)
+            }
+        }
         private var miniPointer=-1
         private var miniDownX=0f
         private var miniDownY=0f
@@ -767,7 +820,7 @@ class BrowserService:Service() {
             if(s.mode==Mode.MINI)change(wasMode,requestFocus)else if(requestFocus)focus(this)
         }
         fun deferDockExpansion(id:String):Boolean {
-            if(!miniActive)return false
+            if(!miniActive&&pendingTapId==null)return false
             pendingDockId=id;return true
         }
         private fun showManager(show:Boolean,tab:Int=0){
@@ -1114,7 +1167,8 @@ class BrowserService:Service() {
         fun change(mode:Mode,requestFocus:Boolean=true){
             if(mode==s.mode)return
             if(mode==Mode.MINI){closeContextMenus();cancelFilePicker();cancelMediaRequest()}
-            root.removeCallbacks(miniFrame);miniFrameScheduled=false;miniActive=false;pendingDockId=null
+            root.removeCallbacks(miniFrame);root.removeCallbacks(miniLongPress);root.removeCallbacks(miniTapCommit)
+            miniFrameScheduled=false;miniActive=false;pendingDockId=null;pendingTapId=null
             if(mode==Mode.MINI){menuOpen=false;showManager(false);wasMode=s.mode;s.restoreMode=wasMode; if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
             s.mode=mode
             if(mode==Mode.MINI||!requestFocus)setFocus(false)else focus(this)
@@ -1128,7 +1182,9 @@ class BrowserService:Service() {
             dockShown=mode==Mode.MINI&&dockHost(s.id)
             dockGeometry=DockGeometry.create(dp(AppearanceSettings.value.miniSize),dp(26),dp(7),recent().size,w,h)
             val permissionUi=MediaPermissionFlow.current!=null||Picker.active
-            lp.alpha=if(permissionUi)0f else if(dockShown)AppearanceSettings.value.miniOpacity else if(mode==Mode.MINI)0f else s.opacity
+            // Keep the input window opaque to WindowManager; only its drawn badge is translucent.
+            lp.alpha=if(permissionUi)0f else if(dockShown)1f else if(mode==Mode.MINI)0f else s.opacity
+            bubble.alpha=AppearanceSettings.value.miniOpacity
             lp.flags=if(permissionUi||mode==Mode.MINI&&!dockShown)lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             lp.flags=if(permissionUi||!focused||mode==Mode.MINI)lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
             val availH=(h-keyboard).coerceAtLeast(1)
@@ -1167,24 +1223,34 @@ class BrowserService:Service() {
         private fun miniTouch(e:MotionEvent):Boolean {
             when(e.actionMasked){
                 MotionEvent.ACTION_DOWN->{
-                    miniActive=true;miniMoved=false;miniPointer=e.getPointerId(0)
+                    miniActive=true;miniMoved=false;miniLongPressed=false;miniPointer=e.getPointerId(0)
                     miniDownX=e.rawX;miniDownY=e.rawY;miniStartX=lp.x;miniStartY=lp.y
                     miniTargetX=lp.x;miniTargetY=lp.y;miniBounds=bounds()
                     tapSessionId=recent().getOrNull(dockGeometry.target(e.x,e.y))?.id
+                    val doubleSlop=ViewConfiguration.get(overlayContext).scaledDoubleTapSlop.toFloat()
+                    miniSecondTap=pendingTapId!=null&&pendingTapId==tapSessionId&&isMiniDoubleTap(e.eventTime-lastTapTime,e.rawX-lastTapX,e.rawY-lastTapY,ViewConfiguration.getDoubleTapTimeout().toLong(),doubleSlop)
+                    root.removeCallbacks(miniTapCommit);pendingTapId=null
+                    root.removeCallbacks(miniLongPress);root.postDelayed(miniLongPress,ViewConfiguration.getLongPressTimeout().toLong())
                 }
                 MotionEvent.ACTION_MOVE->{
-                    if(!miniActive||e.getPointerId(0)!=miniPointer)return true
+                    if(!miniActive||miniLongPressed||e.getPointerId(0)!=miniPointer)return true
                     val dx=e.rawX-miniDownX;val dy=e.rawY-miniDownY
                     val slop=ViewConfiguration.get(overlayContext).scaledTouchSlop
                     if(!miniMoved&&dx*dx+dy*dy<slop.toFloat()*slop)return true
-                    miniMoved=true
+                    miniMoved=true;root.removeCallbacks(miniLongPress)
                     val pos=clampedDrag(miniStartX,miniStartY,dx,dy,miniBounds.left,miniBounds.top,miniBounds.right,miniBounds.bottom,lp.width,lp.height)
                     miniTargetX=pos.first;miniTargetY=pos.second
                     if(!miniFrameScheduled){miniFrameScheduled=true;root.postOnAnimation(miniFrame)}
                 }
+                MotionEvent.ACTION_POINTER_DOWN->{
+                    root.removeCallbacks(miniLongPress);root.removeCallbacks(miniTapCommit);pendingTapId=null
+                    root.removeCallbacks(miniFrame);miniFrameScheduled=false
+                    if(miniMoved){flushMini();BrowserState.dockPosition=Position.from(lastX,lastY,miniBounds.width(),miniBounds.height(),lp.width,lp.height);BrowserState.store(this@BrowserService)}
+                    miniActive=false;pendingDockId=null
+                }
                 MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->{
                     if(!miniActive)return true
-                    root.removeCallbacks(miniFrame);miniFrameScheduled=false
+                    root.removeCallbacks(miniLongPress);root.removeCallbacks(miniFrame);miniFrameScheduled=false
                     if(miniMoved){
                         flushMini()
                         BrowserState.dockPosition=Position.from(lastX,lastY,miniBounds.width(),miniBounds.height(),lp.width,lp.height)
@@ -1192,8 +1258,14 @@ class BrowserService:Service() {
                     }
                     val pending=pendingDockId
                     miniActive=false;pendingDockId=null
-                    if(!miniMoved&&e.actionMasked==MotionEvent.ACTION_UP)tapSessionId?.let{openDockSession(it)}
-                    else if(pending!=null&&windows[pending]?.s?.phase==Phase.READY&&AutomationSettings.value.expandOnReady&&!Picker.active)autoExpand(pending)
+                    if(!miniMoved&&!miniLongPressed&&e.actionMasked==MotionEvent.ACTION_UP){
+                        if(miniSecondTap){
+                            root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);showSessionChooser(true)
+                        }else if(tapSessionId!=null){
+                            pendingTapId=tapSessionId;lastTapTime=e.eventTime;lastTapX=e.rawX;lastTapY=e.rawY
+                            root.postDelayed(miniTapCommit,ViewConfiguration.getDoubleTapTimeout().toLong())
+                        }
+                    }else if(!miniLongPressed&&pending!=null&&windows[pending]?.s?.phase==Phase.READY&&AutomationSettings.value.expandOnReady&&!Picker.active)autoExpand(pending)
                 }
             }
             return true
@@ -1212,7 +1284,20 @@ class BrowserService:Service() {
             if(s.mode==Mode.MINI)s.mini=p else s.floating=p
             layout()
         }
-        fun dispose(){closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
+        fun capturePreview():androidx.compose.ui.graphics.ImageBitmap? {
+            val w=pageViewport.width;val h=pageViewport.height
+            if(!attached||w<=0||h<=0||rendererUnresponsive)return null
+            return runCatching{
+                val scale=minOf(1f,360f/w,440f/h)
+                val bitmap=Bitmap.createBitmap((w*scale).roundToInt().coerceAtLeast(1),(h*scale).roundToInt().coerceAtLeast(1),Bitmap.Config.ARGB_8888)
+                val canvas=android.graphics.Canvas(bitmap);canvas.scale(scale,scale);pageViewport.draw(canvas)
+                // A renderer can produce a blank software snapshot; do not pretend it is a preview.
+                val first=bitmap.getPixel(0,0)
+                val varied=(0..6).any{y->(0..6).any{x->bitmap.getPixel(x*(bitmap.width-1)/6,y*(bitmap.height-1)/6)!=first}}
+                if(varied)bitmap.asImageBitmap()else {bitmap.recycle();null}
+            }.getOrNull()
+        }
+        fun dispose(){root.removeCallbacks(miniLongPress);root.removeCallbacks(miniTapCommit);pendingTapId=null;closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
             chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();pageViewport.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
         @Composable private fun SiteMark(session:Session,modifier:Modifier){
             val icon=session.siteIcon
@@ -1507,6 +1592,7 @@ internal class ToolbarDragGesture(private val downX:Float,private val downY:Floa
         private set
     private var lastX=downX
     private var lastY=downY
+    fun sessionDirection(x:Float,y:Float,threshold:Float)=sessionSwipeDirection(x-downX,y-downY,threshold)
     fun move(x:Float,y:Float):Pair<Float,Float>?{
         if(!dragging){
             val dx=x-downX;val dy=y-downY
