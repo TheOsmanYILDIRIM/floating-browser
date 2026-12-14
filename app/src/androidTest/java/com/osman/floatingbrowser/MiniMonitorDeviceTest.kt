@@ -5,6 +5,10 @@ import android.net.Uri
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
@@ -52,6 +56,25 @@ class MiniMonitorDeviceTest{
             return count
         }finally{image.recycle()}
     }
+    private fun bubbleTouch(hold:Long=0){
+        val rect=main{requireNotNull(MonitorFixture.window).bounds.invoke()}
+        assertTrue("Bubble has real hit area",rect.width()>0&&rect.height()>0)
+        val start=SystemClock.uptimeMillis()
+        fun send(action:Int){
+            val event=MotionEvent.obtain(start,SystemClock.uptimeMillis(),action,rect.exactCenterX(),rect.exactCenterY(),0)
+            event.source=InputDevice.SOURCE_TOUCHSCREEN
+            try{assertTrue("Touch injection",inst.uiAutomation.injectInputEvent(event,true))}finally{event.recycle()}
+        }
+        send(MotionEvent.ACTION_DOWN)
+        if(hold>0)SystemClock.sleep(hold)
+        send(MotionEvent.ACTION_UP)
+    }
+    private fun panelText(label:String):Boolean =
+        inst.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)?.isNotEmpty()==true
+    private fun closePanel(){
+        assertTrue(inst.uiAutomation.injectInputEvent(KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_BACK),true))
+        assertTrue(inst.uiAutomation.injectInputEvent(KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_BACK),true))
+    }
     @Test fun realWebViewMiniBadgeTransitions(){
         val c=inst.targetContext
         main{ReplySettings.save(c,ReplyPreferences(mode=ReplyMode.INDICATOR))}
@@ -69,6 +92,24 @@ class MiniMonitorDeviceTest{
         await("second mini BUSY and blue"){phase()==Phase.BUSY&&colorCount(0xFF88AEFF.toInt())>=12}
         assertEquals("true",eval("window.fixtureFinish()"))
         await("second mini READY and green"){phase()==Phase.READY&&colorCount(0xFF6DE1B5.toInt())>=12}
-        println("MINI_DEVICE_PASS: native and screenshot blue/green transitions, two turns")
+        val original=main{requireNotNull(MonitorFixture.window).web}
+        main{AppearanceSettings.save(c,AppearanceSettings.value.copy(miniOpacity=.10f))}
+        SystemClock.sleep(300)
+        bubbleTouch()
+        await("10% opacity tap restores live WebView"){
+            main{BrowserState.sessions.single().mode!=Mode.MINI&&MonitorFixture.window?.web===original}
+        }
+        main{requireNotNull(MonitorFixture.window).minimize()}
+        await("mini for long press"){main{BrowserState.sessions.single().mode==Mode.MINI}}
+        bubbleTouch(ViewConfiguration.getLongPressTimeout().toLong()+150)
+        await("long press opens overview"){panelText("Açık pencereler")}
+        assertTrue("Overview does not expand a page",main{BrowserState.sessions.single().mode==Mode.MINI})
+        closePanel()
+        await("overview closed"){!panelText("Açık pencereler")}
+        bubbleTouch();bubbleTouch()
+        await("double tap opens new tab shortcuts"){panelText("Yeni sekme")}
+        assertTrue("Quick panel does not create a WebView by itself",main{BrowserState.sessions.single().mode==Mode.MINI&&MonitorFixture.window?.web===original})
+        closePanel()
+        println("MINI_DEVICE_PASS: native and screenshot blue/green transitions, two turns, low-alpha tap, long press overview, double tap shortcuts")
     }
 }

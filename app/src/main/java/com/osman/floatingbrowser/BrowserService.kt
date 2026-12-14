@@ -108,7 +108,7 @@ class BrowserService:Service() {
         val target=windows[id]?:return
         if(shuttingDown||Picker.active||MediaPermissionFlow.current!=null||
             windows.values.any{it.s.mode!=Mode.MINI}||!target.matchesReply(reply))return
-        if(sessionChooser!=null||replyPopup!=null&&automatic)return
+        if(sessionChooser!=null||automatic&&(replyPopup!=null||windows.values.any{it.isDockGestureActive()}))return
         closeReplyPopup()
         val popup=ReplyPopup(overlayContext,wm,bounds(),reply,target.s.title,
             onClose={closeReplyPopup()},
@@ -249,7 +249,7 @@ class BrowserService:Service() {
         }catch(e:Exception){
             windows.remove(s.id);BrowserState.sessions.remove(s);w.dispose();refreshDock();Toast.makeText(this,"Pencere açılamadı",Toast.LENGTH_SHORT).show();null}
     }
-    private fun remove(w:BrowserWindow){if(replyPopupId==w.s.id)closeReplyPopup();windows.remove(w.s.id);BrowserState.sessions.remove(w.s);w.dispose();BrowserState.store(this)
+    private fun remove(w:BrowserWindow){if(replyPopupId==w.s.id)closeReplyPopup();sessionChooser?.removeCard(w.s.id);windows.remove(w.s.id);BrowserState.sessions.remove(w.s);w.dispose();BrowserState.store(this)
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
@@ -819,8 +819,9 @@ class BrowserService:Service() {
             showManager(false)
             if(s.mode==Mode.MINI)change(wasMode,requestFocus)else if(requestFocus)focus(this)
         }
+        fun isDockGestureActive()=miniActive||pendingTapId!=null
         fun deferDockExpansion(id:String):Boolean {
-            if(!miniActive&&pendingTapId==null)return false
+            if(!isDockGestureActive())return false
             pendingDockId=id;return true
         }
         private fun showManager(show:Boolean,tab:Int=0){

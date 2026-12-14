@@ -89,6 +89,7 @@ internal class SessionChooser(
         if(attached)runCatching{wm.removeViewImmediate(root)}
         attached=false;view.disposeComposition();cards.clear();owner.close()
     }
+    fun removeCard(id:String){cards.removeAll{it.session.id==id}}
     private fun loadPreviews(){
         if(previewsLoaded)return
         previewsLoaded=true
@@ -97,7 +98,7 @@ internal class SessionChooser(
     @Composable private fun Content(){
         var shortcuts by remember{mutableStateOf(startShortcuts)}
         var address by remember{mutableStateOf("")}
-        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.48f))){
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.48f)).imePadding()){
             Box(Modifier.fillMaxSize().clickable(onClickLabel="Paneli kapat",onClick=onDismiss))
             val panelHeight=(maxHeight-24.dp).coerceAtLeast(1.dp)
             Surface(modifier=Modifier.align(if(shortcuts)Alignment.BottomCenter else Alignment.Center)
@@ -157,7 +158,7 @@ internal class SessionChooser(
                     else Box(Modifier.size(18.dp).background(Panel,RoundedCornerShape(5.dp)),contentAlignment=Alignment.Center){Text("●",fontSize=10.sp,color=Accent)}
                     Spacer(Modifier.width(5.dp))
                     Text(miniTitle(session.title),modifier=Modifier.weight(1f).clickable{onSelect(session.id)},fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-                    TextButton(onClick={cards.removeAll{it.session.id==session.id};onRemove(session.id)},modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("×",fontSize=20.sp)}
+                    TextButton(onClick={onRemove(session.id)},modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("×",fontSize=20.sp)}
                 }
                 Box(Modifier.fillMaxWidth().height(135.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF202530))
                     .clickable(onClickLabel="Pencereyi aç"){onSelect(session.id)},contentAlignment=Alignment.Center){
