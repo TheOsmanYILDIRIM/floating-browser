@@ -33,5 +33,14 @@ class DockTest {
         assertEquals(0f,DockAttention.pulse(Phase.IDLE,.25f),0f)
         for(phase in Phase.entries)for(i in 0..100)assertTrue(DockAttention.pulse(phase,i/100f) in 0f..1f)
     }
+    @Test fun auraIsSteadyAtRestAndBrightensOnlyDuringFiniteTransitions(){
+        for(phase in Phase.entries){
+            val base=DockAttention.auraStrength(phase,1f)
+            assertEquals(base,DockAttention.auraStrength(phase,0f),0f)
+            for(i in 0..100)assertTrue(DockAttention.auraStrength(phase,i/100f) in 0f..1f)
+        }
+        assertTrue(DockAttention.auraStrength(Phase.READY,.25f)>DockAttention.auraStrength(Phase.READY,1f))
+        assertEquals(.28f,DockAttention.auraStrength(Phase.IDLE,.25f),0f)
+    }
     @Test fun idlePollingSlows(){assertEquals(5000L,phasePollDelay(Phase.READY,Mode.MINI));assertEquals(1200L,phasePollDelay(Phase.BUSY,Mode.MINI));assertEquals(4,MAX_LIVE_SESSIONS)}
 }

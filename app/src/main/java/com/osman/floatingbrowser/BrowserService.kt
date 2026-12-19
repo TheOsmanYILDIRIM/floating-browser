@@ -1446,6 +1446,34 @@ class BrowserService:Service() {
             }
             return color to motion.asState()
         }
+        @Composable private fun DockAura(phase:Phase,color:Color,motion:androidx.compose.runtime.State<Float>,modifier:Modifier,rounded:Boolean){
+            // Two inexpensive radial gradients, behind the site mark. No blur layer,
+            // shadow, infinite animation or change to the measured input bounds.
+            Canvas(modifier){
+                val d=size.minDimension
+                if(d<=0f)return@Canvas
+                val strength=DockAttention.auraStrength(phase,motion.value)
+                val pulse=DockAttention.pulse(phase,motion.value)
+                val radius=d*(.70f+.09f*pulse)
+                val corner=CornerRadius(d*if(rounded).40f else .5f)
+                drawRoundRect(Color(0xFF10151C).copy(alpha=.93f),cornerRadius=corner)
+                drawRoundRect(
+                    brush=Brush.radialGradient(
+                        0f to color.copy(alpha=.96f*strength),
+                        .52f to color.copy(alpha=.92f*strength),
+                        .76f to color.copy(alpha=.52f*strength),
+                        1f to color.copy(alpha=0f),
+                        center=Offset(size.width*.48f,size.height*.44f),radius=radius),
+                    cornerRadius=corner)
+                drawRoundRect(
+                    brush=Brush.radialGradient(
+                        0f to color.copy(alpha=.58f*strength),
+                        .6f to color.copy(alpha=.30f*strength),
+                        1f to color.copy(alpha=0f),
+                        center=Offset(size.width*.76f,size.height*.78f),radius=d*.56f),
+                    cornerRadius=corner)
+            }
+        }
         @Composable private fun Mini(){
             if(!dockShown)return
             val sessions=recent()
@@ -1464,16 +1492,13 @@ class BrowserService:Service() {
                             key(other.id){
                                 val (otherColor,otherMotion)=dockMotion(other)
                                 Box(Modifier.width(touch).fillMaxHeight(),contentAlignment=Alignment.BottomCenter){
-                                    Box(Modifier.size(tiny).graphicsLayer{
-                                        val pulse=DockAttention.pulse(other.phase,otherMotion.value)
-                                        scaleX=1f-.11f*pulse;scaleY=scaleX
-                                    }.background(Color(0xFF171A20),CircleShape).border(1.5.dp,otherColor,CircleShape).padding(1.5.dp),contentAlignment=Alignment.Center){
-                                        if(other.siteIcon!=null)SiteMark(other,Modifier.fillMaxSize())
-                                        else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(otherColor,CircleShape))
-                                        Canvas(Modifier.matchParentSize()){
+                                    Box(Modifier.size(tiny),contentAlignment=Alignment.Center){
+                                        DockAura(other.phase,otherColor,otherMotion,Modifier.matchParentSize(),false)
+                                        if(other.siteIcon!=null)SiteMark(other,Modifier.fillMaxSize(.78f).graphicsLayer{
                                             val pulse=DockAttention.pulse(other.phase,otherMotion.value)
-                                            if(pulse>0f)drawCircle(otherColor.copy(alpha=.7f*pulse),radius=size.minDimension*.46f,style=Stroke(2.dp.toPx()))
-                                        }
+                                            scaleX=1f+.06f*pulse;scaleY=scaleX
+                                        })
+                                        else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(otherColor,CircleShape))
                                     }
                                 }
                             }
@@ -1481,36 +1506,14 @@ class BrowserService:Service() {
                     }
                     val phase=current.phase
                     val (color,motion)=key(current.id){dockMotion(current)}
-                    val active=phase in setOf(Phase.BUSY,Phase.READY,Phase.ACTION,Phase.ERROR)
-                    val shape=RoundedCornerShape(main*.40f)
                     val badge=(main*.28f).coerceIn(14.dp,32.dp)
                     val description=miniTitle(current.title)+" · "+miniPhaseText(phase)
                     Box(Modifier.size(main).semantics{contentDescription=description}){
-                        // A rounded, layered frame rather than a square icon tile.
-                        Box(Modifier.fillMaxSize().padding(1.dp)
-                            .background(Brush.verticalGradient(listOf(
-                                if(active)color.copy(alpha=.23f)else Color(0xFF34404B),Color(0xFF141A21))),shape)
-                            .border(if(active)3.dp else 2.5.dp,color,shape))
-                        Box(Modifier.fillMaxSize().padding(5.dp)
-                            .border(1.dp,Color.White.copy(alpha=.12f),RoundedCornerShape(main*.34f)))
+                        DockAura(phase,color,motion,Modifier.matchParentSize(),true)
                         SiteMark(current,Modifier.align(Alignment.Center).size(main*DockGeometry.MAIN_ICON_RATIO).graphicsLayer{
                             val pulse=DockAttention.pulse(phase,motion.value)
                             scaleX=1f+.065f*pulse;scaleY=scaleX
                         })
-                        // Two short luminous sweeps on READY, inside the measured frame.
-                        // No shadow outside the overlay, no resizing the touch surface.
-                        Canvas(Modifier.matchParentSize()){
-                            val fraction=motion.value
-                            val pulse=DockAttention.pulse(phase,fraction)
-                            if(pulse>0f){
-                                val inset=(3f+2f*(1f-pulse)).dp.toPx()
-                                val width=(size.width-2*inset).coerceAtLeast(0f)
-                                val height=(size.height-2*inset).coerceAtLeast(0f)
-                                drawRoundRect(color.copy(alpha=.85f*pulse),topLeft=Offset(inset,inset),
-                                    size=Size(width,height),cornerRadius=CornerRadius(width*.38f),
-                                    style=Stroke((2f+2f*pulse).dp.toPx()))
-                            }
-                        }
                         // No text labels; the corner badge is a static vector glyph.
                         if(phase!=Phase.IDLE)Box(Modifier.align(Alignment.BottomEnd).size(badge)
                             .background(color,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape),

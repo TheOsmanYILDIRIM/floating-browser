@@ -1,5 +1,5 @@
 const test=require("node:test"),assert=require("node:assert/strict");
-const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete}=require("../app/src/main/assets/chat-tools.js");
+const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete,compactViewport}=require("../app/src/main/assets/chat-tools.js");
 test("Turkish Unicode tokens and local estimate",()=>{assert.deepEqual(words("İSTANBUL, ışık ve şehir!"),["istanbul","ışık","şehir"]);assert.ok(estimate("şğü")>=1);});
 test("keeps user instructions, recent answers and technical facts exactly",()=>{
  const old=Array.from({length:32},(_,i)=>"Bu eski açıklama şehir görselleri ve taş yüzeylerin genel görünümüne odaklanır. "+["Görsel uyum renk dengesi sağlar.","Yüzey görünümü doğal kalır.","Yerleşim biçimleri farklılaşır."][i%3]).join("\n\n");
@@ -133,4 +133,17 @@ test("history waits for delayed lazy loading and retries within one user action"
  const read=()=>{const start=oldest+Math.floor(scroll.scrollTop/100);return all.slice(Math.max(oldest,start-1),Math.min(24,start+5));};
  const result=await scanHistoryComplete({read,scroller:scroll,alive:()=>true,progress:()=>{},seed:read(),now:()=>time,wait:async ms=>{time+=ms;if(scroll.scrollTop<=1&&++topWaits===4){oldest=0;scroll.scrollHeight=2400;scroll.scrollTop=1200;}},maxSteps:240,maxMillis:110000});
  assert.equal(result.turns.length,24);assert.deepEqual(result.turns.map(t=>t.id),all.map(t=>t.id));assert.equal(result.reason,"edges");
+});
+
+test("compact panel fits a zoomed desktop layout inside a small floating viewport",()=>{
+ const v={width:800,height:500,scale:.3,offsetLeft:120,offsetTop:40};
+ const r=compactViewport(v,980,1600);
+ assert.equal(r.left,120);assert.equal(r.top,40);assert.equal(r.width,240);assert.equal(r.height,150);
+ assert.ok(Math.abs(r.width*r.inverse-v.width)<.0001);
+ assert.ok(Math.abs(r.height*r.inverse-v.height)<.0001);
+});
+test("compact panel follows resize, portrait and pinch zoom without altering page zoom",()=>{
+ assert.deepEqual(compactViewport(null,320,240),{left:0,top:0,width:320,height:240,inverse:1});
+ const r=compactViewport({width:160,height:200,scale:2,offsetLeft:10,offsetTop:20},320,400);
+ assert.deepEqual(r,{left:10,top:20,width:320,height:400,inverse:.5});
 });

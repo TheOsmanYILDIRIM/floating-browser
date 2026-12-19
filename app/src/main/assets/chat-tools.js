@@ -264,7 +264,18 @@ async function scanHistoryComplete(options){
   }
   return {...result,turns:seed,steps};
 }
-if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,messageScroller,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete};return;}
+// Use the visible viewport rather than the desktop/layout viewport. Normalize
+// the local panel scale without modifying the site's zoom or viewport metadata.
+function compactViewport(view,w,h){
+  const valid=n=>Number.isFinite(n)&&n>0;
+  const scale=valid(view?.scale)?view.scale:1;
+  return {left:Number.isFinite(view?.offsetLeft)?view.offsetLeft:0,
+    top:Number.isFinite(view?.offsetTop)?view.offsetTop:0,
+    width:(valid(view?.width)?view.width:Math.max(1,w||1))*scale,
+    height:(valid(view?.height)?view.height:Math.max(1,h||1))*scale,
+    inverse:1/scale};
+}
+if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,messageScroller,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete,compactViewport};return;}
 if(window!==window.top||window.__floatingChatTools||!["chatgpt.com","chat.openai.com"].includes(location.hostname))return;
 let panel=null,route="",generation=0,galleryTicket="";
 let textMemo=new WeakMap();
@@ -341,19 +352,36 @@ function cacheTick(isMini,phase,limited=false){
 }
 function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;}
 function button(label,action,cls){const b=el("button",label,cls);b.type="button";b.addEventListener("click",e=>{if(!e.isTrusted)return;if(location.href!==route){close();return;}action();});return b;}
-function close(){generation++;panel?.remove();panel=null;}
+let releaseViewport=null;
+function close(){generation++;releaseViewport?.();releaseViewport=null;panel?.remove();panel=null;}
 async function copy(text,status,area){try{await navigator.clipboard.writeText(text);status.textContent="Kopyalandı";return;}catch(_){}
   const node=area||el("textarea");if(!area){node.value=text;status.after(node);}node.focus();node.select();try{if(document.execCommand("copy")){status.textContent="Kopyalandı";if(!area)node.remove();return;}}catch(_){}status.textContent="Metin seçildi; Android kopyalama menüsünü kullan.";
 }
-function shell(title,subtitle){
+function shell(title,subtitle,compact=false){
   stopAuto();close();route=location.href;panel=el("div");panel.style.cssText="position:fixed;inset:0;z-index:2147483647;isolation:isolate";const root=panel.attachShadow({mode:"closed"});
   const style=el("style",":host{color-scheme:dark} *{box-sizing:border-box} .sheet{position:absolute;inset:0;background:#101217;color:#f1f2f6;display:flex;flex-direction:column;padding:14px;gap:12px;font:14px/1.45 system-ui,sans-serif;overflow:hidden} header{display:flex;align-items:center;justify-content:space-between;gap:8px} h2{font-size:20px;margin:0;font-weight:650;letter-spacing:-.3px} small,.muted{color:#a5acbb;font-size:12px} button{font:inherit;color:#e9eaf0;background:#222733;border:1px solid #343c4b;border-radius:12px;padding:9px 12px;min-height:42px;cursor:pointer} button.primary{background:#c8d9ff;color:#17233b;border-color:transparent;font-weight:650} button:focus-visible{outline:2px solid #a5bdff} .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap} .row button{flex:1} .stat{padding:12px;background:#1a1e28;border:1px solid #2c3240;border-radius:14px;white-space:pre-line} textarea{background:#181c25;color:#f1f2f6;border:1px solid #343c4b;border-radius:14px;padding:12px;font:13px/1.5 system-ui,sans-serif;resize:none;flex:1;min-height:80px;width:100%} .scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}.card{min-width:0;background:#1a1e28;border:1px solid #2b3240;border-radius:14px;padding:9px;display:flex;flex-direction:column;gap:7px}.card canvas{width:100%;height:110px;object-fit:contain;background:#12151c;border-radius:8px}.name{font-size:12px;overflow-wrap:anywhere}.card button{font-size:12px;padding:6px;min-height:34px}.empty{padding:20px;color:#a5acbb;text-align:center}.status{min-height:18px;overflow-wrap:anywhere;font-size:12px;color:#b8c8e9} [hidden]{display:none!important}");
-  const sheet=el("section",null,"sheet"),head=el("header"),titles=el("div");titles.append(el("h2",title),el("small",subtitle));head.append(titles,button("Kapat",close));sheet.append(head);root.append(style,sheet);document.documentElement.append(panel);return sheet;
+  const sheet=el("section",null,compact?"sheet compact-sheet":"sheet"),head=el("header"),titles=el("div");titles.append(el("h2",title),el("small",subtitle));head.append(titles,button("Kapat",close));sheet.append(head);root.append(style,sheet);
+  if(compact){
+    // Every control participates in normal scrolling, even in a short landscape window.
+    root.append(el("style",":host{contain:layout style paint} .compact-sheet{overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;gap:8px;padding:10px;scrollbar-width:thin;min-width:0} .compact-sheet>*{flex-shrink:0;min-width:0;max-width:100%} .compact-sheet header{position:sticky;top:-10px;z-index:1;background:#101217;padding:4px 0;gap:6px} .compact-sheet header>div{min-width:0;overflow-wrap:anywhere} .compact-sheet h2{font-size:17px} .compact-sheet header button{flex:none} .compact-sheet button{min-height:40px;padding:7px 9px;white-space:normal;overflow-wrap:anywhere;font-size:13px} .compact-sheet .row{gap:6px} .compact-sheet .row button{flex:1 1 0;min-width:0} .compact-sheet .stat{padding:9px;font-size:12px;overflow-wrap:anywhere} .compact-sheet .actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,135px),1fr));gap:6px} .compact-sheet .actions button{width:100%;min-width:0} .compact-sheet .actions .primary{grid-column:1/-1} .compact-sheet textarea{flex:none;height:clamp(88px,36%,420px);min-height:88px;max-width:100%;font-size:12px;overflow:auto}"));
+    const host=panel,v=window.visualViewport;
+    let pending=0;
+    const fit=()=>{
+      pending=0;if(panel!==host)return;
+      const r=compactViewport(v,window.innerWidth,window.innerHeight);
+      Object.assign(host.style,{inset:"auto",left:r.left+"px",top:r.top+"px",width:r.width+"px",height:r.height+"px",transformOrigin:"top left",transform:"scale("+r.inverse+")"});
+    };
+    const resize=()=>{if(!pending)pending=requestAnimationFrame(fit);};
+    v?.addEventListener("resize",resize);v?.addEventListener("scroll",resize);window.addEventListener("resize",resize);
+    releaseViewport=()=>{if(pending)cancelAnimationFrame(pending);v?.removeEventListener("resize",resize);v?.removeEventListener("scroll",resize);window.removeEventListener("resize",resize);};
+    fit();
+  }
+  document.documentElement.append(panel);return sheet;
 }
 function openCompact(ticket){
   stopAuto();captureJob=null;const key=conversationKey(location.href),cached=transcriptCache.get(key);
   let source=cached?.rows||[];
-  const sheet=shell("Sohbeti aktar","Yerel metin önbelleği • 30 dk");
+  const sheet=shell("Sohbeti aktar","Yerel metin önbelleği • 30 dk",true);
   const controls=el("div",null,"row"),stats=el("div",null,"stat"),area=el("textarea"),status=el("div",null,"status");
   area.readOnly=true;let full=raw(source),short=null,mode="raw",scanning=false,cancelScan=false,compute=0;
   const fmt=text=>{const bytes=new TextEncoder().encode(text).length;return text.length.toLocaleString("tr-TR")+" karakter · ~"+Math.ceil(bytes/4).toLocaleString("tr-TR")+" token · "+(bytes/1024).toLocaleString("tr-TR",{maximumFractionDigits:1})+" KB";};
@@ -393,7 +421,7 @@ function openCompact(ticket){
     const blob=new Blob([text],{type:"text/plain;charset=utf-8"}),name=exportName(document.title,mode),url=URL.createObjectURL(blob);
     try{window.__floatingDownload(url,name);status.textContent=name+" · Kaydetme isteği gönderildi. Sonucu İndirmeler'de kontrol et.";}
     finally{URL.revokeObjectURL(url);}
-  },"primary");
+  });
   const prepare=button("Yeni sohbet için hazırla",async()=>{
     if(scanning||prepare.disabled)return;
     const text=mode==="compact"?short:full;
@@ -408,7 +436,8 @@ function openCompact(ticket){
     }catch(_){if(present())status.textContent="Aktarım hazırlanamadı. Tekrar deneyebilir veya TXT kaydedebilirsin.";}
     finally{if(present()){prepare.disabled=prepared;history.disabled=false;}}
   },"primary");
-  controls.append(a,b);sheet.append(controls,stats,area,status,history,prepare,save);calculate();
+  const actions=el("div",null,"actions");actions.append(prepare,history,save);
+  controls.append(a,b);sheet.append(controls,stats,actions,status,area);calculate();
   const initRevision=compute;
   readRowsAsync(()=>present()&&compute===initRevision&&!scanning).then(rows=>{
     if(!rows?.length||!present()||compute!==initRevision||scanning)return;
