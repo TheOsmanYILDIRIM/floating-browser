@@ -1,5 +1,5 @@
 const test=require("node:test"),assert=require("node:assert/strict");
-const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory}=require("../app/src/main/assets/chat-tools.js");
+const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,mergeCached,createTranscriptCache,conversationKey,exportName}=require("../app/src/main/assets/chat-tools.js");
 test("Turkish Unicode tokens and local estimate",()=>{assert.deepEqual(words("İSTANBUL, ışık ve şehir!"),["istanbul","ışık","şehir"]);assert.ok(estimate("şğü")>=1);});
 test("keeps user instructions, recent answers and technical facts exactly",()=>{
  const old=Array.from({length:32},(_,i)=>"Bu eski açıklama şehir görselleri ve taş yüzeylerin genel görünümüne odaklanır. "+["Görsel uyum renk dengesi sağlar.","Yüzey görünümü doğal kalır.","Yerleşim biçimleri farklılaşır."][i%3]).join("\n\n");
@@ -56,4 +56,29 @@ test("manual history cancellation does not report complete coverage",async()=>{
  const scroll={scrollHeight:2000,clientHeight:400,scrollTop:1200};let reads=0;
  const result=await scanHistory({read:()=>[row(1)],scroller:scroll,alive:()=>reads<2,progress:()=>{},wait:async()=>{reads++;},now:()=>0});
  assert.equal(result.reason,"stopped");assert.equal(scroll.scrollTop,1200);
+});
+
+test("cache merges stable overlapping IDs and rejects a changed branch",()=>{
+ const before=[row(1),row(2),row(3),row(4)],later=[{...row(3),text:"updated"},row(4),row(5)];
+ const merged=mergeCached(before,later);assert.equal(merged.compatible,true);assert.deepEqual(merged.turns.map(x=>x.id),[1,2,3,4,5].map(i=>"message-"+i));assert.equal(merged.turns[2].text,"updated");
+ assert.equal(mergeCached(before,[row(2),row(7)]).compatible,false);
+});
+test("cache can extend from a unique text anchor without message IDs",()=>{
+ const noid=i=>({...row(i),id:""});const m=mergeCached([noid(1),noid(2)],[noid(2),noid(3)]);assert.equal(m.compatible,true);assert.equal(m.turns.length,3);
+});
+test("cache expiry, memory limits and conversation isolation",()=>{
+ let time=0;const cache=createTranscriptCache({now:()=>time,ttl:100,maxChars:400,maxEntries:2});
+ cache.put("a",[row(1),row(2)],{coverage:"edges",attempted:true});assert.equal(cache.get("a").coverage,"edges");
+ time=50;cache.put("b",[row(3)]);assert.equal(cache.get("b").rows[0].id,"message-3");assert.equal(cache.get("a").rows.length,2);
+ time=100;assert.equal(cache.get("a"),null);assert.ok(cache.get("b"));
+ cache.put("c",Array.from({length:10},(_,i)=>row(i)),{coverage:"edges"});assert.equal(cache.get("c").coverage,"limited");assert.ok(cache.get("c").rows.length<10);assert.equal(cache.get("c").rows.at(-1).id,"message-9");
+});
+test("cache keeps complete coverage for an overlapping window, not a changed branch",()=>{
+ const cache=createTranscriptCache();cache.put("a",[row(1),row(2),row(3)],{coverage:"edges",attempted:true});
+ cache.put("a",[row(2),row(3)]);assert.equal(cache.get("a").coverage,"edges");assert.equal(cache.get("a").attempted,true);
+ cache.put("a",[row(2),row(8)]);assert.equal(cache.get("a").coverage,"partial");assert.equal(cache.get("a").attempted,false);
+});
+test("conversation keys and UTF-8 TXT names are scoped",()=>{
+ assert.equal(conversationKey("https://chatgpt.com/g/p/c/abc-123?x=1"),"https://chatgpt.com/c/abc-123");assert.equal(conversationKey("https://chatgpt.com/"),"");assert.equal(conversationKey("https://evil.test/c/abc"),"");assert.equal(conversationKey("https://chatgpt.com.evil.test/c/abc"),"");
+ assert.equal(exportName("Şehir / plan","compact",new Date("2026-12-19T10:00:00Z")),"Şehir _ plan-compact-2026-12-19.txt");
 });

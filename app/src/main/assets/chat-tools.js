@@ -1,4 +1,4 @@
-/* Manual local conversation tools: no external requests or observers. */
+/* Local conversation tools with a bounded, temporary RAM cache. */
 (function(){
 "use strict";
 const stop=new Set("ve veya ile için bir bu şu o da de ki ama ancak gibi olarak olan oldu olmak daha çok en her ise ben sen biz siz onlar var yok the a an and or of to in is are be for with on that this it as at from by".split(" "));
@@ -94,6 +94,64 @@ function collectTurns(doc,includeText=true){
   const ids=new Set();return out.filter(t=>!t.id||(!ids.has(t.id)&&!!ids.add(t.id)));
 }
 function sameTurn(a,b){return a.role===b.role&&(a.id&&b.id?a.id===b.id:a.text===b.text);}
+function mergeCached(existing,incoming){
+  if(!existing.length)return {turns:incoming.slice(),compatible:true};
+  if(!incoming.length)return {turns:existing.slice(),compatible:true};
+  const index=new Map();existing.forEach((t,i)=>{if(t.id)index.set(t.id,i);});
+  let shift=null;
+  for(let i=0;i<incoming.length;i++){const old=index.get(incoming[i].id);if(old===undefined)continue;
+    if(shift===null)shift=old-i;else if(shift!==old-i)return {turns:incoming.slice(),compatible:false};}
+  if(shift===null){
+    // When IDs are missing, find an unambiguous exact-text anchor. Do not
+    // join unrelated snapshots or repeated-message branches by guesswork.
+    const unique=new Map();
+    existing.forEach((t,i)=>{const k=t.role+"\0"+t.text;unique.set(k,unique.has(k)?-1:i);});
+    for(let i=0;i<incoming.length;i++){const j=unique.get(incoming[i].role+"\0"+incoming[i].text);
+      if(j===undefined||j<0||!sameTurn(existing[j],incoming[i]))continue;
+      if(shift===null)shift=j-i;else if(shift!==j-i)return {turns:incoming.slice(),compatible:false};}
+    if(shift===null){
+      if(existing.length===incoming.length&&existing.every((t,i)=>sameTurn(t,incoming[i])))return {turns:incoming.slice(),compatible:true};
+      return {turns:incoming.slice(),compatible:false};
+    }
+  }
+  for(let j=Math.max(0,shift);j<Math.min(existing.length,shift+incoming.length);j++)
+    if(!sameTurn(existing[j],incoming[j-shift]))return {turns:incoming.slice(),compatible:false};
+  const rows=[];for(let j=Math.min(0,shift);j<Math.max(existing.length,shift+incoming.length);j++)rows.push(incoming[j-shift]||existing[j]);
+  return {turns:rows,compatible:true};
+}
+const CACHE_TTL=30*60*1000,CACHE_MAX_CHARS=4*1024*1024;
+function createTranscriptCache({now=()=>Date.now(),ttl=CACHE_TTL,maxChars=CACHE_MAX_CHARS,maxEntries=4}={}){
+  const map=new Map();
+  function prune(){for(const [key,e] of map)if(now()-e.at>=ttl)map.delete(key);}
+  function get(key){prune();return map.get(key)||null;}
+  function put(key,rows,{coverage="partial",attempted=false,merge=true}={}){
+    if(!key||!rows.length)return get(key);
+    const old=get(key),result=merge&&old?mergeCached(old.rows,rows):{turns:rows.slice(),compatible:true};
+    const keep=[];let chars=0,limited=false;
+    for(let i=result.turns.length-1;i>=0;i--){const t=result.turns[i],cost=t.text.length+(t.id||"").length+96;
+      if(chars+cost>maxChars){limited=true;break;}
+      keep.push({id:t.id||"",role:t.role,text:t.text,hasCode:!!t.hasCode});chars+=cost;
+    }
+    keep.reverse();if(!keep.length){map.delete(key);return null;}
+    const complete=!limited&&result.compatible&&(coverage==="edges"||merge&&old?.coverage==="edges"&&result.turns.length===old.rows.length);
+    const entry={rows:keep,chars,at:now(),coverage:complete?"edges":limited?"limited":"partial",attempted:attempted||!!(result.compatible&&old?.attempted)};
+    map.delete(key);map.set(key,entry);
+    let total=Array.from(map.values()).reduce((n,e)=>n+e.chars,0);
+    while(map.size>maxEntries||total>maxChars){const first=map.keys().next().value;total-=map.get(first).chars;map.delete(first);}
+    return map.get(key)||null;
+  }
+  return {get,put,prune};
+}
+function conversationKey(href){
+  const origin=String(href).match(/^https:\/\/(chatgpt\.com|chat\.openai\.com)(?=\/|[?#]|$)/i);if(!origin)return "";
+  const path=String(href).slice(origin[0].length).split(/[?#]/,1)[0];
+  const id=path.match(/(?:^|\/)c\/([a-zA-Z0-9_-]+)(?:\/|$)/);
+  return id?origin[0].toLowerCase()+"/c/"+id[1]:"";
+}
+function exportName(title,mode,date=new Date()){
+  const name=String(title||"sohbet").replace(/[^\p{L}\p{N}._ -]/gu,"_").replace(/^[. ]+|[. ]+$/g,"").slice(0,70)||"sohbet";
+  return name+"-"+(mode==="compact"?"compact":"ham")+"-"+date.toISOString().slice(0,10)+".txt";
+}
 function mergeTurns(existing,incoming,prepend){
   if(!existing.length)return {turns:incoming.slice(),gap:false};
   if(!incoming.length)return {turns:existing.slice(),gap:false};
@@ -125,7 +183,7 @@ async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(re
   const live=()=>alive()&&steps<maxSteps&&now()-start<maxMillis;
   const sample=(prepend)=>{
     const next=read();const merged=mergeTurns(collected,next,prepend);
-    collected=merged.turns;gap=gap||merged.gap;progress(collected.length);return next;
+    collected=merged.turns;gap=gap||merged.gap;progress(collected.length,collected);return next;
   };
   const pause=async ms=>{await wait(ms);return live();};
   let upDone=false,downDone=false;
@@ -163,10 +221,66 @@ async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(re
   }
   return {turns:collected,reason,gap,steps};
 }
-if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,messageScroller};return;}
+if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,messageScroller,mergeCached,createTranscriptCache,conversationKey,exportName};return;}
 if(window!==window.top||window.__floatingChatTools||!["chatgpt.com","chat.openai.com"].includes(location.hostname))return;
 let panel=null,route="",generation=0,galleryTicket="";
 const turns=(includeText=true)=>collectTurns(document,includeText);
+const readRows=()=>turns().filter(t=>t.text).map(({role,text,hasCode,id})=>({role,text,hasCode,id}));
+const transcriptCache=createTranscriptCache();
+let cacheKey="",dirty=true,lastCapture=-Infinity,lastPhase="",mini=false,autoJob=null,manualScanning=false;
+function markDirty(records){
+  if(!records||records.length>32){dirty=true;return;}
+  for(const r of records){
+    if(r.target?.closest?.(TURN_SELECTOR)){dirty=true;return;}
+    for(const node of r.addedNodes||[]){if(node.matches?.(TURN_SELECTOR)||node.querySelector?.(TURN_SELECTOR)){dirty=true;return;}}
+  }
+}
+function stopAuto(){
+  const job=autoJob;if(!job)return;
+  job.cancelled=true;autoJob=null;
+  if(location.href===job.page&&job.rows.length)transcriptCache.put(job.key,job.rows,{attempted:true});
+  job.restore();
+}
+function setMini(value){mini=!!value;if(!mini)stopAuto();}
+function captureCurrent(key,force=false){
+  if(!key)return null;
+  if(!force&&(!dirty||Date.now()-lastCapture<8000))return transcriptCache.get(key);
+  const rows=readRows();lastCapture=Date.now();dirty=false;
+  return rows.length?transcriptCache.put(key,rows):transcriptCache.get(key);
+}
+function autoHistory(key){
+  const entry=transcriptCache.get(key);
+  if(!mini||autoJob||manualScanning||panel||!entry||entry.attempted||entry.coverage==="edges"||entry.coverage==="limited")return;
+  const rows=turns(false),scroller=messageScroller(document,rows,p=>getComputedStyle(p));
+  if(!rows.length||!scroller||scroller.scrollHeight<=scroller.clientHeight+2)return;
+  const page=location.href,originalBottom=scroller.scrollHeight-scroller.clientHeight-scroller.scrollTop,originalStyle=scroller.style?.scrollBehavior;
+  if(scroller.style)scroller.style.scrollBehavior="auto";
+  const job={key,page,rows:entry.rows,cancelled:false,restored:false,restore(){
+    if(this.restored)return;this.restored=true;
+    if(location.href===page)scroller.scrollTop=Math.max(0,scroller.scrollHeight-scroller.clientHeight-originalBottom);
+    if(scroller.style)scroller.style.scrollBehavior=originalStyle||"";
+  }};
+  autoJob=job;
+  const alive=()=>autoJob===job&&!job.cancelled&&mini&&!panel&&location.href===page;
+  alive.restore=()=>false;
+  scanHistory({read:readRows,scroller,alive,progress:(_,snapshot)=>{job.rows=snapshot;}})
+    .then(result=>{if(autoJob!==job||location.href!==page)return;
+      transcriptCache.put(key,result.turns,{coverage:result.reason,attempted:true,merge:result.reason!=="edges"});
+    }).catch(()=>{if(autoJob===job&&location.href===page)transcriptCache.put(key,job.rows,{attempted:true});})
+    .finally(()=>{if(autoJob===job){autoJob=null;job.restore();dirty=true;}});
+}
+function cacheTick(isMini,phase){
+  setMini(isMini);
+  const key=conversationKey(location.href);transcriptCache.prune();
+  if(key!==cacheKey){stopAuto();cacheKey=key;dirty=true;lastCapture=-Infinity;}
+  if(!key)return;
+  if(phase!==lastPhase){dirty=true;lastPhase=phase;}
+  if(phase==="BUSY"||phase==="ACTION"){stopAuto();return;}
+  if(autoJob||manualScanning)return;
+  if(!transcriptCache.get(key))dirty=true;
+  captureCurrent(key);
+  if(mini&&(phase==="IDLE"||phase==="READY"))autoHistory(key);
+}
 function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;}
 function button(label,action,cls){const b=el("button",label,cls);b.type="button";b.addEventListener("click",e=>{if(!e.isTrusted)return;if(location.href!==route){close();return;}action();});return b;}
 function close(){generation++;panel?.remove();panel=null;}
@@ -174,16 +288,17 @@ async function copy(text,status,area){try{await navigator.clipboard.writeText(te
   const node=area||el("textarea");if(!area){node.value=text;status.after(node);}node.focus();node.select();try{if(document.execCommand("copy")){status.textContent="Kopyalandı";if(!area)node.remove();return;}}catch(_){}status.textContent="Metin seçildi; Android kopyalama menüsünü kullan.";
 }
 function shell(title,subtitle){
-  close();route=location.href;panel=el("div");panel.style.cssText="position:fixed;inset:0;z-index:2147483647;isolation:isolate";const root=panel.attachShadow({mode:"closed"});
+  stopAuto();close();route=location.href;panel=el("div");panel.style.cssText="position:fixed;inset:0;z-index:2147483647;isolation:isolate";const root=panel.attachShadow({mode:"closed"});
   const style=el("style",":host{color-scheme:dark} *{box-sizing:border-box} .sheet{position:absolute;inset:0;background:#101217;color:#f1f2f6;display:flex;flex-direction:column;padding:14px;gap:12px;font:14px/1.45 system-ui,sans-serif;overflow:hidden} header{display:flex;align-items:center;justify-content:space-between;gap:8px} h2{font-size:20px;margin:0;font-weight:650;letter-spacing:-.3px} small,.muted{color:#a5acbb;font-size:12px} button{font:inherit;color:#e9eaf0;background:#222733;border:1px solid #343c4b;border-radius:12px;padding:9px 12px;min-height:42px;cursor:pointer} button.primary{background:#c8d9ff;color:#17233b;border-color:transparent;font-weight:650} button:focus-visible{outline:2px solid #a5bdff} .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap} .row button{flex:1} .stat{padding:12px;background:#1a1e28;border:1px solid #2c3240;border-radius:14px;white-space:pre-line} textarea{background:#181c25;color:#f1f2f6;border:1px solid #343c4b;border-radius:14px;padding:12px;font:13px/1.5 system-ui,sans-serif;resize:none;flex:1;min-height:80px;width:100%} .scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}.card{min-width:0;background:#1a1e28;border:1px solid #2b3240;border-radius:14px;padding:9px;display:flex;flex-direction:column;gap:7px}.card canvas{width:100%;height:110px;object-fit:contain;background:#12151c;border-radius:8px}.name{font-size:12px;overflow-wrap:anywhere}.card button{font-size:12px;padding:6px;min-height:34px}.empty{padding:20px;color:#a5acbb;text-align:center}.status{min-height:18px;overflow-wrap:anywhere;font-size:12px;color:#b8c8e9} [hidden]{display:none!important}");
   const sheet=el("section",null,"sheet"),head=el("header"),titles=el("div");titles.append(el("h2",title),el("small",subtitle));head.append(titles,button("Kapat",close));sheet.append(head);root.append(style,sheet);document.documentElement.append(panel);return sheet;
 }
 function openCompact(){
-  let source=turns().filter(t=>t.text).map(({role,text,hasCode,id})=>({role,text,hasCode,id}));
-  const sheet=shell("Sohbeti aktar","Yerel metin • Eski mesajlar ayrıca taranabilir");
+  stopAuto();const key=conversationKey(location.href),cached=captureCurrent(key,true);
+  let source=cached?.rows||readRows();
+  const sheet=shell("Sohbeti aktar","Yerel metin önbelleği • 30 dk");
   const controls=el("div",null,"row"),stats=el("div",null,"stat"),area=el("textarea"),status=el("div",null,"status");
   area.readOnly=true;let full=raw(source),short=null,mode="raw",scanning=false,cancelScan=false,compute=0;
-  const fmt=text=>text.length.toLocaleString("tr-TR")+" karakter · ~"+estimate(text).toLocaleString("tr-TR")+" token";
+  const fmt=text=>{const bytes=new TextEncoder().encode(text).length;return text.length.toLocaleString("tr-TR")+" karakter · ~"+estimate(text).toLocaleString("tr-TR")+" token · "+(bytes/1024).toLocaleString("tr-TR",{maximumFractionDigits:1})+" KB";};
   const update=()=>{area.value=mode==="raw"?full:(short??full);stats.textContent=source.length+" toplanan mesaj\nHam: "+fmt(full)+"\nCompact: "+(short===null?"Hesaplanıyor…":fmt(short)+" · %"+(full.length?Math.round((1-short.length/full.length)*100):0)+" azaltma")+"\nToken sayıları yaklaşık";a.className=mode==="raw"?"primary":"";b.className=mode==="compact"?"primary":"";};
   const a=button("Ham",()=>{mode="raw";update();}),b=button("Compact",()=>{if(short!==null){mode="compact";update();}});
   const current=generation,page=route;
@@ -196,24 +311,30 @@ function openCompact(){
     if(scanning){cancelScan=true;history.textContent="Durduruluyor…";return;}
     const rows=turns(),scroller=messageScroller(document,rows,p=>getComputedStyle(p));
     if(!scroller){status.textContent="Sohbetin kaydırma alanı bulunamadı. Yalnız toplanan mesajlar kullanılabilir.";return;}
-    scanning=true;cancelScan=false;history.textContent="Taramayı durdur";++compute;b.disabled=true;
-    const read=()=>turns().filter(t=>t.text).map(({role,text,hasCode,id})=>({role,text,hasCode,id}));
+    scanning=true;manualScanning=true;cancelScan=false;history.textContent="Taramayı durdur";++compute;b.disabled=true;save.disabled=true;
+    const read=readRows;
     const alive=()=>present()&&!cancelScan;alive.restore=()=>location.href===page;
     const originalStyle=scroller.style?.scrollBehavior;
     if(scroller.style)scroller.style.scrollBehavior="auto";
     status.textContent="Eski mesajlar taranıyor. ChatGPT gerekirse kendi normal sayfa yüklemesini yapabilir.";
     try{
       const result=await scanHistory({read,scroller,alive,progress:n=>{if(present())status.textContent=n+" mesaj toplandı · Geçmiş taranıyor…";}});
+      if(conversationKey(location.href)===key&&key)transcriptCache.put(key,result.turns,{coverage:result.reason,attempted:true,merge:result.reason!=="edges"});
       if(!present())return;
-      // Preserve a larger previously collected transcript on a subsequent partial scan.
-      if(result.turns.length>=source.length)source=result.turns;
-      else if(result.reason==="edges")source=result.turns;
+      source=transcriptCache.get(key)?.rows||(result.turns.length>=source.length||result.reason==="edges"?result.turns:source);
       status.textContent=result.reason==="edges"?"Kaydırma alanının iki ucu tarandı. Sunucuda başka mesaj olup olmadığı doğrulanamaz.":result.reason==="stopped"?"Tarama durduruldu; toplanan bölüm kullanılabilir.":result.reason==="gap"?"Bazı mesaj aralıkları örtüşmedi; geçmiş eksik olabilir.":"Tarama sınırına ulaşıldı; geçmiş eksik olabilir.";
     }catch(_){if(present())status.textContent="Geçmiş taraması başarısız; önceden toplanan mesajlar korunuyor.";}
-    finally{if(scroller.style)scroller.style.scrollBehavior=originalStyle||"";if(present()){scanning=false;history.textContent="Tüm geçmişi tara";calculate();}}
+    finally{manualScanning=false;if(scroller.style)scroller.style.scrollBehavior=originalStyle||"";if(present()){scanning=false;save.disabled=false;history.textContent="Tüm geçmişi tara";calculate();}}
   });
-  controls.append(a,b);sheet.append(controls,stats,area,status,history,button("Metni kopyala",()=>copy(area.value,status,area),"primary"));calculate();
-  status.textContent=source.length?"Yüklenmemiş eski mesajlar için Tüm geçmişi tara seçeneğini kullan.":"Yüklenmiş sohbet mesajı bulunamadı; geçmişi taramayı deneyebilirsin.";
+  const save=button("Downloads'a TXT kaydet",()=>{
+    const text=mode==="compact"?short:full;
+    if(!text||typeof window.__floatingDownload!=="function"){status.textContent="Kaydedilecek metin veya indirme köprüsü bulunamadı.";return;}
+    const blob=new Blob([text],{type:"text/plain;charset=utf-8"}),name=exportName(document.title,mode),url=URL.createObjectURL(blob);
+    try{window.__floatingDownload(url,name);status.textContent=name+" · Kaydetme isteği gönderildi. Sonucu İndirmeler'de kontrol et.";}
+    finally{URL.revokeObjectURL(url);}
+  },"primary");
+  controls.append(a,b);sheet.append(controls,stats,area,status,history,save);calculate();
+  status.textContent=cached?.coverage==="edges"?"Önbellek: kaydırma alanının iki ucu tarandı; sunucudaki bütünlük garanti edilmez.":cached?.coverage==="limited"?"Önbellek boyut sınırına ulaştı; son tam mesajlar tutuluyor.":source.length?"Mesajlar otomatik biriktirilir. İkon modunda uygun olduğunda geçmiş de taranır.":"Yüklenmiş sohbet mesajı bulunamadı; geçmişi taramayı deneyebilirsin.";
 }
 function fileName(node,url,index){
   const explicit=node.getAttribute("download")||node.getAttribute("alt")||node.getAttribute("aria-label")||node.getAttribute("title")||"";
@@ -289,5 +410,5 @@ function openGallery(){
   for(const [k,label] of tabs){const b=button(label,()=>{type=k;limit=24;for(const c of filters.children)c.className="";b.className="primary";render();});if(k==="all")b.className="primary";filters.append(b);}
   scroll.append(grid,more);sheet.append(filters,scroll,status);render();
 }
-window.__floatingChatTools={open(which,ticket){if(which==="compact")openCompact();else if(which==="gallery"){galleryTicket=typeof ticket==="string"?ticket:"";openGallery();}},close};
+window.__floatingChatTools={open(which,ticket){if(which==="compact")openCompact();else if(which==="gallery"){galleryTicket=typeof ticket==="string"?ticket:"";openGallery();}},close,cacheTick,setMini,markDirty};
 })();

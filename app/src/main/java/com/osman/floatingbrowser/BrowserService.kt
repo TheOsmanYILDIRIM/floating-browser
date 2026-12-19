@@ -709,7 +709,7 @@ class BrowserService:Service() {
                 if(!pollPending&&chatHost(Uri.parse(url?:"").host)){
                     val epoch=pageEpoch
                     pollPending=true
-                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot() : null"){raw->
+                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+(s.mode==Mode.MINI)+") : null"){raw->
                         if(epoch==pageEpoch)pollPending=false
                         if(attached&&v===web&&epoch==pageEpoch){
                             if(raw=="null"||raw==null) v.evaluateJavascript(script,null)
@@ -1157,6 +1157,7 @@ class BrowserService:Service() {
             miniFrameScheduled=false;miniActive=false;pendingDockId=null
             if(mode==Mode.MINI){menuOpen=false;showManager(false);wasMode=s.mode;s.restoreMode=wasMode; if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
             s.mode=mode
+            if(chatHost(Uri.parse(web.url?:s.url).host))web.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.setMini("+(mode==Mode.MINI)+")",null)
             if(mode==Mode.MINI||!requestFocus)setFocus(false)else focus(this)
             layout();BrowserState.store(this@BrowserService);refreshDock()
         }
