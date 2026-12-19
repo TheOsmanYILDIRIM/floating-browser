@@ -29,6 +29,12 @@ class ChatContextTransferTest {
         assertEquals("INVALID",t.destination(item,"https://chatgpt.com.evil.test/"))
         t.consume("a");assertNull(t.available(4))
     }
+    @Test fun projectSlugDoesNotChangeItsIdentity(){
+        val t=ChatContextTransfer()
+        val id="g-p-1234567890abcdef1234567890abcdef"
+        assertEquals(t.route("https://chatgpt.com/g/$id/c/old")?.project,
+            t.route("https://chatgpt.com/g/$id-example/project")?.project)
+    }
     @Test fun sizeAndStageAreBounded(){
         val t=ChatContextTransfer()
         val src="https://chatgpt.com/c/old"
@@ -39,3 +45,4 @@ class ChatContextTransferTest {
         assertFalse(t.append("a",0,"ab",ChatContextTransfer.STAGE_TTL))
     }
 }
+

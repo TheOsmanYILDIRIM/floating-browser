@@ -293,3 +293,20 @@ test("context paste rejects incorrect offsets and navigation",()=>{
  assert.equal(send("begin",{total:3}),"OK");assert.equal(send("chunk",{offset:1,text:"abc"}),"INVALID");
  f.loc.href="https://chatgpt.com/c/other";assert.equal(send("end"),"STALE");assert.equal(f.counts().clicks,0);
 });
+
+test("context source transfers acknowledged Unicode-safe chunks without network or downloads",async()=>{
+ const records=[],loc={hostname:"chatgpt.com",href:"https://chatgpt.com/c/1",origin:"https://chatgpt.com"};
+ const bridge={postMessage(raw){const o=JSON.parse(raw);if(o.kind.startsWith("context-")){records.push(o);Promise.resolve().then(()=>bridge.onmessage({data:o.ack+"|1"}));}}};
+ const w={FloatingBridge:bridge};w.top=w;
+ class Anchor{click(){}}
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},HTMLAnchorElement:Anchor,
+   document:{documentElement:{},addEventListener(){},querySelectorAll(){return[];}},
+   MutationObserver:class{observe(){}},setTimeout(){return 1},clearTimeout(){},setInterval(){return 1}});
+ const text="a".repeat(16383)+"😀"+("Türkçe ".repeat(4000));
+ await w.__floatingContextSend("ticket",loc.href,text);
+ assert.equal(records[0].kind,"context-begin");assert.equal(records[0].total,text.length);
+ const chunks=records.filter(o=>o.kind==="context-chunk");
+ assert.equal(chunks[0].text.length,16383);assert.equal(chunks.map(o=>o.text).join(""),text);
+ let offset=0;for(const chunk of chunks){assert.equal(chunk.offset,offset);assert.ok(chunk.text.length<=16384);offset+=chunk.text.length;}
+ assert.equal(records.at(-1).kind,"context-end");
+});

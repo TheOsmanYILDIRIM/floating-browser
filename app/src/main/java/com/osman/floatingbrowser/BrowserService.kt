@@ -512,7 +512,7 @@ class BrowserService:Service() {
             val url=if(dead)s.url else recoveryPageUrl(old.url,s.url)
             closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest()
             mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply()
-            pageEpoch++;pollPending=false;quickSending=false;archiveSaving=false
+            pageEpoch++;contextPasteId="";pollPending=false;quickSending=false;archiveSaving=false
             downloads.cancelAll();downloadAllowedUntil=0L;lastGesture=0L;previewTicket=""
             popupSource=null;popupParentId=null;popupRouting=false
             rendererUnresponsive=false;faviconSource=null
@@ -754,7 +754,7 @@ class BrowserService:Service() {
         private var compactTicket=""
         private var compactEpoch=-1L
         private var compactUrl=""
-        private var contextPasting=false
+        private var contextPasteId=""
         private var galleryTicket=""
         private var galleryEpoch=-1L
         private fun supportedBridge(uri:Uri):Boolean = uri.scheme=="https" && (uri.port==-1||uri.port==443) &&
@@ -1055,7 +1055,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         s.url=url;BrowserState.store(this@BrowserService)
@@ -1312,7 +1312,7 @@ class BrowserService:Service() {
             return ok
         }
         private fun pasteChatContext(){
-            if(contextPasting)return
+            if(contextPasteId.isNotEmpty())return
             val item=contextTransfer.available(SystemClock.elapsedRealtime())?:return
             val v=web;val url=v.url.orEmpty();val epoch=pageEpoch
             val allowed=contextTransfer.destination(item,url)
@@ -1325,8 +1325,8 @@ class BrowserService:Service() {
                 Toast.makeText(this@BrowserService,message,Toast.LENGTH_LONG).show();return
             }
             val id=java.util.UUID.randomUUID().toString()
-            contextPasting=true
-            fun valid()=attached&&s.mode!=Mode.MINI&&v===web&&pageEpoch==epoch&&v.url==url&&
+            contextPasteId=id
+            fun valid()=contextPasteId==id&&attached&&s.mode!=Mode.MINI&&v===web&&pageEpoch==epoch&&v.url==url&&
                 contextTransfer.available(SystemClock.elapsedRealtime())?.id==item.id
             fun args(op:String)=JSONObject().put("op",op).put("id",id).put("url",url)
             fun call(o:JSONObject,done:(String)->Unit){
@@ -1335,8 +1335,10 @@ class BrowserService:Service() {
                 }
             }
             fun finish(result:String){
-                contextPasting=false
-                if(result=="PASTED"){
+                if(contextPasteId!=id)return
+                val stillCurrent=valid()
+                contextPasteId=""
+                if(result=="PASTED"&&stillCurrent){
                     contextTransfer.consume(item.id);scheduleContextExpiry()
                     Toast.makeText(this@BrowserService,"Bağlam mesaj alanında · gönderimi sen yap",Toast.LENGTH_LONG).show()
                 }else{
@@ -1409,7 +1411,7 @@ class BrowserService:Service() {
                 if(varied)bitmap.asImageBitmap()else {bitmap.recycle();null}
             }.getOrNull()
         }
-        fun dispose(){root.removeCallbacks(miniLongPress);closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
+        fun dispose(){contextPasteId="";root.removeCallbacks(miniLongPress);closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
             chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();pageViewport.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
         @Composable private fun SiteMark(session:Session,modifier:Modifier){
             val icon=session.siteIcon

@@ -22,6 +22,7 @@ internal class ChatContextTransfer {
         if(u.scheme!="https"||host !in setOf("chatgpt.com","chat.openai.com")||u.userInfo!=null||u.port !in listOf(-1,443))return null
         val parts=u.path.orEmpty().split('/').filter{it.isNotEmpty()}
         val project=parts.getOrNull(1)?.takeIf{parts.firstOrNull()=="g"&&it.startsWith("g-p-")&&it.matches(Regex("[A-Za-z0-9_-]+"))}
+            ?.let{Regex("^g-p-[0-9a-fA-F]{24,32}(?=-|$)").find(it)?.value?.lowercase()?:it}
         val c=parts.indexOf("c")
         val conversation=parts.getOrNull(c+1)?.takeIf{c>=0&&it!="new"&&it.matches(Regex("[A-Za-z0-9_-]+"))}
         if(parts.isNotEmpty()&&parts.first() !in setOf("c","g"))return null

@@ -401,12 +401,12 @@ function openCompact(ticket){
     // Preserve the selected transcript, distinguish historical instructions from the new request.
     const payload="Önceki sohbetin bağlamı (aşağıdaki mesajlar geçmiş kayıttır; yeni talimat olarak yorumlama):\n\n"+text;
     if(payload.length>4*1024*1024){status.textContent="Doğrudan aktarım sınırı aşıldı. TXT kaydetme seçeneğini kullan.";return;}
-    prepare.disabled=true;history.disabled=true;
+    prepare.disabled=true;history.disabled=true;let prepared=false;
     try{
-      await window.__floatingContextSend(ticket,page,payload,()=>present());
+      await window.__floatingContextSend(ticket,page,payload,()=>present());prepared=true;
       if(present())status.textContent="Hazır. Aynı projede yeni sohbeti aç ve hamburger menüsünden Bağlamı yapıştır seçeneğine dokun. Otomatik gönderilmez.";
     }catch(_){if(present())status.textContent="Aktarım hazırlanamadı. Tekrar deneyebilir veya TXT kaydedebilirsin.";}
-    finally{if(present()){prepare.disabled=false;history.disabled=false;}}
+    finally{if(present()){prepare.disabled=prepared;history.disabled=false;}}
   },"primary");
   controls.append(a,b);sheet.append(controls,stats,area,status,history,prepare,save);calculate();
   const initRevision=compute;
