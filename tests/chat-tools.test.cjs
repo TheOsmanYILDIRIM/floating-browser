@@ -1,5 +1,5 @@
 const test=require("node:test"),assert=require("node:assert/strict");
-const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,mergeCached,createTranscriptCache,conversationKey,exportName}=require("../app/src/main/assets/chat-tools.js");
+const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork}=require("../app/src/main/assets/chat-tools.js");
 test("Turkish Unicode tokens and local estimate",()=>{assert.deepEqual(words("İSTANBUL, ışık ve şehir!"),["istanbul","ışık","şehir"]);assert.ok(estimate("şğü")>=1);});
 test("keeps user instructions, recent answers and technical facts exactly",()=>{
  const old=Array.from({length:32},(_,i)=>"Bu eski açıklama şehir görselleri ve taş yüzeylerin genel görünümüne odaklanır. "+["Görsel uyum renk dengesi sağlar.","Yüzey görünümü doğal kalır.","Yerleşim biçimleri farklılaşır."][i%3]).join("\n\n");
@@ -81,4 +81,28 @@ test("cache keeps complete coverage for an overlapping window, not a changed bra
 test("conversation keys and UTF-8 TXT names are scoped",()=>{
  assert.equal(conversationKey("https://chatgpt.com/g/p/c/abc-123?x=1"),"https://chatgpt.com/c/abc-123");assert.equal(conversationKey("https://chatgpt.com/"),"");assert.equal(conversationKey("https://evil.test/c/abc"),"");assert.equal(conversationKey("https://chatgpt.com.evil.test/c/abc"),"");
  assert.equal(exportName("Şehir / plan","compact",new Date("2026-12-19T10:00:00Z")),"Şehir _ plan-compact-2026-12-19.txt");
+});
+
+test("cooperative compact is identical to sync and yields repeatedly",async()=>{
+ const old=Array.from({length:260},(_,i)=>"Yerleşim "+i+" için farklı doğal dokular kullanılır.").join("\n\n");
+ const rows=[{role:"assistant",text:old},...Array.from({length:5},(_,i)=>row(i))];let pauses=0;
+ const output=await compactAsync(rows,()=>true,{now:()=>0,pause:async()=>{pauses++;}});
+ assert.equal(output,compact(rows));assert.ok(pauses>1);
+});
+test("cooperative work cancels between slices",async()=>{
+ let active=true,worked=0;function* work(){for(let i=0;i<500;i++){worked++;yield;}return 42;}
+ const out=await runSlices(work(),()=>active,{now:()=>0,pause:async()=>{active=false;}});
+ assert.equal(out,null);assert.ok(worked<500);
+});
+test("asynchronous history reads honor cancellation",async()=>{
+ const scroll={scrollHeight:2000,clientHeight:400,scrollTop:1200};let active=true,reads=0;
+ const out=await scanHistory({read:async()=>{reads++;if(reads===2)active=false;return [row(reads)];},scroller:scroll,alive:()=>active,progress:()=>{},wait:async()=>{},now:()=>0});
+ assert.equal(out.reason,"stopped");assert.equal(out.turns.length,1);assert.equal(scroll.scrollTop,1200);
+});
+test("DOM memo avoids re-reading unchanged messages",()=>{
+ const root=new FakeElement(),msg=new FakeElement({"data-message-id":"a","data-message-role":"user"},"hello",root);
+ let reads=0;Object.defineProperty(msg,"innerText",{get(){reads++;return "hello";}});
+ const doc={querySelectorAll:()=>[msg]},memo=new WeakMap();
+ collectTurns(doc,true,memo);collectTurns(doc,true,memo);assert.equal(reads,1);
+ memo.delete(msg);collectTurns(doc,true,memo);assert.equal(reads,2);
 });

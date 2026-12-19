@@ -60,7 +60,7 @@
      const composer=all('#prompt-textarea,[data-testid="send-button"],[contenteditable="true"][role="textbox"],#composer-submit-button,form[data-chatgpt-composer] [contenteditable="true"],[contenteditable="true"].ProseMirror,button[aria-label="Send message"],button[aria-label="Send prompt"],#composer-background,[data-testid="voice-mode-button"],[data-testid="composer"],textarea[name="prompt"],button[aria-label="Send"],button[aria-label="Gönder"],button[aria-label="Mesaj gönder"]').length>0;
      return {state:alert?"ERROR":action?"ACTION":busy?"BUSY":composer?"IDLE":"UNKNOWN",...responseEvidence()};
    }
-   function publish(state){if(last!==state){last=state;post({kind:"phase",value:state,url:location.href});}}
+   function publish(state){if(last!==state){last=state;window.__floatingChatTools?.onPhase(state);post({kind:"phase",value:state,url:location.href});}}
    function cancelReady(){if(readyTimer)clearTimeout(readyTimer);readyTimer=0;readySignature="";}
    function scan(){
      if(url!==location.href){
@@ -103,7 +103,7 @@
      publish(state);
    }
    window.__floatingPhase=()=>{scan();return last||"UNKNOWN";};
-   window.__floatingSnapshot=(mini=false)=>{
+   window.__floatingSnapshot=(mini=false,limited=false)=>{
      scan();
      let title=document.title||"ChatGPT";
      if(/^ChatGPT$/i.test(title.trim())){
@@ -111,7 +111,7 @@
        const label=(active?.innerText||"").trim();
        if(label)title=label;
      }
-     try{window.__floatingChatTools?.cacheTick(mini,last||"UNKNOWN");}catch(_){}
+     try{window.__floatingChatTools?.cacheTick(mini,last||"UNKNOWN",limited);}catch(_){}
      return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision};
    };
    function mediaAttachments(e){

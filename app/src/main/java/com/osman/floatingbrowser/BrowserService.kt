@@ -709,7 +709,9 @@ class BrowserService:Service() {
                 if(!pollPending&&chatHost(Uri.parse(url?:"").host)){
                     val epoch=pageEpoch
                     pollPending=true
-                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+(s.mode==Mode.MINI)+") : null"){raw->
+                    val power=getSystemService(PowerManager::class.java)
+                    val limited=power.isPowerSaveMode||!power.isInteractive
+                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+(s.mode==Mode.MINI)+","+limited+") : null"){raw->
                         if(epoch==pageEpoch)pollPending=false
                         if(attached&&v===web&&epoch==pageEpoch){
                             if(raw=="null"||raw==null) v.evaluateJavascript(script,null)

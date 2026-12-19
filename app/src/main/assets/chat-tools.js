@@ -6,20 +6,21 @@ function words(s){return (s.toLocaleLowerCase("tr").match(/[\p{L}\p{N}_]+/gu)||[
 function estimate(s){return Math.ceil(new TextEncoder().encode(s).length/4);}
 function raw(turns){return turns.map(t=>(t.role==="user"?"Kullanıcı":"Asistan")+":\n"+t.text).join("\n\n");}
 const critical=/(?:https?:\/\/|sandbox:\/|(?:^|\s)[\w.-]+\/[\w./-]+|\b[0-9a-f]{7,40}\b|\b\d+(?:[.,]\d+)?\s*(?:%|px|dp|ms|mb|gb|fps)|\x60|(?:^|\n)\s*[-*|]|(?:^|[^\p{L}])(?:değil|değildir|yapma|yasak|hata|başarısız|engellendi|not|never|failed|error|must|commit|sha|karar|onay|sonraki|next)(?:$|[^\p{L}]))/iu;
-function compact(turns){
-  const rows=[];turns.forEach((t,i)=>{
-    if(t.role==="user"||i>=turns.length-4){rows.push({i,text:t.text,keep:true});return;}
+function* compactWork(turns){
+  const rows=[];for(let i=0;i<turns.length;i++){
+    const t=turns[i];yield;
+    if(t.role==="user"||i>=turns.length-4){rows.push({i,text:t.text,keep:true});continue;}
     // Keep fenced code in its entirety, as well as lists and technical paragraphs.
-    if(t.hasCode||/\x60{3}/.test(t.text)){rows.push({i,text:t.text,keep:true});return;}
+    if(t.hasCode||/\x60{3}/.test(t.text)){rows.push({i,text:t.text,keep:true});continue;}
     for(const part of t.text.split(/\n\s*\n/)){
-      const text=part.trim();if(!text)continue;
+      yield;const text=part.trim();if(!text)continue;
       if(critical.test(text)||text.length<=650){rows.push({i,text,keep:critical.test(text)});continue;}
       // A large uninterrupted prose block should not be lost just because it exceeds the budget.
       const sentences=typeof Intl.Segmenter==="function"?Array.from(new Intl.Segmenter("tr",{granularity:"sentence"}).segment(text),v=>v.segment):text.split(/(?<=[.!?…])\s+/u);
       let chunk="";for(const sentence of sentences){if(chunk&&chunk.length+sentence.length>650){rows.push({i,text:chunk.trim(),keep:false});chunk="";}chunk+=sentence+" ";}
       if(chunk.trim())rows.push({i,text:chunk.trim(),keep:false});
     }
-  });
+  }
   const optional=rows.filter(x=>!x.keep),mandatory=rows.filter(x=>x.keep);
   const size=optional.reduce((n,x)=>n+x.text.length,0);
   if(size<1200)return raw(turns);
@@ -30,16 +31,17 @@ function compact(turns){
     for(const [w,c] of counts){const v=(1+Math.log(c))*(1+Math.log((n+1)/((df.get(w)||0)+1)));counts.set(w,v);sq+=v*v;}
     const norm=Math.sqrt(sq)||1;for(const [w,v] of counts)counts.set(w,v/norm);return counts;}
   function sim(a,b){let s=0;if(a.size>b.size)[a,b]=[b,a];for(const [w,v] of a)s+=v*(b.get(w)||0);return Math.min(1,s);}
-  const vs=bags.map(vector),graph=vs.map((v,i)=>Float64Array.from(vs.map((w,j)=>i===j?0:sim(v,w))));
+  const vs=bags.map(vector),graph=[];
+  for(let i=0;i<n;i++){graph.push(Float64Array.from(vs.map((w,j)=>i===j?0:sim(vs[i],w))));yield;}
   const degree=graph.map(r=>r.reduce((a,b)=>a+b,0));let rank=Array(n).fill(1/n);
-  for(let k=0;k<16;k++){const next=Array(n).fill(.15/n);let dangling=0;
+  for(let k=0;k<16;k++){yield;const next=Array(n).fill(.15/n);let dangling=0;
     for(let j=0;j<n;j++){if(!degree[j]){dangling+=rank[j];continue;}for(let i=0;i<n;i++)next[i]+=.85*rank[j]*graph[j][i]/degree[j];}
     rank=next.map(v=>v+.85*dangling/n);}
   const top=Math.max(...rank,1/n),selected=new Set(),redundancy=new Float64Array(n);
   const protectedVectors=mandatory.slice(-100).map(x=>vector(words(x.text.slice(0,12000))));
-  for(let i=0;i<n;i++)for(const v of protectedVectors)redundancy[i]=Math.max(redundancy[i],sim(vs[i],v));
+  for(let i=0;i<n;i++){for(const v of protectedVectors)redundancy[i]=Math.max(redundancy[i],sim(vs[i],v));yield;}
   let used=0;const budget=Math.ceil(size*.40);
-  while(selected.size<n){let best=-1,score=-Infinity;
+  while(selected.size<n){yield;let best=-1,score=-Infinity;
     for(let i=0;i<n;i++){if(selected.has(i)||used+candidates[i].text.length>budget)continue;
       const relevance=.82*rank[i]/top+.18*(candidates[i].i/Math.max(1,turns.length-1));
       const v=.7*relevance-.3*redundancy[i];if(v>score){score=v;best=i;}}
@@ -48,6 +50,18 @@ function compact(turns){
   const grouped=Array.from({length:turns.length},()=>[]);for(const row of rows)if(row.keep)grouped[row.i].push(row.text);
   return raw(turns.map((t,i)=>({role:t.role,text:grouped[i].join("\n\n")})).filter(t=>t.text));
 }
+function finishWork(work){let step;do{step=work.next();}while(!step.done);return step.value;}
+function compact(turns){return finishWork(compactWork(turns));}
+// Cooperative fallback: real task boundaries, not a chain of microtasks.
+async function runSlices(work,alive=()=>true,{now=()=>performance.now(),pause=()=>new Promise(r=>setTimeout(r,0)),budget=6}={}){
+  while(alive()){
+    const start=now();let step,iterations=0;
+    do{step=work.next();if(step.done)return step.value;}while(++iterations<128&&now()-start<budget);
+    await pause();
+  }
+  work.return?.();return null;
+}
+function compactAsync(turns,alive,options){return runSlices(compactWork(turns),alive,options);}
 const TURN_SELECTOR=['[data-message-author-role]','[data-message-role]','[data-testid="assistant-message"]','[data-testid="user-message"]','article[data-turn]','section[data-turn]','[data-chatgpt-search-unit-key]','[data-testid^="conversation-turn-"]','[data-turn-id]'].join(",");
 const BODY_SELECTOR='[data-markdown-text-style],.markdown,[data-bubble-text]';
 const role=e=>{
@@ -57,12 +71,12 @@ const role=e=>{
   const suffix=key.match(/(?:^|:)(user|assistant)$/i);if(suffix)return suffix[1].toLowerCase();
   return e.querySelector("h4[data-conversation-role]")?.getAttribute("data-conversation-role");
 };
-function collectTurns(doc,includeText=true){
+function* collectTurnWork(doc,includeText=true,memo=null){
   // A combined selector is ordered by the DOM; never return just the first matching family.
   const candidates=Array.from(doc.querySelectorAll(TURN_SELECTOR)).map(el=>({el,role:role(el)})).filter(t=>["user","assistant"].includes(t.role)&&!t.el.closest('[hidden],[aria-hidden="true"]'));
   const byElement=new Map(candidates.map(t=>[t.el,t])),children=new Map();
   for(const t of candidates){
-    for(let p=t.el.parentElement;p;p=p.parentElement){
+    yield;for(let p=t.el.parentElement;p;p=p.parentElement){
       if(!byElement.has(p))continue;
       if(!children.has(p))children.set(p,[]);
       children.get(p).push(t);break;
@@ -72,7 +86,7 @@ function collectTurns(doc,includeText=true){
   // one same-role child can supply its stable ID without duplicating the message.
   const out=[];
   for(const t of candidates){
-    if(children.has(t.el))continue;
+    yield;if(children.has(t.el))continue;
     const el=t.el;
     let host=el;
     for(let p=el.parentElement;p;p=p.parentElement){
@@ -83,16 +97,21 @@ function collectTurns(doc,includeText=true){
     const id=el.getAttribute("data-message-id")||host.getAttribute("data-message-id")||el.getAttribute("data-turn-id")||host.getAttribute("data-turn-id")||el.getAttribute("data-chatgpt-search-unit-key")||host.getAttribute("data-chatgpt-search-unit-key")||(/^conversation-turn-/.test(host.getAttribute("data-testid")||"")?host.getAttribute("data-testid"):"")||"";
     let text="",hasCode=false;
     if(includeText){
-      const read=e=>(typeof e.innerText==="string"&&e.innerText.trim()?e.innerText:e.textContent||"").trim();
-      const bodies=Array.from(el.querySelectorAll(BODY_SELECTOR)).filter(e=>!e.parentElement?.closest(BODY_SELECTOR)||!el.contains(e.parentElement.closest(BODY_SELECTOR)));
-      text=bodies.map(read).filter(Boolean).join("\n\n")||read(el);
-      hasCode=!!el.querySelector("pre");
+      const cached=memo?.get(el);
+      if(cached&&cached.id===id&&cached.role===t.role){text=cached.text;hasCode=cached.hasCode;}
+      else{
+        const read=e=>{const visible=e.innerText;return (typeof visible==="string"&&visible.trim()?visible:e.textContent||"").trim();};
+        const bodies=Array.from(el.querySelectorAll(BODY_SELECTOR)).filter(e=>!e.parentElement?.closest(BODY_SELECTOR)||!el.contains(e.parentElement.closest(BODY_SELECTOR)));
+        text=bodies.map(read).filter(Boolean).join("\n\n")||read(el);hasCode=!!el.querySelector("pre");
+        memo?.set(el,{id,role:t.role,text,hasCode});
+      }
     }
     out.push({el:host,role:t.role,id:id?t.role+":"+id:"",text,hasCode});
   }
   // A responsive duplicate of the same message may be mounted simultaneously.
   const ids=new Set();return out.filter(t=>!t.id||(!ids.has(t.id)&&!!ids.add(t.id)));
 }
+function collectTurns(doc,includeText=true,memo=null){return finishWork(collectTurnWork(doc,includeText,memo));}
 function sameTurn(a,b){return a.role===b.role&&(a.id&&b.id?a.id===b.id:a.text===b.text);}
 function mergeCached(existing,incoming){
   if(!existing.length)return {turns:incoming.slice(),compatible:true};
@@ -177,12 +196,14 @@ function messageScroller(doc,rows,style){
   }
   return doc.scrollingElement;
 }
-async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),maxSteps=140,maxMillis=55000,now=()=>Date.now()}){
-  const initial=read(),start=now(),original=scroller.scrollTop,originalBottom=scroller.scrollHeight-scroller.clientHeight-original;
+async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),maxSteps=140,maxMillis=55000,stepDelay=150,edgeDelay=420,now=()=>Date.now()}){
+  const start=now(),original=scroller.scrollTop,originalBottom=scroller.scrollHeight-scroller.clientHeight-original;
+  const initial=await read()||[];
   let collected=initial,gap=false,steps=0,reason="limit",stopped=false;
   const live=()=>alive()&&steps<maxSteps&&now()-start<maxMillis;
-  const sample=(prepend)=>{
-    const next=read();const merged=mergeTurns(collected,next,prepend);
+  const sample=async(prepend)=>{
+    const next=await read();if(!alive()||!next)return;
+    const merged=mergeTurns(collected,next,prepend);
     collected=merged.turns;gap=gap||merged.gap;progress(collected.length,collected);return next;
   };
   const pause=async ms=>{await wait(ms);return live();};
@@ -194,8 +215,8 @@ async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(re
       const before=scroller.scrollTop,extent=scroller.scrollHeight,oldCount=collected.length;
       const delta=Math.max(64,Math.floor(scroller.clientHeight*.70));
       scroller.scrollTop=Math.max(0,before-delta);steps++;
-      if(!await pause(scroller.scrollTop<=1?420:150))break;
-      sample(true);
+      if(!await pause(scroller.scrollTop<=1?edgeDelay:stepDelay))break;
+      await sample(true);
       if(scroller.scrollTop<=1&&scroller.scrollHeight===extent&&oldCount===collected.length)stable++;else stable=0;
       if(stable>=3){upDone=true;break;}
     }
@@ -206,12 +227,12 @@ async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(re
       const before=scroller.scrollTop,extent=scroller.scrollHeight,oldCount=collected.length;
       const bottom=Math.max(0,extent-scroller.clientHeight);
       if(bottom-before<=1){
-        steps++;if(!await pause(420))break;sample(false);
+        steps++;if(!await pause(edgeDelay))break;await sample(false);
         if(scroller.scrollHeight===extent&&oldCount===collected.length)stable++;else stable=0;
         if(stable>=2){downDone=true;break;}continue;
       }
       scroller.scrollTop=Math.min(bottom,before+Math.max(64,Math.floor(scroller.clientHeight*.70)));steps++;
-      if(!await pause(150))break;sample(false);
+      if(!await pause(stepDelay))break;await sample(false);
     }
     stopped=!alive();reason=upDone&&downDone&&!gap?"edges":stopped?"stopped":gap?"gap":"limit";
   }finally{
@@ -221,19 +242,30 @@ async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(re
   }
   return {turns:collected,reason,gap,steps};
 }
-if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,messageScroller,mergeCached,createTranscriptCache,conversationKey,exportName};return;}
+if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,messageScroller,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork};return;}
 if(window!==window.top||window.__floatingChatTools||!["chatgpt.com","chat.openai.com"].includes(location.hostname))return;
 let panel=null,route="",generation=0,galleryTicket="";
+let textMemo=new WeakMap();
 const turns=(includeText=true)=>collectTurns(document,includeText);
-const readRows=()=>turns().filter(t=>t.text).map(({role,text,hasCode,id})=>({role,text,hasCode,id}));
+const stripRows=rows=>rows.filter(t=>t.text).map(({role,text,hasCode,id})=>({role,text,hasCode,id}));
+const readRows=()=>stripRows(turns());
+async function readRowsAsync(alive=()=>true){
+  const rows=await runSlices(collectTurnWork(document,true,textMemo),alive);
+  return rows?stripRows(rows):null;
+}
 const transcriptCache=createTranscriptCache();
-let cacheKey="",dirty=true,lastCapture=-Infinity,lastPhase="",mini=false,autoJob=null,manualScanning=false;
+let cacheKey="",dirty=true,lastCapture=-Infinity,lastPhase="",mini=false,autoJob=null,manualScanning=false,captureJob=null,powerLimited=false;
 function markDirty(records){
-  if(!records||records.length>32){dirty=true;return;}
+  if(!records||records.length>64){dirty=true;textMemo=new WeakMap();return;}
   for(const r of records){
-    if(r.target?.closest?.(TURN_SELECTOR)){dirty=true;return;}
-    for(const node of r.addedNodes||[]){if(node.matches?.(TURN_SELECTOR)||node.querySelector?.(TURN_SELECTOR)){dirty=true;return;}}
+    let p=r.target?.nodeType===1?r.target:r.target?.parentElement;
+    for(;p;p=p.parentElement){if(p.matches?.(TURN_SELECTOR)){textMemo.delete(p);dirty=true;}}
+    for(const node of r.addedNodes||[]){if(node.matches?.(TURN_SELECTOR)||node.querySelector?.(TURN_SELECTOR)){dirty=true;}}
   }
+}
+function onPhase(phase){
+  if(phase!==lastPhase){dirty=true;lastPhase=phase;textMemo=new WeakMap();}
+  if(phase==="BUSY"||phase==="ACTION"){stopAuto();captureJob=null;}
 }
 function stopAuto(){
   const job=autoJob;if(!job)return;
@@ -244,13 +276,25 @@ function stopAuto(){
 function setMini(value){mini=!!value;if(!mini)stopAuto();}
 function captureCurrent(key,force=false){
   if(!key)return null;
-  if(!force&&(!dirty||Date.now()-lastCapture<8000))return transcriptCache.get(key);
-  const rows=readRows();lastCapture=Date.now();dirty=false;
-  return rows.length?transcriptCache.put(key,rows):transcriptCache.get(key);
+  if(!force&&(!dirty||Date.now()-lastCapture<(powerLimited?30000:12000)))return transcriptCache.get(key);
+  return transcriptCache.get(key);
+}
+function scheduleCapture(key){
+  if(captureJob||!dirty||Date.now()-lastCapture<(powerLimited?30000:12000))return;
+  const job={key,page:location.href};captureJob=job;
+  const alive=()=>captureJob===job&&location.href===job.page&&!autoJob&&!manualScanning&&!["BUSY","ACTION"].includes(lastPhase);
+  const start=async()=>{
+    if(!alive()){if(captureJob===job)captureJob=null;return;}
+    dirty=false;lastCapture=Date.now();
+    try{const rows=await readRowsAsync(alive);if(alive()&&rows?.length)transcriptCache.put(key,rows);}
+    catch(_){dirty=true;}
+    finally{if(captureJob===job){captureJob=null;if(alive()||location.href===job.page){if(mini&&!powerLimited&&["IDLE","READY"].includes(lastPhase))autoHistory(key);}}}
+  };
+  if(typeof requestIdleCallback==="function")requestIdleCallback(start,{timeout:3000});else setTimeout(start,200);
 }
 function autoHistory(key){
   const entry=transcriptCache.get(key);
-  if(!mini||autoJob||manualScanning||panel||!entry||entry.attempted||entry.coverage==="edges"||entry.coverage==="limited")return;
+  if(!mini||powerLimited||captureJob||autoJob||manualScanning||panel||!entry||entry.attempted||entry.coverage==="edges"||entry.coverage==="limited")return;
   const rows=turns(false),scroller=messageScroller(document,rows,p=>getComputedStyle(p));
   if(!rows.length||!scroller||scroller.scrollHeight<=scroller.clientHeight+2)return;
   const page=location.href,originalBottom=scroller.scrollHeight-scroller.clientHeight-scroller.scrollTop,originalStyle=scroller.style?.scrollBehavior;
@@ -261,25 +305,23 @@ function autoHistory(key){
     if(scroller.style)scroller.style.scrollBehavior=originalStyle||"";
   }};
   autoJob=job;
-  const alive=()=>autoJob===job&&!job.cancelled&&mini&&!panel&&location.href===page;
+  const alive=()=>autoJob===job&&!job.cancelled&&mini&&!powerLimited&&!panel&&location.href===page&&!["BUSY","ACTION"].includes(lastPhase);
   alive.restore=()=>false;
-  scanHistory({read:readRows,scroller,alive,progress:(_,snapshot)=>{job.rows=snapshot;}})
+  scanHistory({read:()=>readRowsAsync(alive),scroller,alive,stepDelay:350,edgeDelay:750,maxMillis:75000,progress:(_,snapshot)=>{job.rows=snapshot;}})
     .then(result=>{if(autoJob!==job||location.href!==page)return;
       transcriptCache.put(key,result.turns,{coverage:result.reason,attempted:true,merge:result.reason!=="edges"});
     }).catch(()=>{if(autoJob===job&&location.href===page)transcriptCache.put(key,job.rows,{attempted:true});})
     .finally(()=>{if(autoJob===job){autoJob=null;job.restore();dirty=true;}});
 }
-function cacheTick(isMini,phase){
-  setMini(isMini);
+function cacheTick(isMini,phase,limited=false){
+  powerLimited=!!limited;setMini(isMini);if(powerLimited)stopAuto();
   const key=conversationKey(location.href);transcriptCache.prune();
-  if(key!==cacheKey){stopAuto();cacheKey=key;dirty=true;lastCapture=-Infinity;}
-  if(!key)return;
-  if(phase!==lastPhase){dirty=true;lastPhase=phase;}
-  if(phase==="BUSY"||phase==="ACTION"){stopAuto();return;}
-  if(autoJob||manualScanning)return;
+  if(key!==cacheKey){stopAuto();captureJob=null;cacheKey=key;dirty=true;lastCapture=-Infinity;textMemo=new WeakMap();}
+  onPhase(phase);
+  if(!key||phase==="BUSY"||phase==="ACTION"||autoJob||manualScanning||panel)return;
   if(!transcriptCache.get(key))dirty=true;
-  captureCurrent(key);
-  if(mini&&(phase==="IDLE"||phase==="READY"))autoHistory(key);
+  scheduleCapture(key);
+  if(mini&&!powerLimited&&(phase==="IDLE"||phase==="READY"))autoHistory(key);
 }
 function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;}
 function button(label,action,cls){const b=el("button",label,cls);b.type="button";b.addEventListener("click",e=>{if(!e.isTrusted)return;if(location.href!==route){close();return;}action();});return b;}
@@ -293,27 +335,30 @@ function shell(title,subtitle){
   const sheet=el("section",null,"sheet"),head=el("header"),titles=el("div");titles.append(el("h2",title),el("small",subtitle));head.append(titles,button("Kapat",close));sheet.append(head);root.append(style,sheet);document.documentElement.append(panel);return sheet;
 }
 function openCompact(){
-  stopAuto();const key=conversationKey(location.href),cached=captureCurrent(key,true);
-  let source=cached?.rows||readRows();
+  stopAuto();captureJob=null;const key=conversationKey(location.href),cached=transcriptCache.get(key);
+  let source=cached?.rows||[];
   const sheet=shell("Sohbeti aktar","Yerel metin önbelleği • 30 dk");
   const controls=el("div",null,"row"),stats=el("div",null,"stat"),area=el("textarea"),status=el("div",null,"status");
   area.readOnly=true;let full=raw(source),short=null,mode="raw",scanning=false,cancelScan=false,compute=0;
-  const fmt=text=>{const bytes=new TextEncoder().encode(text).length;return text.length.toLocaleString("tr-TR")+" karakter · ~"+estimate(text).toLocaleString("tr-TR")+" token · "+(bytes/1024).toLocaleString("tr-TR",{maximumFractionDigits:1})+" KB";};
-  const update=()=>{area.value=mode==="raw"?full:(short??full);stats.textContent=source.length+" toplanan mesaj\nHam: "+fmt(full)+"\nCompact: "+(short===null?"Hesaplanıyor…":fmt(short)+" · %"+(full.length?Math.round((1-short.length/full.length)*100):0)+" azaltma")+"\nToken sayıları yaklaşık";a.className=mode==="raw"?"primary":"";b.className=mode==="compact"?"primary":"";};
+  const fmt=text=>{const bytes=new TextEncoder().encode(text).length;return text.length.toLocaleString("tr-TR")+" karakter · ~"+Math.ceil(bytes/4).toLocaleString("tr-TR")+" token · "+(bytes/1024).toLocaleString("tr-TR",{maximumFractionDigits:1})+" KB";};
+  let fullStats="",shortStats="";
+  const update=()=>{const preview=mode==="raw"?full:(short??full);area.value=preview.length>24000?preview.slice(0,24000)+"\n\n… Önizleme sınırlı; TXT dosyası metnin tamamını içerir.":preview;stats.textContent=source.length+" toplanan mesaj\nHam: "+fullStats+"\nCompact: "+(short===null?"Hesaplanıyor…":shortStats+" · %"+(full.length?Math.round((1-short.length/full.length)*100):0)+" azaltma")+"\nToken sayıları yaklaşık";a.className=mode==="raw"?"primary":"";b.className=mode==="compact"?"primary":"";};
   const a=button("Ham",()=>{mode="raw";update();}),b=button("Compact",()=>{if(short!==null){mode="compact";update();}});
   const current=generation,page=route;
   const present=()=>current===generation&&location.href===page;
   function calculate(){
-    const revision=++compute;full=raw(source);short=null;mode="raw";b.disabled=true;update();
-    setTimeout(()=>{if(!present()||revision!==compute||scanning)return;try{short=compact(source);b.disabled=false;update();}catch(_){status.textContent="Compact hesaplanamadı; ham metin kullanılabilir.";stats.textContent="Ham: "+fmt(full)+"\nCompact: kullanılamıyor";}},0);
+    const revision=++compute;full=raw(source);fullStats=fmt(full);short=null;shortStats="";mode="raw";b.disabled=true;update();
+    const alive=()=>present()&&revision===compute&&!scanning;
+    compactAsync(source,alive).then(value=>{if(!alive()||value===null)return;short=value;shortStats=fmt(short);b.disabled=false;update();})
+      .catch(()=>{if(alive()){status.textContent="Compact hesaplanamadı; ham metin kullanılabilir.";stats.textContent="Ham: "+fullStats+"\nCompact: kullanılamıyor";}});
   }
   const history=button("Tüm geçmişi tara",async()=>{
     if(scanning){cancelScan=true;history.textContent="Durduruluyor…";return;}
     const rows=turns(),scroller=messageScroller(document,rows,p=>getComputedStyle(p));
     if(!scroller){status.textContent="Sohbetin kaydırma alanı bulunamadı. Yalnız toplanan mesajlar kullanılabilir.";return;}
     scanning=true;manualScanning=true;cancelScan=false;history.textContent="Taramayı durdur";++compute;b.disabled=true;save.disabled=true;
-    const read=readRows;
     const alive=()=>present()&&!cancelScan;alive.restore=()=>location.href===page;
+    const read=()=>readRowsAsync(alive);
     const originalStyle=scroller.style?.scrollBehavior;
     if(scroller.style)scroller.style.scrollBehavior="auto";
     status.textContent="Eski mesajlar taranıyor. ChatGPT gerekirse kendi normal sayfa yüklemesini yapabilir.";
@@ -334,6 +379,12 @@ function openCompact(){
     finally{URL.revokeObjectURL(url);}
   },"primary");
   controls.append(a,b);sheet.append(controls,stats,area,status,history,save);calculate();
+  const initRevision=compute;
+  readRowsAsync(()=>present()&&compute===initRevision&&!scanning).then(rows=>{
+    if(!rows?.length||!present()||compute!==initRevision||scanning)return;
+    const latest=key?transcriptCache.put(key,rows):null;const next=latest?.rows||rows;
+    if(next.length!==source.length||next.some((t,i)=>t.text!==source[i]?.text||t.id!==source[i]?.id)){source=next;calculate();}
+  }).catch(()=>{});
   status.textContent=cached?.coverage==="edges"?"Önbellek: kaydırma alanının iki ucu tarandı; sunucudaki bütünlük garanti edilmez.":cached?.coverage==="limited"?"Önbellek boyut sınırına ulaştı; son tam mesajlar tutuluyor.":source.length?"Mesajlar otomatik biriktirilir. İkon modunda uygun olduğunda geçmiş de taranır.":"Yüklenmiş sohbet mesajı bulunamadı; geçmişi taramayı deneyebilirsin.";
 }
 function fileName(node,url,index){
@@ -410,5 +461,5 @@ function openGallery(){
   for(const [k,label] of tabs){const b=button(label,()=>{type=k;limit=24;for(const c of filters.children)c.className="";b.className="primary";render();});if(k==="all")b.className="primary";filters.append(b);}
   scroll.append(grid,more);sheet.append(filters,scroll,status);render();
 }
-window.__floatingChatTools={open(which,ticket){if(which==="compact")openCompact();else if(which==="gallery"){galleryTicket=typeof ticket==="string"?ticket:"";openGallery();}},close,cacheTick,setMini,markDirty};
+window.__floatingChatTools={open(which,ticket){if(which==="compact")openCompact();else if(which==="gallery"){galleryTicket=typeof ticket==="string"?ticket:"";openGallery();}},close,cacheTick,setMini,markDirty,onPhase};
 })();
