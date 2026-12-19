@@ -739,7 +739,8 @@ class BrowserService:Service() {
         },{id->if(attached)web.evaluateJavascript("window.__floatingCancelDownload && window.__floatingCancelDownload("+JSONObject.quote(id)+")",null)})
         private val binaryDownloads=WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
         private val script=assets.open("browser.js").bufferedReader().use{it.readText()}
-            .replace("/* NATIVE_BINARY */ false",binaryDownloads.toString())
+            .replace("/* NATIVE_BINARY */ false",binaryDownloads.toString())+"\n"+
+            assets.open("chat-tools.js").bufferedReader().use{it.readText()}
         private val lp=WindowManager.LayoutParams(1,1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
@@ -1385,13 +1386,22 @@ class BrowserService:Service() {
                             if(action==ChromeAction.MENU){
                                 Box(Modifier.weight(1f),contentAlignment=Alignment.Center){
                                     ChromeButton(action,Modifier.fillMaxWidth(),active=menuOpen){advanced=false;confirmReopen=false;menuOpen=true}
-                                    DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false},modifier=Modifier.width(menuWidth).heightIn(max=440.dp).background(Panel)){
+                                    DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false},modifier=Modifier.width(menuWidth).heightIn(max=500.dp).background(Panel)){
                                         if(confirmReopen){
                                             MenuHeading("WebView'i yeniden aç")
                                             Text("Aynı adres ve hesap oturumu korunur. Gönderilmemiş taslak, devam eden üretim ve sayfaya bağlı indirme kesilebilir.",fontSize=13.sp,color=Color.White,modifier=Modifier.padding(16.dp))
                                             MenuPair("Vazgeç",{confirmReopen=false},"Yeniden aç",{menuOpen=false;confirmReopen=false;replaceWebView()})
                                         }else if(!advanced){
-                                            MenuHeading("Pencere menüsü")
+                                            MenuHeading("Hızlı işlemler")
+                                            if(chatHost(Uri.parse(web.url?:s.url).host)){
+                                                Surface(shape=RoundedCornerShape(14.dp),color=Ink,modifier=Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp)){
+                                                    Column(Modifier.padding(vertical=2.dp)){
+                                                        DropdownMenuItem(text={Column{Text("Compact",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text("Ham / sıkıştırılmış sohbet",fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;web.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.open('compact')",null)})
+                                                        HorizontalDivider(color=Panel)
+                                                        DropdownMenuItem(text={Column{Text("Sohbet galerisi",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text("Resim, video, dosya ve link",fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;web.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.open('gallery')",null)})
+                                                    }
+                                                }
+                                            }
                                             // Shared zoom is available immediately, with explicit labels.
                                             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
                                                 TextButton(onClick={setPageZoom(s.zoom-10)},enabled=s.zoom>PageZoom.MIN,contentPadding=PaddingValues(8.dp)){Text("−",fontSize=22.sp)}

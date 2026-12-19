@@ -449,13 +449,20 @@
      post({kind:"abort",id,reason,...metrics()});
    }finally{liveTransfers.delete(id);try{reader?.releaseLock();}catch(_){}}
  }
- function handle(a){if(!a||!a.href)return false;const url=a.href;
+ // Preserve an explicit name even when a delayed click is routed to the native listener.
+ const recentNames=new Map();
+ function rememberName(a){const url=a?.href,name=a?.download;if(!url||!name||url.length>8192)return;
+   if(!(url.startsWith("blob:")||url.startsWith("data:")||new URL(url,location.href).origin===location.origin))return;
+   recentNames.delete(url);while(recentNames.size>=24)recentNames.delete(recentNames.keys().next().value);
+   recentNames.set(url,{name:name.slice(0,240),at:Date.now()});
+ }
+ function handle(a){if(!a||!a.href)return false;const url=a.href;rememberName(a);
    if(url.startsWith("blob:")||url.startsWith("data:")||(a.hasAttribute("download")&&new URL(url,location.href).origin===location.origin)){
       transfer(url,a.download||"download.bin");return true;
    }return false;
  }
  document.addEventListener("click",e=>{const a=e.target?.closest?.("a");if(e.isTrusted&&handle(a)){e.preventDefault();}},true);
  const old=HTMLAnchorElement.prototype.click;
- HTMLAnchorElement.prototype.click=function(){if(navigator.userActivation?.isActive&&handle(this))return;return old.call(this);};
- window.__floatingDownload=(url,name)=>transfer(url,name);
+ HTMLAnchorElement.prototype.click=function(){rememberName(this);if(navigator.userActivation?.isActive&&handle(this))return;return old.call(this);};
+ window.__floatingDownload=(url,name)=>{const remembered=recentNames.get(url);recentNames.delete(url);return transfer(url,remembered&&Date.now()-remembered.at<=120000?remembered.name:name);};
 })();
