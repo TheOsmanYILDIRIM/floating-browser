@@ -95,3 +95,6 @@ The dock's WindowManager input alpha remains 1; only the Compose badge uses the 
 
 ### Immediate bubble opening and new-tab history
 The fixed double-tap wait was removed; an ordinary single tap opens the existing session on release without reloading it. New-tab shortcuts remain available from the long-press overview and now also from the expanded window menu/manager. The shortcuts panel shows recent locally recorded history, filtered by title/address, with 30-entry increments and the existing privacy filter. Toolbar swipes no longer switch sessions; normal floating-window drag remains. Mini status monitoring, WebView rendering and downloads were not changed. Actual device opening latency remains to be measured.
+
+## Conversation transfer reliability
+Compact now replaces only exact repeated prose with references to its first occurrence; it does not target a fixed reduction or discard unique facts by ranking. Visible public links and explicitly rendered tool labels are exported when detected; hidden tool calls/results and signed download links are not available. History scanning waits at lazy-loaded edges and performs bounded repeat passes within a single request. Actual server-side history completeness remains unverifiable; device validation is required.

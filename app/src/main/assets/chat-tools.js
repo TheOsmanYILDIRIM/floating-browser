@@ -5,50 +5,27 @@ const stop=new Set("ve veya ile için bir bu şu o da de ki ama ancak gibi olara
 function words(s){return (s.toLocaleLowerCase("tr").match(/[\p{L}\p{N}_]+/gu)||[]).filter(w=>w.length>1&&!stop.has(w));}
 function estimate(s){return Math.ceil(new TextEncoder().encode(s).length/4);}
 function raw(turns){return turns.map(t=>(t.role==="user"?"Kullanıcı":"Asistan")+":\n"+t.text).join("\n\n");}
-const critical=/(?:https?:\/\/|sandbox:\/|(?:^|\s)[\w.-]+\/[\w./-]+|\b[0-9a-f]{7,40}\b|\b\d+(?:[.,]\d+)?\s*(?:%|px|dp|ms|mb|gb|fps)|\x60|(?:^|\n)\s*[-*|]|(?:^|[^\p{L}])(?:değil|değildir|yapma|yasak|hata|başarısız|engellendi|not|never|failed|error|must|commit|sha|karar|onay|sonraki|next)(?:$|[^\p{L}]))/iu;
+// Preserve unique information, not an arbitrary compression percentage.
+// Only exact repeated prose is replaced by a reversible backward reference.
 function* compactWork(turns){
-  const rows=[];for(let i=0;i<turns.length;i++){
-    const t=turns[i];yield;
-    if(t.role==="user"||i>=turns.length-4){rows.push({i,text:t.text,keep:true});continue;}
-    // Keep fenced code in its entirety, as well as lists and technical paragraphs.
-    if(t.hasCode||/\x60{3}/.test(t.text)){rows.push({i,text:t.text,keep:true});continue;}
-    for(const part of t.text.split(/\n\s*\n/)){
-      yield;const text=part.trim();if(!text)continue;
-      if(critical.test(text)||text.length<=650){rows.push({i,text,keep:critical.test(text)});continue;}
-      // A large uninterrupted prose block should not be lost just because it exceeds the budget.
-      const sentences=typeof Intl.Segmenter==="function"?Array.from(new Intl.Segmenter("tr",{granularity:"sentence"}).segment(text),v=>v.segment):text.split(/(?<=[.!?…])\s+/u);
-      let chunk="";for(const sentence of sentences){if(chunk&&chunk.length+sentence.length>650){rows.push({i,text:chunk.trim(),keep:false});chunk="";}chunk+=sentence+" ";}
-      if(chunk.trim())rows.push({i,text:chunk.trim(),keep:false});
+  const seen=new Map(),out=[];
+  for(let i=0;i<turns.length;i++){
+    yield;const t=turns[i];
+    if(t.role!=="assistant"||i>=turns.length-4||t.hasCode||/\x60{3}/.test(t.text)){out.push(t);continue;}
+    const parts=t.text.split(/(\n\s*\n)/),blocks=[];
+    for(let j=0;j<parts.length;j++){
+      yield;const part=parts[j];if(j%2===1){blocks.push(part);continue;}
+      // Preserve formatting, tables, lists, references, headings and short statements.
+      if(part.length<100||/[\n\t]|^\s*[-*#|]|\x60|https?:\/\/|sandbox:\/|(?:^|\s)\d+[.)]\s/u.test(part)){blocks.push(part);continue;}
+      const previous=seen.get(part);
+      if(previous!==undefined){
+        const marker="[Aynı paragraf: sohbet mesajı "+(previous.i+1)+", paragraf "+(previous.j/2+1)+"]";
+        blocks.push(marker.length<part.length?marker:part);
+      }else{seen.set(part,{i,j});blocks.push(part);}
     }
+    out.push({...t,text:blocks.join("")});
   }
-  const optional=rows.filter(x=>!x.keep),mandatory=rows.filter(x=>x.keep);
-  const size=optional.reduce((n,x)=>n+x.text.length,0);
-  if(size<1200)return raw(turns);
-  const candidates=optional.length<=240?optional:optional.filter((_,i)=>Math.floor(i*240/optional.length)!==Math.floor((i-1)*240/optional.length)).slice(0,240);
-  const n=candidates.length,bags=candidates.map(x=>words(x.text.slice(0,12000))),df=new Map();
-  for(const bag of bags)for(const w of new Set(bag))df.set(w,(df.get(w)||0)+1);
-  function vector(bag){const counts=new Map();for(const w of bag)counts.set(w,(counts.get(w)||0)+1);let sq=0;
-    for(const [w,c] of counts){const v=(1+Math.log(c))*(1+Math.log((n+1)/((df.get(w)||0)+1)));counts.set(w,v);sq+=v*v;}
-    const norm=Math.sqrt(sq)||1;for(const [w,v] of counts)counts.set(w,v/norm);return counts;}
-  function sim(a,b){let s=0;if(a.size>b.size)[a,b]=[b,a];for(const [w,v] of a)s+=v*(b.get(w)||0);return Math.min(1,s);}
-  const vs=bags.map(vector),graph=[];
-  for(let i=0;i<n;i++){graph.push(Float64Array.from(vs.map((w,j)=>i===j?0:sim(vs[i],w))));yield;}
-  const degree=graph.map(r=>r.reduce((a,b)=>a+b,0));let rank=Array(n).fill(1/n);
-  for(let k=0;k<16;k++){yield;const next=Array(n).fill(.15/n);let dangling=0;
-    for(let j=0;j<n;j++){if(!degree[j]){dangling+=rank[j];continue;}for(let i=0;i<n;i++)next[i]+=.85*rank[j]*graph[j][i]/degree[j];}
-    rank=next.map(v=>v+.85*dangling/n);}
-  const top=Math.max(...rank,1/n),selected=new Set(),redundancy=new Float64Array(n);
-  const protectedVectors=mandatory.slice(-100).map(x=>vector(words(x.text.slice(0,12000))));
-  for(let i=0;i<n;i++){for(const v of protectedVectors)redundancy[i]=Math.max(redundancy[i],sim(vs[i],v));yield;}
-  let used=0;const budget=Math.ceil(size*.40);
-  while(selected.size<n){yield;let best=-1,score=-Infinity;
-    for(let i=0;i<n;i++){if(selected.has(i)||used+candidates[i].text.length>budget)continue;
-      const relevance=.82*rank[i]/top+.18*(candidates[i].i/Math.max(1,turns.length-1));
-      const v=.7*relevance-.3*redundancy[i];if(v>score){score=v;best=i;}}
-    if(best<0)break;selected.add(best);candidates[best].keep=true;used+=candidates[best].text.length;
-    for(let i=0;i<n;i++)redundancy[i]=Math.max(redundancy[i],graph[best][i]);}
-  const grouped=Array.from({length:turns.length},()=>[]);for(const row of rows)if(row.keep)grouped[row.i].push(row.text);
-  return raw(turns.map((t,i)=>({role:t.role,text:grouped[i].join("\n\n")})).filter(t=>t.text));
+  return raw(out);
 }
 function finishWork(work){let step;do{step=work.next();}while(!step.done);return step.value;}
 function compact(turns){return finishWork(compactWork(turns));}
@@ -64,6 +41,26 @@ async function runSlices(work,alive=()=>true,{now=()=>performance.now(),pause=()
 function compactAsync(turns,alive,options){return runSlices(compactWork(turns),alive,options);}
 const TURN_SELECTOR=['[data-message-author-role]','[data-message-role]','[data-testid="assistant-message"]','[data-testid="user-message"]','article[data-turn]','section[data-turn]','[data-chatgpt-search-unit-key]','[data-testid^="conversation-turn-"]','[data-turn-id]'].join(",");
 const BODY_SELECTOR='[data-markdown-text-style],.markdown,[data-bubble-text]';
+const TOOL_SELECTOR='[data-testid="tool-name"],[data-testid="tool-call"],[data-testid="tool-activity"],[data-testid="tool-call-header"],[data-testid="tool-call-title"],[data-testid="connector-name"]';
+function visibleMetadata(host,bodyText){
+  const lines=[],seen=new Set();
+  const add=s=>{if(s&&!seen.has(s)){seen.add(s);lines.push(s);}};
+  const visible=e=>!e.closest('[hidden],[aria-hidden="true"]')&&(!e.getClientRects||e.getClientRects().length>0);
+  for(const a of host.querySelectorAll("a[href]")){
+    if(!visible(a))continue;
+    const href=a.getAttribute("href")||"";
+    if(!/^https?:\/\/|^sandbox:\//i.test(href)||/^[a-z]+:\/\/[^/]*@/i.test(href)||/[?&](?:[^=&]*token|[^=&]*signature|sig|key|auth|credential|x-amz-[^=&]+|x-goog-[^=&]+)=/i.test(href))continue;
+    if(href.length>4096||bodyText.includes(href))continue;
+    const label=(a.innerText||"").trim().replace(/\s+/g," ").slice(0,200);
+    add("Bağlantı: "+(label?label+" — ":"")+href);
+  }
+  for(const e of host.querySelectorAll(TOOL_SELECTOR)){
+    if(!visible(e))continue;
+    const label=(e.innerText||e.getAttribute("aria-label")||"").trim();
+    if(label&&label.length<=500&&!bodyText.includes(label))add("Görünür araç: "+label);
+  }
+  return lines;
+}
 const role=e=>{
   const r=e.getAttribute("data-message-author-role")||e.getAttribute("data-message-role")||e.getAttribute("data-turn")||({"assistant-message":"assistant","user-message":"user"})[e.getAttribute("data-testid")];
   if(r)return r;
@@ -100,9 +97,10 @@ function* collectTurnWork(doc,includeText=true,memo=null){
       const cached=memo?.get(el);
       if(cached&&cached.id===id&&cached.role===t.role){text=cached.text;hasCode=cached.hasCode;}
       else{
-        const read=e=>{const visible=e.innerText;return (typeof visible==="string"&&visible.trim()?visible:e.textContent||"").trim();};
+        const read=e=>{const visible=e.innerText;return (typeof visible==="string"?visible:e.textContent||"").trim();};
         const bodies=Array.from(el.querySelectorAll(BODY_SELECTOR)).filter(e=>!e.parentElement?.closest(BODY_SELECTOR)||!el.contains(e.parentElement.closest(BODY_SELECTOR)));
         text=bodies.map(read).filter(Boolean).join("\n\n")||read(el);hasCode=!!el.querySelector("pre");
+        const metadata=visibleMetadata(host,text);if(metadata.length)text+=(text?"\n\n":"")+"[Görünür bağlantılar ve araçlar]\n"+metadata.join("\n");
         memo?.set(el,{id,role:t.role,text,hasCode});
       }
     }
@@ -199,10 +197,11 @@ function messageScroller(doc,rows,style){
   }
   return doc.scrollingElement;
 }
-async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),maxSteps=140,maxMillis=55000,stepDelay=150,edgeDelay=420,now=()=>Date.now()}){
+async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),maxSteps=240,maxMillis=110000,stepDelay=150,edgeDelay=420,edgeChecks=5,seed=[],now=()=>Date.now()}){
   const start=now(),original=scroller.scrollTop,originalBottom=scroller.scrollHeight-scroller.clientHeight-original;
   const initial=await read()||[];
-  let collected=initial,gap=false,steps=0,reason="limit",stopped=false;
+  const aligned=mergeCached(seed,initial);
+  let collected=aligned.compatible?aligned.turns:initial,gap=false,steps=0,reason="limit",stopped=false;
   const live=()=>alive()&&steps<maxSteps&&now()-start<maxMillis;
   const sample=async(prepend)=>{
     const next=await read();if(!alive()||!next)return;
@@ -217,11 +216,16 @@ async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(re
     while(live()){
       const before=scroller.scrollTop,extent=scroller.scrollHeight,oldCount=collected.length;
       const delta=Math.max(64,Math.floor(scroller.clientHeight*.70));
+      // Trigger normal top-edge lazy loading again if the DOM appears stable.
+      if(before<=1&&stable>=2&&scroller.scrollHeight>scroller.clientHeight+2){
+        scroller.scrollTop=Math.min(24,scroller.scrollHeight-scroller.clientHeight);steps++;
+        if(!await pause(stepDelay))break;
+      }
       scroller.scrollTop=Math.max(0,before-delta);steps++;
-      if(!await pause(scroller.scrollTop<=1?edgeDelay:stepDelay))break;
+      if(!await pause(scroller.scrollTop<=1?Math.min(2400,edgeDelay*Math.pow(1.6,stable)):stepDelay))break;
       await sample(true);
       if(scroller.scrollTop<=1&&scroller.scrollHeight===extent&&oldCount===collected.length)stable++;else stable=0;
-      if(stable>=3){upDone=true;break;}
+      if(stable>=edgeChecks){upDone=true;break;}
     }
     // Return to the starting point via overlapping windows, then reach the end.
     // This also handles a transcript opened in its middle.
@@ -245,7 +249,22 @@ async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(re
   }
   return {turns:collected,reason,gap,steps};
 }
-if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,messageScroller,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork};return;}
+async function scanHistoryComplete(options){
+  const now=options.now||(()=>Date.now()),start=now(),maxMillis=options.maxMillis||110000,maxSteps=options.maxSteps||240;
+  let seed=options.seed||[],result={turns:seed,reason:"limit",gap:false,steps:0},steps=0;
+  for(let pass=0;pass<3&&options.alive()&&steps<maxSteps&&now()-start<maxMillis;pass++){
+    const before=seed.length;
+    result=await scanHistory({...options,seed,maxSteps:maxSteps-steps,maxMillis:maxMillis-(now()-start)});
+    steps+=result.steps;
+    const joined=mergeCached(seed,result.turns);
+    seed=joined.compatible?joined.turns:result.turns;
+    if(result.reason==="stopped"||!options.alive())break;
+    if(seed.length<=before&&result.reason==="edges")break;
+    if(seed.length<=before&&pass>0)break;
+  }
+  return {...result,turns:seed,steps};
+}
+if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,messageScroller,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete};return;}
 if(window!==window.top||window.__floatingChatTools||!["chatgpt.com","chat.openai.com"].includes(location.hostname))return;
 let panel=null,route="",generation=0,galleryTicket="";
 let textMemo=new WeakMap();
@@ -304,9 +323,9 @@ function autoHistory(key){
   autoJob=job;
   const alive=()=>autoJob===job&&!job.cancelled&&mini&&!powerLimited&&!panel&&location.href===page&&!["BUSY","ACTION"].includes(lastPhase);
   alive.restore=()=>false;
-  scanHistory({read:()=>readRowsAsync(alive),scroller,alive,stepDelay:350,edgeDelay:750,maxMillis:75000,progress:(_,snapshot)=>{job.rows=snapshot;}})
+  scanHistoryComplete({read:()=>readRowsAsync(alive),scroller,alive,seed:entry.rows,stepDelay:350,edgeDelay:750,maxSteps:180,maxMillis:75000,progress:(_,snapshot)=>{job.rows=snapshot;}})
     .then(result=>{if(autoJob!==job||location.href!==page)return;
-      transcriptCache.put(key,result.turns,{coverage:result.reason,attempted:true,merge:result.reason!=="edges"});
+      transcriptCache.put(key,result.turns,{coverage:result.reason,attempted:true,merge:true});
     }).catch(()=>{if(autoJob===job&&location.href===page)transcriptCache.put(key,job.rows,{attempted:true});})
     .finally(()=>{if(autoJob===job){autoJob=null;job.restore();dirty=true;}});
 }
@@ -339,7 +358,7 @@ function openCompact(){
   area.readOnly=true;let full=raw(source),short=null,mode="raw",scanning=false,cancelScan=false,compute=0;
   const fmt=text=>{const bytes=new TextEncoder().encode(text).length;return text.length.toLocaleString("tr-TR")+" karakter · ~"+Math.ceil(bytes/4).toLocaleString("tr-TR")+" token · "+(bytes/1024).toLocaleString("tr-TR",{maximumFractionDigits:1})+" KB";};
   let fullStats="",shortStats="";
-  const update=()=>{const preview=mode==="raw"?full:(short??full);area.value=preview.length>24000?preview.slice(0,24000)+"\n\n… Önizleme sınırlı; TXT dosyası metnin tamamını içerir.":preview;stats.textContent=source.length+" toplanan mesaj\nHam: "+fullStats+"\nCompact: "+(short===null?"Hesaplanıyor…":shortStats+" · %"+(full.length?Math.round((1-short.length/full.length)*100):0)+" azaltma")+"\nToken sayıları yaklaşık";a.className=mode==="raw"?"primary":"";b.className=mode==="compact"?"primary":"";};
+  const update=()=>{const preview=mode==="raw"?full:(short??full);area.value=preview.length>24000?preview.slice(0,24000)+"\n\n… Önizleme sınırlı; TXT dosyası metnin tamamını içerir.":preview;stats.textContent=source.length+" toplanan mesaj\nHam: "+fullStats+"\nCompact: "+(short===null?"Hesaplanıyor…":shortStats+" · %"+(full.length?Math.round((1-short.length/full.length)*100):0)+" azaltma")+"\nToken sayıları yaklaşık · Yalnız birebir tekrarlar kısaltılır";a.className=mode==="raw"?"primary":"";b.className=mode==="compact"?"primary":"";};
   const a=button("Ham",()=>{mode="raw";update();}),b=button("Compact",()=>{if(short!==null){mode="compact";update();}});
   const current=generation,page=route;
   const present=()=>current===generation&&location.href===page;
@@ -360,8 +379,8 @@ function openCompact(){
     if(scroller.style)scroller.style.scrollBehavior="auto";
     status.textContent="Eski mesajlar taranıyor. ChatGPT gerekirse kendi normal sayfa yüklemesini yapabilir.";
     try{
-      const result=await scanHistory({read,scroller,alive,progress:n=>{if(present())status.textContent=n+" mesaj toplandı · Geçmiş taranıyor…";}});
-      if(conversationKey(location.href)===key&&key)transcriptCache.put(key,result.turns,{coverage:result.reason,attempted:true,merge:result.reason!=="edges"});
+      const result=await scanHistoryComplete({read,scroller,alive,seed:source,progress:n=>{if(present())status.textContent=n+" mesaj toplandı · Geçmiş taranıyor…";}});
+      if(conversationKey(location.href)===key&&key)transcriptCache.put(key,result.turns,{coverage:result.reason,attempted:true,merge:true});
       if(!present())return;
       source=transcriptCache.get(key)?.rows||(result.turns.length>=source.length||result.reason==="edges"?result.turns:source);
       status.textContent=result.reason==="edges"?"Kaydırma alanının iki ucu tarandı. Sunucuda başka mesaj olup olmadığı doğrulanamaz.":result.reason==="stopped"?"Tarama durduruldu; toplanan bölüm kullanılabilir.":result.reason==="gap"?"Bazı mesaj aralıkları örtüşmedi; geçmiş eksik olabilir.":"Tarama sınırına ulaşıldı; geçmiş eksik olabilir.";

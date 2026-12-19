@@ -1,5 +1,5 @@
 const test=require("node:test"),assert=require("node:assert/strict");
-const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork}=require("../app/src/main/assets/chat-tools.js");
+const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete}=require("../app/src/main/assets/chat-tools.js");
 test("Turkish Unicode tokens and local estimate",()=>{assert.deepEqual(words("İSTANBUL, ışık ve şehir!"),["istanbul","ışık","şehir"]);assert.ok(estimate("şğü")>=1);});
 test("keeps user instructions, recent answers and technical facts exactly",()=>{
  const old=Array.from({length:32},(_,i)=>"Bu eski açıklama şehir görselleri ve taş yüzeylerin genel görünümüne odaklanır. "+["Görsel uyum renk dengesi sağlar.","Yüzey görünümü doğal kalır.","Yerleşim biçimleri farklılaşır."][i%3]).join("\n\n");
@@ -8,10 +8,10 @@ test("keeps user instructions, recent answers and technical facts exactly",()=>{
 });
 test("small transcripts remain intact",()=>{const t=[{role:"user",text:"Merhaba"},{role:"assistant",text:"Tamam."}];assert.equal(compact(t),raw(t));});
 
-test("long unbroken prose still contributes to compact",()=>{
+test("long unique unbroken prose remains intact",()=>{
  const old=Array.from({length:100},(_,i)=>"Yerleşim "+i+" görsel dengesi şehir dokusuna katkı sağlar.").join(" ");
  const turns=[{role:"assistant",text:old},...Array.from({length:5},(_,i)=>({role:"user",text:"Yeni "+i}))];
- const text=compact(turns);assert.ok(text.includes("Yerleşim"));assert.ok(text.length<raw(turns).length);
+ const text=compact(turns);assert.equal(text,raw(turns));
 });
 test("DOM code marker preserves entire old assistant answer",()=>{
  const code="val answer = 42\n\n"+Array.from({length:100},()=>"ordinary text with spacing").join("\n\n");
@@ -111,4 +111,26 @@ test("overlapping long history merges with updated message text",()=>{
  const rows=Array.from({length:2000},(_,i)=>row(i));
  const next=rows.slice(1900).map(x=>({...x}));next[99].text="updated latest answer";next.push(row(2000));
  const merged=mergeTurns(rows,next,false);assert.equal(merged.gap,false);assert.equal(merged.turns.length,2001);assert.equal(merged.turns[1999].text,"updated latest answer");
+});
+
+test("compact removes only exact duplicate prose and preserves all unique technical text",()=>{
+ const repeated="Bu açıklama yalnızca birebir aynı paragrafın başka bir yerde yeniden yazılması durumunda kısaltılacaktır. İçeriğin özgün anlamı korunur.";
+ const unique=["TextRank ile MMR farklı görevleri yerine getirir.","Geçici bağlantıların süresi dolabilir.","Yeşil olduğunda iki ışık halkası oluşur.","CORS engelinde ekran görüntüsü kullanılır."];
+ const rows=[{role:"assistant",text:repeated+"\n\n"+unique.join("\n\n")+"\n\n"+repeated},...Array.from({length:5},(_,i)=>row(i))];
+ const out=compact(rows);assert.ok(out.length<raw(rows).length);assert.ok(out.includes(repeated));assert.ok(out.includes("sohbet mesajı 1, paragraf 1"));for(const s of unique)assert.ok(out.includes(s));
+});
+test("visible reference capture keeps URLs and tool labels, not hidden or signed values",()=>{
+ const publicLink=new FakeElement({href:"https://github.com/owner/repo"},"GitHub");
+ const signed=new FakeElement({href:"https://example.test/file?token=secret"},"temporary");
+ const hidden=new FakeElement({href:"https://example.test/hidden","aria-hidden":"true"},"hidden");
+ const tool=new FakeElement({"data-testid":"tool-name"},"GitHub");
+ const host={querySelectorAll:s=>s==="a[href]"?[publicLink,signed,hidden]:[tool]};
+ assert.deepEqual(visibleMetadata(host,"Answer"),["Bağlantı: GitHub — https://github.com/owner/repo","Görünür araç: GitHub"]);
+});
+test("history waits for delayed lazy loading and retries within one user action",async()=>{
+ const all=Array.from({length:24},(_,i)=>row(i));let oldest=12,topWaits=0,time=0,passReads=0;
+ const scroll={scrollHeight:1200,clientHeight:400,scrollTop:800};
+ const read=()=>{const start=oldest+Math.floor(scroll.scrollTop/100);return all.slice(Math.max(oldest,start-1),Math.min(24,start+5));};
+ const result=await scanHistoryComplete({read,scroller:scroll,alive:()=>true,progress:()=>{},seed:read(),now:()=>time,wait:async ms=>{time+=ms;if(scroll.scrollTop<=1&&++topWaits===4){oldest=0;scroll.scrollHeight=2400;scroll.scrollTop=1200;}},maxSteps:240,maxMillis:110000});
+ assert.equal(result.turns.length,24);assert.deepEqual(result.turns.map(t=>t.id),all.map(t=>t.id));assert.equal(result.reason,"edges");
 });
