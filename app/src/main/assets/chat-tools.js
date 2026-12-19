@@ -174,6 +174,9 @@ function exportName(title,mode,date=new Date()){
 function mergeTurns(existing,incoming,prepend){
   if(!existing.length)return {turns:incoming.slice(),gap:false};
   if(!incoming.length)return {turns:existing.slice(),gap:false};
+  // Fast linear alignment for normal overlapping windows; retain the previous
+  // conservative fallback for ambiguous or disjoint snapshots.
+  const aligned=mergeCached(existing,incoming);if(aligned.compatible)return {turns:aligned.turns,gap:false};
   const left=prepend?incoming:existing,right=prepend?existing:incoming;
   // A fully overlapping snapshot adds nothing, even if the scroll position changes.
   for(let i=0;i<=existing.length-incoming.length;i++){
@@ -248,9 +251,8 @@ let panel=null,route="",generation=0,galleryTicket="";
 let textMemo=new WeakMap();
 const turns=(includeText=true)=>collectTurns(document,includeText);
 const stripRows=rows=>rows.filter(t=>t.text).map(({role,text,hasCode,id})=>({role,text,hasCode,id}));
-const readRows=()=>stripRows(turns());
 async function readRowsAsync(alive=()=>true){
-  const rows=await runSlices(collectTurnWork(document,true,textMemo),alive);
+  const rows=await runSlices(collectTurnWork(document,true,textMemo),alive,{pause:()=>new Promise(r=>setTimeout(r,mini?24:12))});
   return rows?stripRows(rows):null;
 }
 const transcriptCache=createTranscriptCache();
@@ -274,11 +276,6 @@ function stopAuto(){
   job.restore();
 }
 function setMini(value){mini=!!value;if(!mini)stopAuto();}
-function captureCurrent(key,force=false){
-  if(!key)return null;
-  if(!force&&(!dirty||Date.now()-lastCapture<(powerLimited?30000:12000)))return transcriptCache.get(key);
-  return transcriptCache.get(key);
-}
 function scheduleCapture(key){
   if(captureJob||!dirty||Date.now()-lastCapture<(powerLimited?30000:12000))return;
   const job={key,page:location.href};captureJob=job;
@@ -288,7 +285,7 @@ function scheduleCapture(key){
     dirty=false;lastCapture=Date.now();
     try{const rows=await readRowsAsync(alive);if(alive()&&rows?.length)transcriptCache.put(key,rows);}
     catch(_){dirty=true;}
-    finally{if(captureJob===job){captureJob=null;if(alive()||location.href===job.page){if(mini&&!powerLimited&&["IDLE","READY"].includes(lastPhase))autoHistory(key);}}}
+    finally{if(captureJob===job){captureJob=null;if(location.href===job.page&&mini&&!powerLimited&&["IDLE","READY"].includes(lastPhase))autoHistory(key);}}
   };
   if(typeof requestIdleCallback==="function")requestIdleCallback(start,{timeout:3000});else setTimeout(start,200);
 }

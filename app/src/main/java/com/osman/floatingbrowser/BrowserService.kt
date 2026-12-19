@@ -710,7 +710,8 @@ class BrowserService:Service() {
                     val epoch=pageEpoch
                     pollPending=true
                     val power=getSystemService(PowerManager::class.java)
-                    val limited=power.isPowerSaveMode||!power.isInteractive
+                    // At most the current dock host may run automatic scroll-heavy history work.
+                    val limited=power?.isPowerSaveMode!=false||power?.isInteractive!=true||(s.mode==Mode.MINI&&!dockHost(s.id))
                     v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+(s.mode==Mode.MINI)+","+limited+") : null"){raw->
                         if(epoch==pageEpoch)pollPending=false
                         if(attached&&v===web&&epoch==pageEpoch){

@@ -106,3 +106,9 @@ test("DOM memo avoids re-reading unchanged messages",()=>{
  collectTurns(doc,true,memo);collectTurns(doc,true,memo);assert.equal(reads,1);
  memo.delete(msg);collectTurns(doc,true,memo);assert.equal(reads,2);
 });
+
+test("overlapping long history merges with updated message text",()=>{
+ const rows=Array.from({length:2000},(_,i)=>row(i));
+ const next=rows.slice(1900).map(x=>({...x}));next[99].text="updated latest answer";next.push(row(2000));
+ const merged=mergeTurns(rows,next,false);assert.equal(merged.gap,false);assert.equal(merged.turns.length,2001);assert.equal(merged.turns[1999].text,"updated latest answer");
+});
