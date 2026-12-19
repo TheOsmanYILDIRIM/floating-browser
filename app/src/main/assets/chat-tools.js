@@ -10,14 +10,21 @@ function compact(turns){
   const rows=[];turns.forEach((t,i)=>{
     if(t.role==="user"||i>=turns.length-4){rows.push({i,text:t.text,keep:true});return;}
     // Keep fenced code in its entirety, as well as lists and technical paragraphs.
-    if(/\x60{3}/.test(t.text)){rows.push({i,text:t.text,keep:true});return;}
-    for(const part of t.text.split(/\n\s*\n/)){const text=part.trim();if(text)rows.push({i,text,keep:critical.test(text)});}
+    if(t.hasCode||/\x60{3}/.test(t.text)){rows.push({i,text:t.text,keep:true});return;}
+    for(const part of t.text.split(/\n\s*\n/)){
+      const text=part.trim();if(!text)continue;
+      if(critical.test(text)||text.length<=650){rows.push({i,text,keep:critical.test(text)});continue;}
+      // A large uninterrupted prose block should not be lost just because it exceeds the budget.
+      const sentences=typeof Intl.Segmenter==="function"?Array.from(new Intl.Segmenter("tr",{granularity:"sentence"}).segment(text),v=>v.segment):text.split(/(?<=[.!?…])\s+/u);
+      let chunk="";for(const sentence of sentences){if(chunk&&chunk.length+sentence.length>650){rows.push({i,text:chunk.trim(),keep:false});chunk="";}chunk+=sentence+" ";}
+      if(chunk.trim())rows.push({i,text:chunk.trim(),keep:false});
+    }
   });
   const optional=rows.filter(x=>!x.keep),mandatory=rows.filter(x=>x.keep);
   const size=optional.reduce((n,x)=>n+x.text.length,0);
   if(size<1200)return raw(turns);
   const candidates=optional.length<=240?optional:optional.filter((_,i)=>Math.floor(i*240/optional.length)!==Math.floor((i-1)*240/optional.length)).slice(0,240);
-  const n=candidates.length,bags=candidates.map(x=>words(x.text)),df=new Map();
+  const n=candidates.length,bags=candidates.map(x=>words(x.text.slice(0,12000))),df=new Map();
   for(const bag of bags)for(const w of new Set(bag))df.set(w,(df.get(w)||0)+1);
   function vector(bag){const counts=new Map();for(const w of bag)counts.set(w,(counts.get(w)||0)+1);let sq=0;
     for(const [w,c] of counts){const v=(1+Math.log(c))*(1+Math.log((n+1)/((df.get(w)||0)+1)));counts.set(w,v);sq+=v*v;}
@@ -29,7 +36,7 @@ function compact(turns){
     for(let j=0;j<n;j++){if(!degree[j]){dangling+=rank[j];continue;}for(let i=0;i<n;i++)next[i]+=.85*rank[j]*graph[j][i]/degree[j];}
     rank=next.map(v=>v+.85*dangling/n);}
   const top=Math.max(...rank,1/n),selected=new Set(),redundancy=new Float64Array(n);
-  const protectedVectors=mandatory.slice(-100).map(x=>vector(words(x.text)));
+  const protectedVectors=mandatory.slice(-100).map(x=>vector(words(x.text.slice(0,12000))));
   for(let i=0;i<n;i++)for(const v of protectedVectors)redundancy[i]=Math.max(redundancy[i],sim(vs[i],v));
   let used=0;const budget=Math.ceil(size*.40);
   while(selected.size<n){let best=-1,score=-Infinity;
@@ -43,12 +50,12 @@ function compact(turns){
 }
 if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate};return;}
 if(window!==window.top||window.__floatingChatTools||!["chatgpt.com","chat.openai.com"].includes(location.hostname))return;
-let panel=null,route="",generation=0;
+let panel=null,route="",generation=0,galleryTicket="";
 const role=e=>e.getAttribute("data-message-author-role")||e.getAttribute("data-message-role")||e.getAttribute("data-turn")||({"assistant-message":"assistant","user-message":"user"})[e.getAttribute("data-testid")]||e.querySelector("h4[data-conversation-role]")?.getAttribute("data-conversation-role");
-function turns(){
+function turns(includeText=true){
   for(const sel of ['[data-message-author-role]','[data-message-role]','[data-testid="assistant-message"],[data-testid="user-message"]','article[data-turn],section[data-turn]','[data-chatgpt-search-unit-key]']){
     const list=Array.from(document.querySelectorAll(sel)).filter(e=>["user","assistant"].includes(role(e)));
-    if(list.length)return list.filter(e=>!e.parentElement?.closest(sel)||role(e.parentElement.closest(sel))!==role(e)).map(e=>({el:e,role:role(e),text:(e.querySelector('[data-markdown-text-style],.markdown,[data-bubble-text]')||e).innerText?.trim()||""}));
+    if(list.length)return list.filter(e=>!e.parentElement?.closest(sel)||role(e.parentElement.closest(sel))!==role(e)).map(e=>({el:e,role:role(e),text:includeText?(e.querySelector('[data-markdown-text-style],.markdown,[data-bubble-text]')||e).innerText?.trim()||"":"",hasCode:includeText&&!!e.querySelector("pre")}));
   }return [];
 }
 function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;}
@@ -63,13 +70,16 @@ function shell(title,subtitle){
   const sheet=el("section",null,"sheet"),head=el("header"),titles=el("div");titles.append(el("h2",title),el("small",subtitle));head.append(titles,button("Kapat",close));sheet.append(head);root.append(style,sheet);document.documentElement.append(panel);return sheet;
 }
 function openCompact(){
-  const source=turns().filter(t=>t.text).map(({role,text})=>({role,text}));
+  const source=turns().filter(t=>t.text).map(({role,text,hasCode})=>({role,text,hasCode}));
   const sheet=shell("Sohbeti aktar","Yalnız bu sayfaya yüklenmiş mesajlar • Yerel işlem");
   const controls=el("div",null,"row"),stats=el("div",null,"stat"),area=el("textarea"),status=el("div",null,"status");
   area.readOnly=true;const full=raw(source);let short=null,mode="raw";
-  const update=()=>{const text=mode==="raw"?full:short;area.value=text;stats.textContent=source.length+" mesaj · "+text.length.toLocaleString("tr-TR")+" karakter · ~"+estimate(text).toLocaleString("tr-TR")+" token\n"+(full.length?Math.round((1-text.length/full.length)*100):0)+"% azaltma • Token sayısı yaklaşık";a.className=mode==="raw"?"primary":"";b.className=mode==="compact"?"primary":"";};
-  const a=button("Ham",()=>{mode="raw";update();}),b=button("Compact",()=>{mode="compact";if(short===null)short=compact(source);update();});
-  controls.append(a,b);sheet.append(controls,stats,area,status,button("Metni kopyala",()=>copy(area.value,status,area),"primary"));update();
+  const fmt=text=>text.length.toLocaleString("tr-TR")+" karakter · ~"+estimate(text).toLocaleString("tr-TR")+" token";
+  const update=()=>{area.value=mode==="raw"?full:short;stats.textContent=source.length+" yüklü mesaj\nHam: "+fmt(full)+"\nCompact: "+(short===null?"Hesaplanıyor…":fmt(short)+" · %"+(full.length?Math.round((1-short.length/full.length)*100):0)+" azaltma")+"\nToken sayıları yaklaşık";a.className=mode==="raw"?"primary":"";b.className=mode==="compact"?"primary":"";};
+  const a=button("Ham",()=>{mode="raw";update();}),b=button("Compact",()=>{if(short!==null){mode="compact";update();}});
+  b.disabled=true;controls.append(a,b);sheet.append(controls,stats,area,status,button("Metni kopyala",()=>copy(area.value,status,area),"primary"));update();
+  const current=generation;
+  setTimeout(()=>{if(current!==generation)return;try{short=compact(source);b.disabled=false;update();}catch(_){status.textContent="Compact hesaplanamadı; ham metin kullanılabilir.";stats.textContent="Ham: "+fmt(full)+"\nCompact: kullanılamıyor";}},0);
   if(!source.length)status.textContent="Yüklenmiş sohbet mesajı bulunamadı.";
 }
 function fileName(node,url,index){
@@ -98,19 +108,36 @@ function pixels(item,maxSide,maxPixels){
   const canvas=el("canvas");canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
   try{canvas.getContext("2d").drawImage(n,0,0,canvas.width,canvas.height);return canvas;}catch(_){return null;}
 }
+function localName(item){return item.label.replace(/\.[a-z0-9]{2,8}$/i,"").replace(/[^\p{L}\p{N}._ -]/gu,"_").slice(0,100)||"gorsel";}
+function visibleFallback(item){
+  const image=pixels(item,1600,1600*1600);if(!image)return;
+  const sheet=shell("Görsel önizlemesi","CORS kısıtlı • Yalnız ekrandaki pikseller kaydedilecek");
+  const stage=el("div");stage.style.cssText="flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden";
+  image.style.cssText="max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;display:block";stage.append(image);
+  const status=el("div","Tam çözünürlük yeniden indirilmeyecek.","status");
+  const save=button("Ekrandaki görüntüyü kaydet",()=>{
+    const r=image.getBoundingClientRect(),v=window.visualViewport,w=v?.width||innerWidth,h=v?.height||innerHeight,x=v?.offsetLeft||0,y=v?.offsetTop||0;
+    if(!window.FloatingBridge||!galleryTicket||!w||!h||!r.width||!r.height){status.textContent="Ekran görüntüsü köprüsü kullanılamıyor.";return;}
+    const left=(r.left-x)/w,top=(r.top-y)/h,right=(r.right-x)/w,bottom=(r.bottom-y)/h;
+    if(left<-.002||top<-.002||right>1.002||bottom>1.002){status.textContent="Görselin tamamı ekranda değil.";return;}
+    window.FloatingBridge.postMessage(JSON.stringify({kind:"gallery-visible",ticket:galleryTicket,url:location.href,name:localName(item)+"-ekran.png",left:Math.max(0,left),top:Math.max(0,top),right:Math.min(1,right),bottom:Math.min(1,bottom)}));
+    status.textContent="Ekran pikselleri kaydediliyor; sonucu İndirmeler bölümünde görebilirsin.";
+  },"primary");
+  sheet.append(stage,status,save,button("Galeriye dön",openGallery));
+}
 function savePixels(item,status){
   const canvas=pixels(item,4096,8*1024*1024);if(!canvas){status.textContent="Görsel artık bellekte değil.";return;}
   const current=generation;try{canvas.toBlob(blob=>{
     if(current!==generation||location.href!==route)return;
     if(!blob){status.textContent="Tarayıcı mevcut pikselleri dışarı aktaramadı.";return;}
     if(typeof window.__floatingDownload!=="function"){status.textContent="İndirme köprüsü kullanılamıyor.";return;}
-    const url=URL.createObjectURL(blob),name=item.label.replace(/\.[a-z0-9]{2,8}$/i,"").replace(/[^\p{L}\p{N}._ -]/gu,"_").slice(0,100)||"gorsel";
+    const url=URL.createObjectURL(blob),name=localName(item);
     try{window.__floatingDownload(url,name+"-goruntu.png");status.textContent="Mevcut pikseller kaydediliyor · "+canvas.width+"×"+canvas.height;}
     finally{URL.revokeObjectURL(url);}
-  },"image/png");}catch(_){status.textContent="Bu görselin pikselleri CORS nedeniyle kaydedilemiyor. Orijinal indirme başlatılmadı.";}
+  },"image/png");}catch(_){visibleFallback(item);}
 }
 function openGallery(){
-  const source=turns(),entries=items(source),sheet=shell("Sohbet galerisi","Yüklü içerik • Önizlemeler için yeni ağ isteği yok");
+  const source=turns(false),entries=items(source),sheet=shell("Sohbet galerisi","Yüklü içerik • Önizlemeler için yeni ağ isteği yok");
   const filters=el("div",null,"row"),scroll=el("div",null,"scroll"),grid=el("div",null,"grid"),status=el("div",null,"status"),more=button("Daha fazla",()=>{limit+=24;render();});
   let type="all",limit=24;const tabs=[["all","Tümü"],["image","Resim"],["video","Video"],["file","Dosya"],["link","Link"]];
   function render(){grid.replaceChildren();const matching=entries.filter(x=>type==="all"||x.kind===type);
@@ -129,5 +156,5 @@ function openGallery(){
   for(const [k,label] of tabs){const b=button(label,()=>{type=k;limit=24;for(const c of filters.children)c.className="";b.className="primary";render();});if(k==="all")b.className="primary";filters.append(b);}
   scroll.append(grid,more);sheet.append(filters,scroll,status);render();
 }
-window.__floatingChatTools={open(which){if(which==="compact")openCompact();else if(which==="gallery")openGallery();},close};
+window.__floatingChatTools={open(which,ticket){if(which==="compact")openCompact();else if(which==="gallery"){galleryTicket=typeof ticket==="string"?ticket:"";openGallery();}},close};
 })();

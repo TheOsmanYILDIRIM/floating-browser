@@ -86,6 +86,36 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
             DownloadCenter.update(c,key(id),DownloadPhase.FAILED,"İndirme servisi kapandı");reply(false)
         }
     }
+    /** Save a bounded, user-requested native viewport crop using the same pending-file protocol. */
+    fun localImage(bitmap:android.graphics.Bitmap,requestedName:String){
+        val id="local-"+java.util.UUID.randomUUID().toString()
+        val name=safe(requestedName.substringBeforeLast('.',requestedName))+".png"
+        val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
+        if(io.isShutdown){bitmap.recycle();DownloadCenter.notice(c,name,"İndirme servisi kapandı");return}
+        if(!DownloadCenter.begin(c,key(id),name,"image/png",null){cancelled.set(true)}){bitmap.recycle();return}
+        runCatching{io.execute{
+            try{
+                if(cancelled.get()){state(id,DownloadPhase.CANCELLED,"İptal edildi");return@execute}
+                if(!message(JSONObject().put("kind","begin").put("id",id).put("name",name).put("mime","image/png"),null))return@execute
+                val bytes=java.io.ByteArrayOutputStream()
+                require(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,bytes)){"PNG oluşturulamadı"}
+                val content=bytes.toByteArray()
+                if(!message(JSONObject().put("kind","meta").put("id",id).put("mime","image/png").put("expected",content.size),null))return@execute
+                var offset=0
+                while(offset<content.size){
+                    if(cancelled.get()){finish(id,DownloadPhase.CANCELLED,"İptal edildi");return@execute}
+                    val end=minOf(content.size,offset+DownloadProtocol.CHUNK_BYTES)
+                    if(!message(JSONObject().put("kind","chunk").put("id",id).put("offset",offset),content.copyOfRange(offset,end)))return@execute
+                    offset=end
+                }
+                if(cancelled.get()){finish(id,DownloadPhase.CANCELLED,"İptal edildi");return@execute}
+                message(JSONObject().put("kind","end").put("id",id).put("total",offset).put("expected",offset).put("source","local-snapshot"),null)
+            }catch(e:Exception){
+                if(active.containsKey(id))finish(id,DownloadPhase.FAILED,e.message.orEmpty())
+                else state(id,DownloadPhase.FAILED,e.message.orEmpty())
+            }finally{bitmap.recycle()}
+        }}.onFailure{bitmap.recycle();DownloadCenter.update(c,key(id),DownloadPhase.FAILED,"İndirme servisi kapandı")}
+    }
     fun http(url:String,ua:String?,disposition:String?,mime:String?) {
         runCatching {
             val u=Uri.parse(url);require(u.scheme=="https"&&u.host!=null)
@@ -210,7 +240,7 @@ internal class DownloadDiagnostics {
     private var previousFailure=""
     private var source="unknown"
     fun observe(next:String,web:Long,sent:Long,attempts:Int,status:Int,failure:String,origin:String="unknown"){
-        if(origin in setOf("blob-direct","blob-url","data","https"))source=origin
+        if(origin in setOf("blob-direct","blob-url","data","https","local-snapshot"))source=origin
         if(next in setOf("headers","response","body","bridge","range","retry","finalizing"))stage=next
         if(web>=webBytes)webBytes=web
         if(sent in sentBytes..webBytes)sentBytes=sent
@@ -225,7 +255,7 @@ internal class DownloadDiagnostics {
             "finalizing"->"Dosya tamamlanıyor";"done"->"Tamamlandı";"write"->"Dosya yazma hatası";else->"Bilinmiyor"
         }
         val route=when(source){
-            "blob-direct"->"Yerel Blob (doğrudan)";"blob-url"->"Geçici Blob bağlantısı";"data"->"Data URL";"https"->"HTTPS";else->"Bilinmiyor"
+            "blob-direct"->"Yerel Blob (doğrudan)";"blob-url"->"Geçici Blob bağlantısı";"data"->"Data URL";"https"->"HTTPS";"local-snapshot"->"Yerel ekran pikselleri";else->"Bilinmiyor"
         }
         return "$route · $name · ${seconds}s · İstek: $requests · HTTP: ${if(httpStatus==0)"—" else httpStatus}\n"+
             "Ağ RX (uygulama UID, yaklaşık): ${DownloadCenter.bytes(uidRx)} · Cihaz toplam RX: ${DownloadCenter.bytes(deviceRx)}\n"+

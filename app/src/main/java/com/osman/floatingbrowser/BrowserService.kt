@@ -732,6 +732,8 @@ class BrowserService:Service() {
         private var wasMode=s.restoreMode
         private var lastGesture=0L
         private var downloadAllowedUntil=0L
+        private var galleryTicket=""
+        private var galleryEpoch=-1L
         private fun supportedBridge(uri:Uri):Boolean = uri.scheme=="https" && (uri.port==-1||uri.port==443) &&
             (chatHost(uri.host)||uri.host=="colab.research.google.com")
         private val downloads=Downloads(this@BrowserService,{DownloadCenter.notice(this@BrowserService,"İndirme",it)},{item->
@@ -982,6 +984,8 @@ class BrowserService:Service() {
                         if(o.optString("kind")=="phase"){
                             // Status is consumed from a single ordered native snapshot path.
                             // A delayed bridge message must not overwrite a newer READY snapshot.
+                        }else if(o.optString("kind")=="gallery-visible"){
+                            if(chatHost(origin.host))captureGalleryImage(o)
                         }else if(o.optString("kind")=="media-error"){
                             val code=o.optString("code")
                             if(chatHost(origin.host)&&view===web&&s.mode!=Mode.MINI&&
@@ -1251,6 +1255,42 @@ class BrowserService:Service() {
             if(s.mode==Mode.MINI)s.mini=p else s.floating=p
             layout()
         }
+        private fun openChatGallery(){
+            galleryTicket=java.util.UUID.randomUUID().toString()
+            galleryEpoch=pageEpoch.toLong()
+            web.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.open('gallery',"+JSONObject.quote(galleryTicket)+")",null)
+        }
+        private fun captureGalleryImage(o:JSONObject){
+            val now=SystemClock.elapsedRealtime()
+            if(!attached||s.mode==Mode.MINI||rendererUnresponsive||galleryTicket.isBlank()||
+                o.optString("ticket")!=galleryTicket||galleryEpoch!=pageEpoch.toLong()||
+                o.optString("url")!=web.url||lastGesture<=0||now-lastGesture>2500L)return
+            // Only the currently displayed WebView, never another window or app.
+            lastGesture=0L
+            val name=o.optString("name","gorsel-ekran.png")
+            val w=pageViewport.width;val h=pageViewport.height
+            val left=o.optDouble("left");val top=o.optDouble("top");val right=o.optDouble("right");val bottom=o.optDouble("bottom")
+            if(w<=0||h<=0||!left.isFinite()||!top.isFinite()||!right.isFinite()||!bottom.isFinite()||
+                left<0||top<0||right>1||bottom>1||right<=left||bottom<=top)return
+            val x=(left*w).toFloat();val y=(top*h).toFloat()
+            val cw=((right-left)*w).toFloat();val ch=((bottom-top)*h).toFloat()
+            if(cw<2||ch<2)return
+            val scale=minOf(1f,1600f/maxOf(cw,ch),kotlin.math.sqrt(2500000f/(cw*ch)))
+            var bitmap:Bitmap?=null
+            try{
+                val captured=Bitmap.createBitmap((cw*scale).roundToInt().coerceAtLeast(1),(ch*scale).roundToInt().coerceAtLeast(1),Bitmap.Config.ARGB_8888)
+                bitmap=captured
+                val canvas=android.graphics.Canvas(captured);canvas.scale(scale,scale);canvas.translate(-x,-y);pageViewport.draw(canvas)
+                // Chromium can return a blank software draw. Do not publish it as an image.
+                val pixels=IntArray(captured.width*captured.height)
+                captured.getPixels(pixels,0,captured.width,0,0,captured.width,captured.height)
+                require(pixels.any{it!=pixels[0]}){"WebView görüntüsü boş veya tek renk"}
+                downloads.localImage(captured,name)
+                bitmap=null // ownership transferred to Downloads
+            }catch(e:Exception){
+                DownloadCenter.notice(this@BrowserService,"Görsel kaydedilemedi",e.message.orEmpty())
+            }finally{bitmap?.recycle()}
+        }
         fun capturePreview():androidx.compose.ui.graphics.ImageBitmap? {
             val w=pageViewport.width;val h=pageViewport.height
             if(!attached||w<=0||h<=0||rendererUnresponsive)return null
@@ -1398,7 +1438,7 @@ class BrowserService:Service() {
                                                     Column(Modifier.padding(vertical=2.dp)){
                                                         DropdownMenuItem(text={Column{Text("Compact",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text("Ham / sıkıştırılmış sohbet",fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;web.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.open('compact')",null)})
                                                         HorizontalDivider(color=Panel)
-                                                        DropdownMenuItem(text={Column{Text("Sohbet galerisi",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text("Resim, video, dosya ve link",fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;web.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.open('gallery')",null)})
+                                                        DropdownMenuItem(text={Column{Text("Sohbet galerisi",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text("Resim, video, dosya ve link",fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;openChatGallery()})
                                                     }
                                                 }
                                             }

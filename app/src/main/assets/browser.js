@@ -452,7 +452,7 @@
  // Preserve an explicit name even when a delayed click is routed to the native listener.
  const recentNames=new Map();
  function rememberName(a){const url=a?.href,name=a?.download;if(!url||!name||url.length>8192)return;
-   if(!(url.startsWith("blob:")||url.startsWith("data:")||new URL(url,location.href).origin===location.origin))return;
+   try{if(!(url.startsWith("blob:")||url.startsWith("data:")||new URL(url,location.href).origin===location.origin))return;}catch(_){return;}
    recentNames.delete(url);while(recentNames.size>=24)recentNames.delete(recentNames.keys().next().value);
    recentNames.set(url,{name:name.slice(0,240),at:Date.now()});
  }
