@@ -254,7 +254,12 @@
  }
  let sequence=0,ackCounter=0;
  const pending=new Map();
- if(bridge())bridge().onmessage=e=>{const [key,ok]=String(e.data).split("|");const waiter=pending.get(key);if(waiter){pending.delete(key);clearTimeout(waiter.timeout);ok==="1"?waiter.resolve():waiter.reject(Error("transfer rejected"));}};
+ function acknowledge(key,ok){
+   const waiter=pending.get(String(key));if(!waiter)return;
+   pending.delete(String(key));clearTimeout(waiter.timeout);ok?waiter.resolve():waiter.reject(Error("transfer rejected"));
+ }
+ if(bridge())bridge().onmessage=e=>{const [key,ok]=String(e.data).split("|");acknowledge(key,ok==="1");};
+ if(isChat)window.__floatingHistoryWake=(key,ok)=>acknowledge(key,ok===true);
  // Replaced by native code only when the installed WebView supports ArrayBuffer messages.
  const binary=/* NATIVE_BINARY */ false;
  const send=(o,bytes=null)=>new Promise((resolve,reject)=>{
@@ -272,6 +277,11 @@
      }else post({...o,ack});
    }catch(_){pending.delete(ack);clearTimeout(timeout);reject(Error("transfer rejected"));}
  });
+ // Native one-shot clock avoids throttled JS timers in minimized WebViews.
+ if(isChat)window.__floatingHistoryClock=(op,ticket,url,ms=0)=>{
+   if(!["begin","wait","end"].includes(op)||location.href!==url||!ticket)return Promise.reject(Error("history clock invalid"));
+   return send({kind:"history-"+op,ticket,url,ms:Math.ceil(ms)});
+ };
  // Reuse the existing acknowledged bridge; never use Android clipboard or network.
  if(isChat)window.__floatingContextSend=async(ticket,url,text,alive=()=>true)=>{
    if(typeof text!=="string"||!text.length||text.length>4*1024*1024||location.href!==url||!alive())throw Error("context invalid");

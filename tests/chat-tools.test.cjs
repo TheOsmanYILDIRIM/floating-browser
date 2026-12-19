@@ -147,3 +147,11 @@ test("compact panel follows resize, portrait and pinch zoom without altering pag
  const r=compactViewport({width:160,height:200,scale:2,offsetLeft:10,offsetTop:20},320,400);
  assert.deepEqual(r,{left:10,top:20,width:320,height:400,inverse:.5});
 });
+
+test("manual scan keeps advancing with injected native clock across simulated minimization",async()=>{
+ const all=Array.from({length:40},(_,i)=>row(i));const scroll={scrollHeight:4000,clientHeight:400,scrollTop:3200};let mini=false,backgroundReads=0,time=0;
+ const result=await scanHistoryComplete({scroller:scroll,alive:()=>true,progress:()=>{},now:()=>time,
+ read:async()=>{if(mini)backgroundReads++;const start=Math.floor(scroll.scrollTop/100);return all.slice(Math.max(0,start-1),Math.min(40,start+5));},
+ wait:async ms=>{time+=ms;mini=true;},maxMillis:110000});
+ assert.equal(result.reason,"edges");assert.equal(result.turns.length,40);assert.ok(backgroundReads>0);assert.equal(scroll.scrollTop,3200);
+});

@@ -122,14 +122,27 @@ fun phasePollDelay(phase:Phase,mode:Mode):Long = when {
 internal object DockAttention {
     fun duration(previous:Phase,next:Phase):Int = when {
         previous==next -> 0
-        next==Phase.READY -> 1200
-        next==Phase.BUSY || next==Phase.ACTION || next==Phase.ERROR -> 480
+        next==Phase.READY -> 1450
+        next==Phase.BUSY || next==Phase.ACTION || next==Phase.ERROR -> 700
         else -> 0
     }
     // Keep a steady, bounded halo and brighten only for the existing finite pulse.
     fun auraStrength(phase:Phase,fraction:Float):Float {
         val active=phase==Phase.BUSY||phase==Phase.READY||phase==Phase.ACTION||phase==Phase.ERROR
         return if(active)(.74f+.26f*pulse(phase,fraction)).coerceIn(0f,1f) else .28f
+    }
+    fun flash(phase:Phase,fraction:Float):Float {
+        if(!fraction.isFinite()||fraction<=0f||fraction>=.42f||
+            phase !in setOf(Phase.READY,Phase.BUSY,Phase.ACTION,Phase.ERROR))return 0f
+        val t=fraction/.42f
+        val wave=kotlin.math.sin(Math.PI*t).toFloat()
+        return wave*wave*(1f-t*.55f)
+    }
+    fun flow(phase:Phase,fraction:Float):Float {
+        if(!fraction.isFinite()||fraction<=0f||fraction>=1f||
+            phase !in setOf(Phase.READY,Phase.BUSY,Phase.ACTION,Phase.ERROR))return 0f
+        val w=kotlin.math.sin(Math.PI*fraction).toFloat()
+        return w*w
     }
     fun pulse(phase:Phase,fraction:Float):Float {
         if(!fraction.isFinite()||fraction<=0f||fraction>=1f)return 0f

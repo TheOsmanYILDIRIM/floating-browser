@@ -310,3 +310,21 @@ test("context source transfers acknowledged Unicode-safe chunks without network 
  let offset=0;for(const chunk of chunks){assert.equal(chunk.offset,offset);assert.ok(chunk.text.length<=16384);offset+=chunk.text.length;}
  assert.equal(records.at(-1).kind,"context-end");
 });
+
+test("manual history clock resumes through native wake without firing JS timers",async()=>{
+ const records=[],loc={hostname:"chatgpt.com",href:"https://chatgpt.com/c/1",origin:"https://chatgpt.com"};
+ const bridge={postMessage(raw){const o=JSON.parse(raw);if(o.kind.startsWith("history-"))records.push(o);}};
+ const w={FloatingBridge:bridge};w.top=w;
+ class Anchor{click(){}}
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},HTMLAnchorElement:Anchor,
+   document:{documentElement:{},addEventListener(){},querySelectorAll(){return[];}},
+   MutationObserver:class{observe(){}},setTimeout(){return 1},clearTimeout(){},setInterval(){return 1}});
+ const begin=w.__floatingHistoryClock("begin","ticket",loc.href);
+ bridge.onmessage({data:records.at(-1).ack+"|1"});await begin;
+ let completed=false;
+ const wait=w.__floatingHistoryClock("wait","ticket",loc.href,350).then(()=>{completed=true});
+ await Promise.resolve();assert.equal(completed,false);assert.equal(records.at(-1).ms,350);
+ w.__floatingHistoryWake(records.at(-1).ack,true);await wait;assert.equal(completed,true);
+ const end=w.__floatingHistoryClock("end","ticket",loc.href);bridge.onmessage({data:records.at(-1).ack+"|1"});await end;
+ assert.deepEqual(records.map(o=>o.kind),["history-begin","history-wait","history-end"]);
+});

@@ -281,74 +281,30 @@ let panel=null,route="",generation=0,galleryTicket="";
 let textMemo=new WeakMap();
 const turns=(includeText=true)=>collectTurns(document,includeText);
 const stripRows=rows=>rows.filter(t=>t.text).map(({role,text,hasCode,id})=>({role,text,hasCode,id}));
-async function readRowsAsync(alive=()=>true){
-  const rows=await runSlices(collectTurnWork(document,true,textMemo),alive,{pause:()=>new Promise(r=>setTimeout(r,mini?24:12))});
+async function readRowsAsync(alive=()=>true,pause=()=>new Promise(r=>setTimeout(r,mini?24:12))){
+  const rows=await runSlices(collectTurnWork(document,true,textMemo),alive,{pause});
   return rows?stripRows(rows):null;
 }
 const transcriptCache=createTranscriptCache();
-let cacheKey="",dirty=true,lastCapture=-Infinity,lastPhase="",mini=false,autoJob=null,manualScanning=false,captureJob=null,powerLimited=false;
+let cacheKey="",lastPhase="",mini=false,manualScanning=false;
 function markDirty(records){
-  if(!records||records.length>64){dirty=true;textMemo=new WeakMap();return;}
+  if(!panel&&!manualScanning)return;
+  if(!records||records.length>64){textMemo=new WeakMap();return;}
   for(const r of records){
     let p=r.target?.nodeType===1?r.target:r.target?.parentElement;
-    for(;p;p=p.parentElement){if(p.matches?.(TURN_SELECTOR)){textMemo.delete(p);dirty=true;}}
-    for(const node of r.addedNodes||[]){if(node.matches?.(TURN_SELECTOR)||node.querySelector?.(TURN_SELECTOR)){dirty=true;}}
+    for(;p;p=p.parentElement){if(p.matches?.(TURN_SELECTOR))textMemo.delete(p);}
   }
 }
 function onPhase(phase){
-  if(phase!==lastPhase){dirty=true;lastPhase=phase;textMemo=new WeakMap();}
-  if(phase==="BUSY"||phase==="ACTION"){stopAuto();captureJob=null;}
+  if(phase!==lastPhase){lastPhase=phase;textMemo=new WeakMap();}
 }
-function stopAuto(){
-  const job=autoJob;if(!job)return;
-  job.cancelled=true;autoJob=null;
-  if(location.href===job.page&&job.rows.length)transcriptCache.put(job.key,job.rows,{attempted:true});
-  job.restore();
-}
-function setMini(value){mini=!!value;if(!mini)stopAuto();}
-function scheduleCapture(key){
-  if(captureJob||!dirty||Date.now()-lastCapture<(powerLimited?30000:12000))return;
-  const job={key,page:location.href};captureJob=job;
-  const alive=()=>captureJob===job&&location.href===job.page&&!autoJob&&!manualScanning&&!["BUSY","ACTION"].includes(lastPhase);
-  const start=async()=>{
-    if(!alive()){if(captureJob===job)captureJob=null;return;}
-    dirty=false;lastCapture=Date.now();
-    try{const rows=await readRowsAsync(alive);if(alive()&&rows?.length)transcriptCache.put(key,rows);}
-    catch(_){dirty=true;}
-    finally{if(captureJob===job){captureJob=null;if(location.href===job.page&&mini&&!powerLimited&&["IDLE","READY"].includes(lastPhase))autoHistory(key);}}
-  };
-  if(typeof requestIdleCallback==="function")requestIdleCallback(start,{timeout:3000});else setTimeout(start,200);
-}
-function autoHistory(key){
-  const entry=transcriptCache.get(key);
-  if(!mini||powerLimited||captureJob||autoJob||manualScanning||panel||!entry||entry.attempted||entry.coverage==="edges"||entry.coverage==="limited")return;
-  const rows=turns(false),scroller=messageScroller(document,rows,p=>getComputedStyle(p));
-  if(!rows.length||!scroller||scroller.scrollHeight<=scroller.clientHeight+2)return;
-  const page=location.href,originalBottom=scroller.scrollHeight-scroller.clientHeight-scroller.scrollTop,originalStyle=scroller.style?.scrollBehavior;
-  if(scroller.style)scroller.style.scrollBehavior="auto";
-  const job={key,page,rows:entry.rows,cancelled:false,restored:false,restore(){
-    if(this.restored)return;this.restored=true;
-    if(location.href===page)scroller.scrollTop=Math.max(0,scroller.scrollHeight-scroller.clientHeight-originalBottom);
-    if(scroller.style)scroller.style.scrollBehavior=originalStyle||"";
-  }};
-  autoJob=job;
-  const alive=()=>autoJob===job&&!job.cancelled&&mini&&!powerLimited&&!panel&&location.href===page&&!["BUSY","ACTION"].includes(lastPhase);
-  alive.restore=()=>false;
-  scanHistoryComplete({read:()=>readRowsAsync(alive),scroller,alive,seed:entry.rows,stepDelay:350,edgeDelay:750,maxSteps:180,maxMillis:75000,progress:(_,snapshot)=>{job.rows=snapshot;}})
-    .then(result=>{if(autoJob!==job||location.href!==page)return;
-      transcriptCache.put(key,result.turns,{coverage:result.reason,attempted:true,merge:true});
-    }).catch(()=>{if(autoJob===job&&location.href===page)transcriptCache.put(key,job.rows,{attempted:true});})
-    .finally(()=>{if(autoJob===job){autoJob=null;job.restore();dirty=true;}});
-}
-function cacheTick(isMini,phase,limited=false){
-  powerLimited=!!limited;setMini(isMini);if(powerLimited)stopAuto();
-  const key=conversationKey(location.href);transcriptCache.prune();
-  if(key!==cacheKey){stopAuto();captureJob=null;cacheKey=key;dirty=true;lastCapture=-Infinity;textMemo=new WeakMap();}
+function setMini(value){mini=!!value;}
+function cacheTick(isMini,phase){
+  setMini(isMini);transcriptCache.prune();
+  const key=conversationKey(location.href);
+  if(key!==cacheKey){cacheKey=key;textMemo=new WeakMap();}
   onPhase(phase);
-  if(!key||phase==="BUSY"||phase==="ACTION"||autoJob||manualScanning||panel)return;
-  if(!transcriptCache.get(key))dirty=true;
-  scheduleCapture(key);
-  if(mini&&!powerLimited&&(phase==="IDLE"||phase==="READY"))autoHistory(key);
+  // No automatic DOM capture, scrolling or history scan.
 }
 function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;}
 function button(label,action,cls){const b=el("button",label,cls);b.type="button";b.addEventListener("click",e=>{if(!e.isTrusted)return;if(location.href!==route){close();return;}action();});return b;}
@@ -358,7 +314,7 @@ async function copy(text,status,area){try{await navigator.clipboard.writeText(te
   const node=area||el("textarea");if(!area){node.value=text;status.after(node);}node.focus();node.select();try{if(document.execCommand("copy")){status.textContent="Kopyalandı";if(!area)node.remove();return;}}catch(_){}status.textContent="Metin seçildi; Android kopyalama menüsünü kullan.";
 }
 function shell(title,subtitle,compact=false){
-  stopAuto();close();route=location.href;panel=el("div");panel.style.cssText="position:fixed;inset:0;z-index:2147483647;isolation:isolate";const root=panel.attachShadow({mode:"closed"});
+  close();route=location.href;panel=el("div");panel.style.cssText="position:fixed;inset:0;z-index:2147483647;isolation:isolate";const root=panel.attachShadow({mode:"closed"});
   const style=el("style",":host{color-scheme:dark} *{box-sizing:border-box} .sheet{position:absolute;inset:0;background:#101217;color:#f1f2f6;display:flex;flex-direction:column;padding:14px;gap:12px;font:14px/1.45 system-ui,sans-serif;overflow:hidden} header{display:flex;align-items:center;justify-content:space-between;gap:8px} h2{font-size:20px;margin:0;font-weight:650;letter-spacing:-.3px} small,.muted{color:#a5acbb;font-size:12px} button{font:inherit;color:#e9eaf0;background:#222733;border:1px solid #343c4b;border-radius:12px;padding:9px 12px;min-height:42px;cursor:pointer} button.primary{background:#c8d9ff;color:#17233b;border-color:transparent;font-weight:650} button:focus-visible{outline:2px solid #a5bdff} .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap} .row button{flex:1} .stat{padding:12px;background:#1a1e28;border:1px solid #2c3240;border-radius:14px;white-space:pre-line} textarea{background:#181c25;color:#f1f2f6;border:1px solid #343c4b;border-radius:14px;padding:12px;font:13px/1.5 system-ui,sans-serif;resize:none;flex:1;min-height:80px;width:100%} .scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}.card{min-width:0;background:#1a1e28;border:1px solid #2b3240;border-radius:14px;padding:9px;display:flex;flex-direction:column;gap:7px}.card canvas{width:100%;height:110px;object-fit:contain;background:#12151c;border-radius:8px}.name{font-size:12px;overflow-wrap:anywhere}.card button{font-size:12px;padding:6px;min-height:34px}.empty{padding:20px;color:#a5acbb;text-align:center}.status{min-height:18px;overflow-wrap:anywhere;font-size:12px;color:#b8c8e9} [hidden]{display:none!important}");
   const sheet=el("section",null,compact?"sheet compact-sheet":"sheet"),head=el("header"),titles=el("div");titles.append(el("h2",title),el("small",subtitle));head.append(titles,button("Kapat",close));sheet.append(head);root.append(style,sheet);
   if(compact){
@@ -379,7 +335,7 @@ function shell(title,subtitle,compact=false){
   document.documentElement.append(panel);return sheet;
 }
 function openCompact(ticket){
-  stopAuto();captureJob=null;const key=conversationKey(location.href),cached=transcriptCache.get(key);
+  textMemo=new WeakMap();const key=conversationKey(location.href),cached=transcriptCache.get(key);
   let source=cached?.rows||[];
   const sheet=shell("Sohbeti aktar","Yerel metin önbelleği • 30 dk",true);
   const controls=el("div",null,"row"),stats=el("div",null,"stat"),area=el("textarea"),status=el("div",null,"status");
@@ -398,22 +354,35 @@ function openCompact(ticket){
   }
   const history=button("Tüm geçmişi tara",async()=>{
     if(scanning){cancelScan=true;history.textContent="Durduruluyor…";return;}
-    const rows=turns(),scroller=messageScroller(document,rows,p=>getComputedStyle(p));
+    if(manualScanning){status.textContent="Önceki tarama kapanıyor; tekrar dene.";return;}
+    const rows=turns(false),scroller=messageScroller(document,rows,p=>getComputedStyle(p));
     if(!scroller){status.textContent="Sohbetin kaydırma alanı bulunamadı. Yalnız toplanan mesajlar kullanılabilir.";return;}
     scanning=true;manualScanning=true;cancelScan=false;history.textContent="Taramayı durdur";++compute;b.disabled=true;save.disabled=true;prepare.disabled=true;
     const alive=()=>present()&&!cancelScan;alive.restore=()=>location.href===page;
-    const read=()=>readRowsAsync(alive);
+    let nativeClock=false;
+    const wait=async ms=>{
+      if(nativeClock)await window.__floatingHistoryClock("wait",ticket,page,ms);
+      else await new Promise(r=>setTimeout(r,ms));
+    };
+    const read=()=>readRowsAsync(alive,()=>wait(mini?24:12));
     const originalStyle=scroller.style?.scrollBehavior;
     if(scroller.style)scroller.style.scrollBehavior="auto";
     status.textContent="Eski mesajlar taranıyor. ChatGPT gerekirse kendi normal sayfa yüklemesini yapabilir.";
     try{
-      const result=await scanHistoryComplete({read,scroller,alive,seed:source,progress:n=>{if(present())status.textContent=n+" mesaj toplandı · Geçmiş taranıyor…";}});
+      if(ticket&&typeof window.__floatingHistoryClock==="function"){
+        await window.__floatingHistoryClock("begin",ticket,page);nativeClock=true;
+      }
+      let checkpointAt=0;
+      const result=await scanHistoryComplete({read,scroller,alive,wait,seed:source,progress:(n,snapshot)=>{
+        if(key&&location.href===page&&Date.now()-checkpointAt>=1500){checkpointAt=Date.now();transcriptCache.put(key,snapshot,{merge:true});}
+        if(present())status.textContent=n+" mesaj toplandı · Geçmiş taranıyor…";
+      }});
       if(conversationKey(location.href)===key&&key)transcriptCache.put(key,result.turns,{coverage:result.reason,attempted:true,merge:true});
       if(!present())return;
       source=transcriptCache.get(key)?.rows||(result.turns.length>=source.length||result.reason==="edges"?result.turns:source);
       status.textContent=result.reason==="edges"?"Kaydırma alanının iki ucu tarandı. Sunucuda başka mesaj olup olmadığı doğrulanamaz.":result.reason==="stopped"?"Tarama durduruldu; toplanan bölüm kullanılabilir.":result.reason==="gap"?"Bazı mesaj aralıkları örtüşmedi; geçmiş eksik olabilir.":"Tarama sınırına ulaşıldı; geçmiş eksik olabilir.";
     }catch(_){if(present())status.textContent="Geçmiş taraması başarısız; önceden toplanan mesajlar korunuyor.";}
-    finally{manualScanning=false;if(scroller.style)scroller.style.scrollBehavior=originalStyle||"";if(present()){scanning=false;save.disabled=false;prepare.disabled=false;history.textContent="Tüm geçmişi tara";calculate();}}
+    finally{if(nativeClock&&location.href===page)window.__floatingHistoryClock("end",ticket,page).catch(()=>{});manualScanning=false;if(scroller.style)scroller.style.scrollBehavior=originalStyle||"";if(present()){scanning=false;save.disabled=false;prepare.disabled=false;history.textContent="Tüm geçmişi tara";calculate();}}
   });
   const save=button("Downloads'a TXT kaydet",()=>{
     const text=mode==="compact"?short:full;
@@ -444,7 +413,7 @@ function openCompact(ticket){
     const latest=key?transcriptCache.put(key,rows):null;const next=latest?.rows||rows;
     if(next.length!==source.length||next.some((t,i)=>t.text!==source[i]?.text||t.id!==source[i]?.id)){source=next;calculate();}
   }).catch(()=>{});
-  status.textContent=cached?.coverage==="edges"?"Önbellek: kaydırma alanının iki ucu tarandı; sunucudaki bütünlük garanti edilmez.":cached?.coverage==="limited"?"Önbellek boyut sınırına ulaştı; son tam mesajlar tutuluyor.":source.length?"Mesajlar otomatik biriktirilir. İkon modunda uygun olduğunda geçmiş de taranır.":"Yüklenmiş sohbet mesajı bulunamadı; geçmişi taramayı deneyebilirsin.";
+  status.textContent=cached?.coverage==="edges"?"Önbellek: kaydırma alanının iki ucu tarandı; sunucudaki bütünlük garanti edilmez.":cached?.coverage==="limited"?"Önbellek boyut sınırına ulaştı; son tam mesajlar tutuluyor.":source.length?"Geçmiş yalnız Tüm geçmişi tara ile yüklenir. Başlatılan tarama ikon modunda da sürer.":"Yüklenmiş sohbet mesajı bulunamadı; geçmişi taramayı deneyebilirsin.";
 }
 function fileName(node,url,index){
   const explicit=node.getAttribute("download")||node.getAttribute("alt")||node.getAttribute("aria-label")||node.getAttribute("title")||"";

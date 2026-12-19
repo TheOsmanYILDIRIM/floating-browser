@@ -104,3 +104,6 @@ Select Ham or Compact and prepare a transfer. Open a new conversation manually (
 
 ## Compact window layout and dock aura
 The Compact panel follows the live visual viewport, including desktop scaling and floating-window resizing. Controls remain in the scrollable layout, with primary actions before the bounded preview. The mini status color is rendered as bounded radial gradients behind each site mark, with the existing one-shot phase pulse and unchanged dock touch geometry. No continuous aura animation or extra rendering layer is used. Actual device appearance and small-window scrolling require verification.
+
+## Explicit history scan and finite aura bloom
+History is scanned only after the manual button is pressed. Compact may read the currently loaded messages when opened, and retains collected text in the existing temporary RAM cache. No automatic DOM capture or scroll is scheduled. The manual scan uses a bounded, native one-shot clock to avoid background JS timer throttling while the same WebView is minimized; no wake lock, extra WebView, or periodic scan is used. Aura transitions include a short initial highlight and smooth radial flow, then remain static. Real minimized WebView behavior and appearance require device verification.

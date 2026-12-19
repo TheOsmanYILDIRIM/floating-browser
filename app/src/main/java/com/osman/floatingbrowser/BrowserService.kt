@@ -512,7 +512,7 @@ class BrowserService:Service() {
             val url=if(dead)s.url else recoveryPageUrl(old.url,s.url)
             closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest()
             mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply()
-            pageEpoch++;contextPasteId="";pollPending=false;quickSending=false;archiveSaving=false
+            pageEpoch++;resetHistoryClock();contextPasteId="";pollPending=false;quickSending=false;archiveSaving=false
             downloads.cancelAll();downloadAllowedUntil=0L;lastGesture=0L;previewTicket=""
             popupSource=null;popupParentId=null;popupRouting=false
             rendererUnresponsive=false;faviconSource=null
@@ -719,8 +719,8 @@ class BrowserService:Service() {
                     val epoch=pageEpoch
                     pollPending=true
                     val power=getSystemService(PowerManager::class.java)
-                    // At most the current dock host may run automatic scroll-heavy history work.
-                    val limited=power?.isPowerSaveMode!=false||power?.isInteractive!=true||(s.mode==Mode.MINI&&!dockHost(s.id))
+                    // No automatic history scan; the snapshot only expires cached rows.
+                    val limited=power?.isPowerSaveMode!=false||power?.isInteractive!=true
                     v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+(s.mode==Mode.MINI)+","+limited+") : null"){raw->
                         if(epoch==pageEpoch)pollPending=false
                         if(attached&&v===web&&epoch==pageEpoch){
@@ -751,6 +751,13 @@ class BrowserService:Service() {
         private var wasMode=s.restoreMode
         private var lastGesture=0L
         private var downloadAllowedUntil=0L
+        private var historyTicket=""
+        private var historyDeadline=0L
+        private var historyWakePending=false
+        private var historyClockGeneration=0L
+        private fun resetHistoryClock(){
+            historyClockGeneration++;historyDeadline=0L;historyWakePending=false
+        }
         private var compactTicket=""
         private var compactEpoch=-1L
         private var compactUrl=""
@@ -1007,6 +1014,11 @@ class BrowserService:Service() {
                         if(o.optString("kind")=="phase"){
                             // Status is consumed from a single ordered native snapshot path.
                             // A delayed bridge message must not overwrite a newer READY snapshot.
+                        }else if(o.optString("kind") in setOf("history-begin","history-wait","history-end")){
+                            val ack=o.optString("ack")
+                            if(chatHost(origin.host))handleHistoryClock(o){ok->
+                                if(ack.isNotBlank())reply.postMessage(ack+"|"+if(ok)"1" else "0")
+                            }else if(ack.isNotBlank())reply.postMessage(ack+"|0")
                         }else if(o.optString("kind") in setOf("context-begin","context-chunk","context-end")){
                             val ok=chatHost(origin.host)&&handleContextMessage(o)
                             val ack=o.optString("ack")
@@ -1055,7 +1067,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         s.url=url;BrowserState.store(this@BrowserService)
@@ -1284,10 +1296,45 @@ class BrowserService:Service() {
             layout()
         }
         private fun openChatCompact(){
+            resetHistoryClock()
             compactTicket=java.util.UUID.randomUUID().toString()
+            historyTicket=compactTicket
             compactEpoch=pageEpoch
             compactUrl=web.url.orEmpty()
             web.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.open('compact',"+JSONObject.quote(compactTicket)+")",null)
+        }
+        private fun handleHistoryClock(o:JSONObject,reply:(Boolean)->Unit){
+            val now=SystemClock.elapsedRealtime()
+            val v=web;val url=v.url.orEmpty();val epoch=pageEpoch
+            val ack=o.optString("ack")
+            val kind=o.optString("kind")
+            if(!attached||rendererUnresponsive||historyTicket.isBlank()||o.optString("ticket")!=historyTicket||
+                compactEpoch!=epoch||compactUrl!=url||o.optString("url")!=url||!ack.matches(Regex("[0-9]{1,18}"))){
+                reply(false);return
+            }
+            when(kind){
+                "history-begin"->{
+                    if(s.mode==Mode.MINI||lastGesture<=0L||now-lastGesture>2500L){reply(false);return}
+                    resetHistoryClock();historyDeadline=now+150000L;reply(true)
+                }
+                "history-end"->{resetHistoryClock();reply(true)}
+                "history-wait"->{
+                    if(now>=historyDeadline||historyWakePending){reply(false);return}
+                    val delay=o.optInt("ms",-1)
+                    if(delay !in 0..2500){reply(false);return}
+                    val generation=historyClockGeneration
+                    historyWakePending=true
+                    root.postDelayed({
+                        val samePage=attached&&web===v&&pageEpoch==epoch&&v.url==url
+                        val valid=samePage&&historyClockGeneration==generation&&SystemClock.elapsedRealtime()<historyDeadline
+                        if(historyClockGeneration==generation)historyWakePending=false
+                        if(samePage){
+                            v.evaluateJavascript("window.__floatingHistoryWake && window.__floatingHistoryWake("+JSONObject.quote(ack)+","+valid+")",null)
+                        }else runCatching{reply(false)}
+                    },delay.coerceAtLeast(24).toLong())
+                }
+                else->reply(false)
+            }
         }
         private fun handleContextMessage(o:JSONObject):Boolean{
             val now=SystemClock.elapsedRealtime()
@@ -1411,7 +1458,7 @@ class BrowserService:Service() {
                 if(varied)bitmap.asImageBitmap()else {bitmap.recycle();null}
             }.getOrNull()
         }
-        fun dispose(){contextPasteId="";root.removeCallbacks(miniLongPress);closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
+        fun dispose(){resetHistoryClock();contextPasteId="";root.removeCallbacks(miniLongPress);closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
             chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();pageViewport.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
         @Composable private fun SiteMark(session:Session,modifier:Modifier){
             val icon=session.siteIcon
@@ -1433,7 +1480,7 @@ class BrowserService:Service() {
         // recomposition. Initial composition and switching to an already-ready tab stay still.
         @Composable private fun dockMotion(session:Session):Pair<Color,androidx.compose.runtime.State<Float>>{
             val phase=session.phase
-            val color by animateColorAsState(phaseColor(phase),animationSpec=tween(240),label="dock status tint")
+            val color by animateColorAsState(phaseColor(phase),animationSpec=tween(360),label="dock status tint")
             var previous by remember(session.id){mutableStateOf(phase)}
             val motion=remember(session.id){Animatable(1f)}
             LaunchedEffect(session.id,phase){
@@ -1454,24 +1501,32 @@ class BrowserService:Service() {
                 if(d<=0f)return@Canvas
                 val strength=DockAttention.auraStrength(phase,motion.value)
                 val pulse=DockAttention.pulse(phase,motion.value)
-                val radius=d*(.70f+.09f*pulse)
-                val corner=CornerRadius(d*if(rounded).40f else .5f)
+                val flow=DockAttention.flow(phase,motion.value)
+                val flash=DockAttention.flash(phase,motion.value)
+                val sweep=flow*(motion.value-.5f)
+                val radius=d*(.70f+.16f*flow+.04f*pulse)
+                val corner=CornerRadius(d*(if(rounded).40f else .5f))
                 drawRoundRect(Color(0xFF10151C).copy(alpha=.93f),cornerRadius=corner)
                 drawRoundRect(
                     brush=Brush.radialGradient(
                         0f to color.copy(alpha=.96f*strength),
-                        .52f to color.copy(alpha=.92f*strength),
-                        .76f to color.copy(alpha=.52f*strength),
+                        .44f to color.copy(alpha=.92f*strength),
+                        .68f to color.copy(alpha=.65f*strength),
+                        .86f to color.copy(alpha=.24f*strength),
                         1f to color.copy(alpha=0f),
-                        center=Offset(size.width*.48f,size.height*.44f),radius=radius),
+                        center=Offset(size.width*(.48f+.16f*sweep),size.height*(.44f+.20f*sweep)),radius=radius),
                     cornerRadius=corner)
                 drawRoundRect(
                     brush=Brush.radialGradient(
                         0f to color.copy(alpha=.58f*strength),
                         .6f to color.copy(alpha=.30f*strength),
                         1f to color.copy(alpha=0f),
-                        center=Offset(size.width*.76f,size.height*.78f),radius=d*.56f),
+                        center=Offset(size.width*(.76f-.30f*flow),size.height*(.78f-.22f*flow)),radius=d*(.56f+.18f*flow)),
                     cornerRadius=corner)
+                if(flash>0f)drawRoundRect(brush=Brush.radialGradient(
+                    0f to Color.White.copy(alpha=.32f*flash),
+                    .55f to color.copy(alpha=.46f*flash),
+                    1f to Color.Transparent,center=Offset(size.width*.38f,size.height*.36f),radius=d*.82f),cornerRadius=corner)
             }
         }
         @Composable private fun Mini(){

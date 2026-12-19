@@ -19,9 +19,9 @@ class DockTest {
     }
     @Test fun attentionOnlyOnRealPhaseTransitions(){
         for(phase in Phase.entries)assertEquals(0,DockAttention.duration(phase,phase))
-        assertEquals(1200,DockAttention.duration(Phase.BUSY,Phase.READY))
-        assertEquals(480,DockAttention.duration(Phase.IDLE,Phase.BUSY))
-        assertEquals(480,DockAttention.duration(Phase.BUSY,Phase.ERROR))
+        assertEquals(1450,DockAttention.duration(Phase.BUSY,Phase.READY))
+        assertEquals(700,DockAttention.duration(Phase.IDLE,Phase.BUSY))
+        assertEquals(700,DockAttention.duration(Phase.BUSY,Phase.ERROR))
         assertEquals(0,DockAttention.duration(Phase.READY,Phase.IDLE))
     }
     @Test fun readyPulsesTwiceAndSettlesWithoutChangingGeometry(){
@@ -41,6 +41,20 @@ class DockTest {
         }
         assertTrue(DockAttention.auraStrength(Phase.READY,.25f)>DockAttention.auraStrength(Phase.READY,1f))
         assertEquals(.28f,DockAttention.auraStrength(Phase.IDLE,.25f),0f)
+    }
+    @Test fun initialBloomAndFlowAreFinite(){
+        for(phase in Phase.entries){
+            assertEquals(0f,DockAttention.flash(phase,0f),0f)
+            assertEquals(0f,DockAttention.flash(phase,.5f),0f)
+            assertEquals(0f,DockAttention.flow(phase,1f),0f)
+            for(i in 0..100){
+                assertTrue(DockAttention.flash(phase,i/100f) in 0f..1f)
+                assertTrue(DockAttention.flow(phase,i/100f) in 0f..1f)
+            }
+        }
+        assertTrue(DockAttention.flash(Phase.READY,.15f)>.5f)
+        assertTrue(DockAttention.flow(Phase.READY,.5f)>.9f)
+        assertEquals(0f,DockAttention.flash(Phase.IDLE,.15f),0f)
     }
     @Test fun idlePollingSlows(){assertEquals(5000L,phasePollDelay(Phase.READY,Mode.MINI));assertEquals(1200L,phasePollDelay(Phase.BUSY,Mode.MINI));assertEquals(4,MAX_LIVE_SESSIONS)}
 }
