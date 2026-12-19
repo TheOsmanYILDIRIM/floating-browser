@@ -18,11 +18,18 @@ import android.webkit.*
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
@@ -687,7 +694,7 @@ class BrowserService:Service() {
         private var pendingDockId:String?=null
         private var tapSessionId:String?=null
         private var dockGeometry=DockGeometry.create(1,1,0,1,1,1)
-        private var dockShown=false
+        private var dockShown by mutableStateOf(false)
         private var lastWindow= intArrayOf()
         private val miniFrame=Runnable {miniFrameScheduled=false;flushMini()}
         private val imeCommit=Runnable {
@@ -1325,7 +1332,25 @@ class BrowserService:Service() {
                 }
             }
         }
+        // The visual transition is scoped to the displayed session, never to a poll or
+        // recomposition. Initial composition and switching to an already-ready tab stay still.
+        @Composable private fun dockMotion(session:Session):Pair<Color,androidx.compose.runtime.State<Float>>{
+            val phase=session.phase
+            val color by animateColorAsState(phaseColor(phase),animationSpec=tween(240),label="dock status tint")
+            var previous by remember(session.id){mutableStateOf(phase)}
+            val motion=remember(session.id){Animatable(1f)}
+            LaunchedEffect(session.id,phase){
+                val duration=DockAttention.duration(previous,phase)
+                previous=phase
+                if(duration>0){
+                    motion.snapTo(0f)
+                    motion.animateTo(1f,tween(duration,easing=LinearEasing))
+                }else motion.snapTo(1f)
+            }
+            return color to motion.asState()
+        }
         @Composable private fun Mini(){
+            if(!dockShown)return
             val sessions=recent()
             val current=sessions.firstOrNull()?:return
             val appearance=AppearanceSettings.value
@@ -1339,16 +1364,26 @@ class BrowserService:Service() {
                     if(sessions.size>1)Row(Modifier.fillMaxWidth().height(strip).padding(bottom=1.dp),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.Bottom){
                         val touch=with(density){dockGeometry.slot.toDp()}
                         sessions.drop(1).forEach{other->
-                            Box(Modifier.width(touch).fillMaxHeight(),contentAlignment=Alignment.BottomCenter){
-                                Box(Modifier.size(tiny).background(Color(0xFF171A20),CircleShape).border(1.5.dp,phaseColor(other.phase),CircleShape).padding(1.5.dp),contentAlignment=Alignment.Center){
-                                    if(other.siteIcon!=null)SiteMark(other,Modifier.fillMaxSize())
-                                    else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(phaseColor(other.phase),CircleShape))
+                            key(other.id){
+                                val (otherColor,otherMotion)=dockMotion(other)
+                                Box(Modifier.width(touch).fillMaxHeight(),contentAlignment=Alignment.BottomCenter){
+                                    Box(Modifier.size(tiny).graphicsLayer{
+                                        val pulse=DockAttention.pulse(other.phase,otherMotion.value)
+                                        scaleX=1f-.11f*pulse;scaleY=scaleX
+                                    }.background(Color(0xFF171A20),CircleShape).border(1.5.dp,otherColor,CircleShape).padding(1.5.dp),contentAlignment=Alignment.Center){
+                                        if(other.siteIcon!=null)SiteMark(other,Modifier.fillMaxSize())
+                                        else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(otherColor,CircleShape))
+                                        Canvas(Modifier.matchParentSize()){
+                                            val pulse=DockAttention.pulse(other.phase,otherMotion.value)
+                                            if(pulse>0f)drawCircle(otherColor.copy(alpha=.7f*pulse),radius=size.minDimension*.46f,style=Stroke(2.dp.toPx()))
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                     val phase=current.phase
-                    val color=phaseColor(phase)
+                    val (color,motion)=key(current.id){dockMotion(current)}
                     val active=phase in setOf(Phase.BUSY,Phase.READY,Phase.ACTION,Phase.ERROR)
                     val shape=RoundedCornerShape(main*.40f)
                     val badge=(main*.28f).coerceIn(14.dp,32.dp)
@@ -1361,7 +1396,24 @@ class BrowserService:Service() {
                             .border(if(active)3.dp else 2.5.dp,color,shape))
                         Box(Modifier.fillMaxSize().padding(5.dp)
                             .border(1.dp,Color.White.copy(alpha=.12f),RoundedCornerShape(main*.34f)))
-                        SiteMark(current,Modifier.align(Alignment.Center).size(main*DockGeometry.MAIN_ICON_RATIO))
+                        SiteMark(current,Modifier.align(Alignment.Center).size(main*DockGeometry.MAIN_ICON_RATIO).graphicsLayer{
+                            val pulse=DockAttention.pulse(phase,motion.value)
+                            scaleX=1f+.065f*pulse;scaleY=scaleX
+                        })
+                        // Two short luminous sweeps on READY, inside the measured frame.
+                        // No shadow outside the overlay, no resizing the touch surface.
+                        Canvas(Modifier.matchParentSize()){
+                            val fraction=motion.value
+                            val pulse=DockAttention.pulse(phase,fraction)
+                            if(pulse>0f){
+                                val inset=(3f+2f*(1f-pulse)).dp.toPx()
+                                val width=(size.width-2*inset).coerceAtLeast(0f)
+                                val height=(size.height-2*inset).coerceAtLeast(0f)
+                                drawRoundRect(color.copy(alpha=.85f*pulse),topLeft=Offset(inset,inset),
+                                    size=Size(width,height),cornerRadius=CornerRadius(width*.38f),
+                                    style=Stroke((2f+2f*pulse).dp.toPx()))
+                            }
+                        }
                         // No text labels; the corner badge is a static vector glyph.
                         if(phase!=Phase.IDLE)Box(Modifier.align(Alignment.BottomEnd).size(badge)
                             .background(color,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape),

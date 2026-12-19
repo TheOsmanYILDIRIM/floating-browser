@@ -17,5 +17,21 @@ class DockTest {
             assertEquals(0,d.target(d.width/2f,d.strip.toFloat()))
         }
     }
+    @Test fun attentionOnlyOnRealPhaseTransitions(){
+        for(phase in Phase.entries)assertEquals(0,DockAttention.duration(phase,phase))
+        assertEquals(1200,DockAttention.duration(Phase.BUSY,Phase.READY))
+        assertEquals(480,DockAttention.duration(Phase.IDLE,Phase.BUSY))
+        assertEquals(480,DockAttention.duration(Phase.BUSY,Phase.ERROR))
+        assertEquals(0,DockAttention.duration(Phase.READY,Phase.IDLE))
+    }
+    @Test fun readyPulsesTwiceAndSettlesWithoutChangingGeometry(){
+        assertEquals(0f,DockAttention.pulse(Phase.READY,0f),0f)
+        assertTrue(DockAttention.pulse(Phase.READY,.25f)>.8f)
+        assertEquals(0f,DockAttention.pulse(Phase.READY,.5f),.0001f)
+        assertTrue(DockAttention.pulse(Phase.READY,.75f)>.7f)
+        assertEquals(0f,DockAttention.pulse(Phase.READY,1f),0f)
+        assertEquals(0f,DockAttention.pulse(Phase.IDLE,.25f),0f)
+        for(phase in Phase.entries)for(i in 0..100)assertTrue(DockAttention.pulse(phase,i/100f) in 0f..1f)
+    }
     @Test fun idlePollingSlows(){assertEquals(5000L,phasePollDelay(Phase.READY,Mode.MINI));assertEquals(1200L,phasePollDelay(Phase.BUSY,Mode.MINI));assertEquals(4,MAX_LIVE_SESSIONS)}
 }

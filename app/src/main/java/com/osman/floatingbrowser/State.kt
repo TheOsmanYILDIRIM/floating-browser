@@ -118,6 +118,23 @@ fun phasePollDelay(phase:Phase,mode:Mode):Long = when {
     phase==Phase.UNKNOWN -> 2400L
     else -> 5000L
 }
+/** Bounded attention feedback, independent from the chat monitor and hit geometry. */
+internal object DockAttention {
+    fun duration(previous:Phase,next:Phase):Int = when {
+        previous==next -> 0
+        next==Phase.READY -> 1200
+        next==Phase.BUSY || next==Phase.ACTION || next==Phase.ERROR -> 480
+        else -> 0
+    }
+    fun pulse(phase:Phase,fraction:Float):Float {
+        if(!fraction.isFinite()||fraction<=0f||fraction>=1f)return 0f
+        if(phase !in setOf(Phase.READY,Phase.BUSY,Phase.ACTION,Phase.ERROR))return 0f
+        val cycles=if(phase==Phase.READY)2 else 1
+        val wave=kotlin.math.sin(Math.PI*fraction*cycles).toFloat()
+        // Smooth start/end; the second READY pulse is slightly softer.
+        return wave*wave*(1f-.30f*fraction)
+    }
+}
 data class DockGeometry(val main:Int,val slot:Int,val strip:Int,val width:Int,val height:Int,val count:Int) {
     fun target(x:Float,y:Float):Int {
         if(count<=1||y>=strip)return 0
