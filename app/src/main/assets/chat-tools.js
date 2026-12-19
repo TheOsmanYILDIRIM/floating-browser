@@ -48,16 +48,125 @@ function compact(turns){
   const grouped=Array.from({length:turns.length},()=>[]);for(const row of rows)if(row.keep)grouped[row.i].push(row.text);
   return raw(turns.map((t,i)=>({role:t.role,text:grouped[i].join("\n\n")})).filter(t=>t.text));
 }
-if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate};return;}
+const TURN_SELECTOR=['[data-message-author-role]','[data-message-role]','[data-testid="assistant-message"]','[data-testid="user-message"]','article[data-turn]','section[data-turn]','[data-chatgpt-search-unit-key]','[data-testid^="conversation-turn-"]','[data-turn-id]'].join(",");
+const BODY_SELECTOR='[data-markdown-text-style],.markdown,[data-bubble-text]';
+const role=e=>{
+  const r=e.getAttribute("data-message-author-role")||e.getAttribute("data-message-role")||e.getAttribute("data-turn")||({"assistant-message":"assistant","user-message":"user"})[e.getAttribute("data-testid")];
+  if(r)return r;
+  const key=e.getAttribute("data-chatgpt-search-unit-key")||"";
+  const suffix=key.match(/(?:^|:)(user|assistant)$/i);if(suffix)return suffix[1].toLowerCase();
+  return e.querySelector("h4[data-conversation-role]")?.getAttribute("data-conversation-role");
+};
+function collectTurns(doc,includeText=true){
+  // A combined selector is ordered by the DOM; never return just the first matching family.
+  const candidates=Array.from(doc.querySelectorAll(TURN_SELECTOR)).map(el=>({el,role:role(el)})).filter(t=>["user","assistant"].includes(t.role)&&!t.el.closest('[hidden],[aria-hidden="true"]'));
+  const byElement=new Map(candidates.map(t=>[t.el,t])),children=new Map();
+  for(const t of candidates){
+    for(let p=t.el.parentElement;p;p=p.parentElement){
+      if(!byElement.has(p))continue;
+      if(!children.has(p))children.set(p,[]);
+      children.get(p).push(t);break;
+    }
+  }
+  // Prefer message-bearing leaf candidates to broad wrappers; a wrapper with exactly
+  // one same-role child can supply its stable ID without duplicating the message.
+  const out=[];
+  for(const t of candidates){
+    if(children.has(t.el))continue;
+    const el=t.el;
+    let host=el;
+    for(let p=el.parentElement;p;p=p.parentElement){
+      const outer=byElement.get(p);if(!outer)continue;
+      if(outer.role!==t.role||children.get(p)?.length!==1)break;
+      host=p;
+    }
+    const id=el.getAttribute("data-message-id")||host.getAttribute("data-message-id")||el.getAttribute("data-turn-id")||host.getAttribute("data-turn-id")||el.getAttribute("data-chatgpt-search-unit-key")||host.getAttribute("data-chatgpt-search-unit-key")||(/^conversation-turn-/.test(host.getAttribute("data-testid")||"")?host.getAttribute("data-testid"):"")||"";
+    let text="",hasCode=false;
+    if(includeText){
+      const read=e=>(typeof e.innerText==="string"&&e.innerText.trim()?e.innerText:e.textContent||"").trim();
+      const bodies=Array.from(el.querySelectorAll(BODY_SELECTOR)).filter(e=>!e.parentElement?.closest(BODY_SELECTOR)||!el.contains(e.parentElement.closest(BODY_SELECTOR)));
+      text=bodies.map(read).filter(Boolean).join("\n\n")||read(el);
+      hasCode=!!el.querySelector("pre");
+    }
+    out.push({el:host,role:t.role,id:id?t.role+":"+id:"",text,hasCode});
+  }
+  // A responsive duplicate of the same message may be mounted simultaneously.
+  const ids=new Set();return out.filter(t=>!t.id||(!ids.has(t.id)&&!!ids.add(t.id)));
+}
+function sameTurn(a,b){return a.role===b.role&&(a.id&&b.id?a.id===b.id:a.text===b.text);}
+function mergeTurns(existing,incoming,prepend){
+  if(!existing.length)return {turns:incoming.slice(),gap:false};
+  if(!incoming.length)return {turns:existing.slice(),gap:false};
+  const left=prepend?incoming:existing,right=prepend?existing:incoming;
+  // A fully overlapping snapshot adds nothing, even if the scroll position changes.
+  for(let i=0;i<=existing.length-incoming.length;i++){
+    if(sameTurn(existing[i],incoming[0])&&incoming.every((t,j)=>sameTurn(existing[i+j],t)))return {turns:existing.slice(),gap:false};
+  }
+  for(let i=0;i<=incoming.length-existing.length;i++){
+    if(sameTurn(incoming[i],existing[0])&&existing.every((t,j)=>sameTurn(incoming[i+j],t)))return {turns:incoming.slice(),gap:false};
+  }
+  for(let n=Math.min(left.length,right.length);n>0;n--){
+    if(sameTurn(left[left.length-n],right[0])&&right.slice(0,n).every((t,i)=>sameTurn(left[left.length-n+i],t)))return {turns:left.slice(0,left.length-n).concat(right),gap:false};
+  }
+  // No shared boundary: retain both snapshots but never claim complete coverage.
+  const ids=new Set();return {turns:left.concat(right).filter(t=>!t.id||(!ids.has(t.id)&&!!ids.add(t.id))),gap:true};
+}
+function messageScroller(doc,rows,style){
+  for(const row of rows.slice().reverse()){
+    for(let p=row.el.parentElement;p;p=p.parentElement){
+      if(p.scrollHeight>p.clientHeight+2&&/auto|scroll|overlay/.test(style(p).overflowY||""))return p;
+    }
+  }
+  return doc.scrollingElement;
+}
+async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),maxSteps=140,maxMillis=55000,now=()=>Date.now()}){
+  const initial=read(),start=now(),original=scroller.scrollTop,originalBottom=scroller.scrollHeight-scroller.clientHeight-original;
+  let collected=initial,gap=false,steps=0,reason="limit",stopped=false;
+  const live=()=>alive()&&steps<maxSteps&&now()-start<maxMillis;
+  const sample=(prepend)=>{
+    const next=read();const merged=mergeTurns(collected,next,prepend);
+    collected=merged.turns;gap=gap||merged.gap;progress(collected.length);return next;
+  };
+  const pause=async ms=>{await wait(ms);return live();};
+  let upDone=false,downDone=false;
+  try{
+    // Start at the existing position, not a jump across a virtualized transcript.
+    let stable=0;
+    while(live()){
+      const before=scroller.scrollTop,extent=scroller.scrollHeight,oldCount=collected.length;
+      const delta=Math.max(64,Math.floor(scroller.clientHeight*.70));
+      scroller.scrollTop=Math.max(0,before-delta);steps++;
+      if(!await pause(scroller.scrollTop<=1?420:150))break;
+      sample(true);
+      if(scroller.scrollTop<=1&&scroller.scrollHeight===extent&&oldCount===collected.length)stable++;else stable=0;
+      if(stable>=3){upDone=true;break;}
+    }
+    // Return to the starting point via overlapping windows, then reach the end.
+    // This also handles a transcript opened in its middle.
+    stable=0;
+    while(live()){
+      const before=scroller.scrollTop,extent=scroller.scrollHeight,oldCount=collected.length;
+      const bottom=Math.max(0,extent-scroller.clientHeight);
+      if(bottom-before<=1){
+        steps++;if(!await pause(420))break;sample(false);
+        if(scroller.scrollHeight===extent&&oldCount===collected.length)stable++;else stable=0;
+        if(stable>=2){downDone=true;break;}continue;
+      }
+      scroller.scrollTop=Math.min(bottom,before+Math.max(64,Math.floor(scroller.clientHeight*.70)));steps++;
+      if(!await pause(150))break;sample(false);
+    }
+    stopped=!alive();reason=upDone&&downDone&&!gap?"edges":stopped?"stopped":gap?"gap":"limit";
+  }finally{
+    // New older turns may have been prepended: restore distance from bottom,
+    // not the obsolete absolute scroll offset.
+    if(alive.restore?.()!==false)scroller.scrollTop=Math.max(0,scroller.scrollHeight-scroller.clientHeight-originalBottom);
+  }
+  return {turns:collected,reason,gap,steps};
+}
+if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,messageScroller};return;}
 if(window!==window.top||window.__floatingChatTools||!["chatgpt.com","chat.openai.com"].includes(location.hostname))return;
 let panel=null,route="",generation=0,galleryTicket="";
-const role=e=>e.getAttribute("data-message-author-role")||e.getAttribute("data-message-role")||e.getAttribute("data-turn")||({"assistant-message":"assistant","user-message":"user"})[e.getAttribute("data-testid")]||e.querySelector("h4[data-conversation-role]")?.getAttribute("data-conversation-role");
-function turns(includeText=true){
-  for(const sel of ['[data-message-author-role]','[data-message-role]','[data-testid="assistant-message"],[data-testid="user-message"]','article[data-turn],section[data-turn]','[data-chatgpt-search-unit-key]']){
-    const list=Array.from(document.querySelectorAll(sel)).filter(e=>["user","assistant"].includes(role(e)));
-    if(list.length)return list.filter(e=>!e.parentElement?.closest(sel)||role(e.parentElement.closest(sel))!==role(e)).map(e=>({el:e,role:role(e),text:includeText?(e.querySelector('[data-markdown-text-style],.markdown,[data-bubble-text]')||e).innerText?.trim()||"":"",hasCode:includeText&&!!e.querySelector("pre")}));
-  }return [];
-}
+const turns=(includeText=true)=>collectTurns(document,includeText);
 function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;}
 function button(label,action,cls){const b=el("button",label,cls);b.type="button";b.addEventListener("click",e=>{if(!e.isTrusted)return;if(location.href!==route){close();return;}action();});return b;}
 function close(){generation++;panel?.remove();panel=null;}
@@ -70,17 +179,41 @@ function shell(title,subtitle){
   const sheet=el("section",null,"sheet"),head=el("header"),titles=el("div");titles.append(el("h2",title),el("small",subtitle));head.append(titles,button("Kapat",close));sheet.append(head);root.append(style,sheet);document.documentElement.append(panel);return sheet;
 }
 function openCompact(){
-  const source=turns().filter(t=>t.text).map(({role,text,hasCode})=>({role,text,hasCode}));
-  const sheet=shell("Sohbeti aktar","Yalnız bu sayfaya yüklenmiş mesajlar • Yerel işlem");
+  let source=turns().filter(t=>t.text).map(({role,text,hasCode,id})=>({role,text,hasCode,id}));
+  const sheet=shell("Sohbeti aktar","Yerel metin • Eski mesajlar ayrıca taranabilir");
   const controls=el("div",null,"row"),stats=el("div",null,"stat"),area=el("textarea"),status=el("div",null,"status");
-  area.readOnly=true;const full=raw(source);let short=null,mode="raw";
+  area.readOnly=true;let full=raw(source),short=null,mode="raw",scanning=false,cancelScan=false,compute=0;
   const fmt=text=>text.length.toLocaleString("tr-TR")+" karakter · ~"+estimate(text).toLocaleString("tr-TR")+" token";
-  const update=()=>{area.value=mode==="raw"?full:short;stats.textContent=source.length+" yüklü mesaj\nHam: "+fmt(full)+"\nCompact: "+(short===null?"Hesaplanıyor…":fmt(short)+" · %"+(full.length?Math.round((1-short.length/full.length)*100):0)+" azaltma")+"\nToken sayıları yaklaşık";a.className=mode==="raw"?"primary":"";b.className=mode==="compact"?"primary":"";};
+  const update=()=>{area.value=mode==="raw"?full:(short??full);stats.textContent=source.length+" toplanan mesaj\nHam: "+fmt(full)+"\nCompact: "+(short===null?"Hesaplanıyor…":fmt(short)+" · %"+(full.length?Math.round((1-short.length/full.length)*100):0)+" azaltma")+"\nToken sayıları yaklaşık";a.className=mode==="raw"?"primary":"";b.className=mode==="compact"?"primary":"";};
   const a=button("Ham",()=>{mode="raw";update();}),b=button("Compact",()=>{if(short!==null){mode="compact";update();}});
-  b.disabled=true;controls.append(a,b);sheet.append(controls,stats,area,status,button("Metni kopyala",()=>copy(area.value,status,area),"primary"));update();
-  const current=generation;
-  setTimeout(()=>{if(current!==generation)return;try{short=compact(source);b.disabled=false;update();}catch(_){status.textContent="Compact hesaplanamadı; ham metin kullanılabilir.";stats.textContent="Ham: "+fmt(full)+"\nCompact: kullanılamıyor";}},0);
-  if(!source.length)status.textContent="Yüklenmiş sohbet mesajı bulunamadı.";
+  const current=generation,page=route;
+  const present=()=>current===generation&&location.href===page;
+  function calculate(){
+    const revision=++compute;full=raw(source);short=null;mode="raw";b.disabled=true;update();
+    setTimeout(()=>{if(!present()||revision!==compute||scanning)return;try{short=compact(source);b.disabled=false;update();}catch(_){status.textContent="Compact hesaplanamadı; ham metin kullanılabilir.";stats.textContent="Ham: "+fmt(full)+"\nCompact: kullanılamıyor";}},0);
+  }
+  const history=button("Tüm geçmişi tara",async()=>{
+    if(scanning){cancelScan=true;history.textContent="Durduruluyor…";return;}
+    const rows=turns(),scroller=messageScroller(document,rows,p=>getComputedStyle(p));
+    if(!scroller){status.textContent="Sohbetin kaydırma alanı bulunamadı. Yalnız toplanan mesajlar kullanılabilir.";return;}
+    scanning=true;cancelScan=false;history.textContent="Taramayı durdur";++compute;b.disabled=true;
+    const read=()=>turns().filter(t=>t.text).map(({role,text,hasCode,id})=>({role,text,hasCode,id}));
+    const alive=()=>present()&&!cancelScan;alive.restore=()=>location.href===page;
+    const originalStyle=scroller.style?.scrollBehavior;
+    if(scroller.style)scroller.style.scrollBehavior="auto";
+    status.textContent="Eski mesajlar taranıyor. ChatGPT gerekirse kendi normal sayfa yüklemesini yapabilir.";
+    try{
+      const result=await scanHistory({read,scroller,alive,progress:n=>{if(present())status.textContent=n+" mesaj toplandı · Geçmiş taranıyor…";}});
+      if(!present())return;
+      // Preserve a larger previously collected transcript on a subsequent partial scan.
+      if(result.turns.length>=source.length)source=result.turns;
+      else if(result.reason==="edges")source=result.turns;
+      status.textContent=result.reason==="edges"?"Kaydırma alanının iki ucu tarandı. Sunucuda başka mesaj olup olmadığı doğrulanamaz.":result.reason==="stopped"?"Tarama durduruldu; toplanan bölüm kullanılabilir.":result.reason==="gap"?"Bazı mesaj aralıkları örtüşmedi; geçmiş eksik olabilir.":"Tarama sınırına ulaşıldı; geçmiş eksik olabilir.";
+    }catch(_){if(present())status.textContent="Geçmiş taraması başarısız; önceden toplanan mesajlar korunuyor.";}
+    finally{if(scroller.style)scroller.style.scrollBehavior=originalStyle||"";if(present()){scanning=false;history.textContent="Tüm geçmişi tara";calculate();}}
+  });
+  controls.append(a,b);sheet.append(controls,stats,area,status,history,button("Metni kopyala",()=>copy(area.value,status,area),"primary"));calculate();
+  status.textContent=source.length?"Yüklenmemiş eski mesajlar için Tüm geçmişi tara seçeneğini kullan.":"Yüklenmiş sohbet mesajı bulunamadı; geçmişi taramayı deneyebilirsin.";
 }
 function fileName(node,url,index){
   const explicit=node.getAttribute("download")||node.getAttribute("alt")||node.getAttribute("aria-label")||node.getAttribute("title")||"";

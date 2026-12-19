@@ -1,5 +1,5 @@
 const test=require("node:test"),assert=require("node:assert/strict");
-const {words,raw,compact,estimate}=require("../app/src/main/assets/chat-tools.js");
+const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory}=require("../app/src/main/assets/chat-tools.js");
 test("Turkish Unicode tokens and local estimate",()=>{assert.deepEqual(words("İSTANBUL, ışık ve şehir!"),["istanbul","ışık","şehir"]);assert.ok(estimate("şğü")>=1);});
 test("keeps user instructions, recent answers and technical facts exactly",()=>{
  const old=Array.from({length:32},(_,i)=>"Bu eski açıklama şehir görselleri ve taş yüzeylerin genel görünümüne odaklanır. "+["Görsel uyum renk dengesi sağlar.","Yüzey görünümü doğal kalır.","Yerleşim biçimleri farklılaşır."][i%3]).join("\n\n");
@@ -16,4 +16,44 @@ test("long unbroken prose still contributes to compact",()=>{
 test("DOM code marker preserves entire old assistant answer",()=>{
  const code="val answer = 42\n\n"+Array.from({length:100},()=>"ordinary text with spacing").join("\n\n");
  const turns=[{role:"assistant",text:code,hasCode:true},...Array.from({length:5},(_,i)=>({role:"user",text:"Yeni "+i}))];assert.ok(compact(turns).includes(code));
+});
+
+class FakeElement{
+  constructor(attrs={},text="",parentElement=null){this.attrs=attrs;this.innerText=text;this.textContent=text;this.parentElement=parentElement;}
+  getAttribute(k){return this.attrs[k]||null;}
+  closest(s){for(let p=this;p;p=p.parentElement)if(p.attrs.hidden||p.attrs["aria-hidden"]==="true")return p;return null;}
+  querySelector(){return null;}
+  querySelectorAll(){return [];}
+  contains(e){for(let p=e;p;p=p.parentElement)if(p===this)return true;return false;}
+}
+test("mixed ChatGPT DOM generations are collected together in chronological order",()=>{
+ const root=new FakeElement();
+ const a=new FakeElement({"data-turn":"user","data-turn-id":"1"},"ilk",root);
+ const wrapper=new FakeElement({"data-turn":"assistant","data-testid":"conversation-turn-2"},"outer",root);
+ const b=new FakeElement({"data-message-author-role":"assistant","data-message-id":"b"},"ikinci",wrapper);
+ const c=new FakeElement({"data-chatgpt-search-unit-key":"3:user"},"üçüncü",root);
+ const d=new FakeElement({"data-message-role":"assistant"},"dördüncü",root);
+ const duplicate=new FakeElement({"data-message-author-role":"assistant","data-message-id":"b"},"ikinci",root);
+ const hidden=new FakeElement({"data-message-role":"user","aria-hidden":"true"},"gizli",root);
+ const doc={querySelectorAll:()=>[a,wrapper,b,c,d,duplicate,hidden]};
+ assert.deepEqual(collectTurns(doc).map(t=>[t.role,t.text]),[["user","ilk"],["assistant","ikinci"],["user","üçüncü"],["assistant","dördüncü"]]);
+});
+const row=i=>({id:"message-"+i,role:i%2?"user":"assistant",text:"mesaj "+i});
+test("virtualized history merges overlapping windows and preserves repeated messages with distinct IDs",()=>{
+ const a=[row(4),row(5),row(6)],b=[row(2),row(3),row(4)],c=[row(6),row(7)];
+ let m=mergeTurns(a,b,true);assert.equal(m.gap,false);m=mergeTurns(m.turns,c,false);
+ assert.deepEqual(m.turns.map(x=>x.id),Array.from({length:6},(_,i)=>"message-"+(i+2)));
+ assert.equal(mergeTurns([row(1)],[row(9)],false).gap,true);
+ assert.equal(mergeTurns([{...row(1),text:"aynı"}],[{...row(3),text:"aynı"}],false).turns.length,2);
+});
+test("manual history scan walks both directions, restores position, and does not duplicate rows",async()=>{
+ const all=Array.from({length:30},(_,i)=>row(i));const scroll={scrollHeight:3000,clientHeight:400,scrollTop:1300};
+ const read=()=>{const start=Math.floor(scroll.scrollTop/100);return all.slice(Math.max(0,start-1),Math.min(30,start+5));};
+ const result=await scanHistory({read,scroller:scroll,alive:()=>true,progress:()=>{},wait:async()=>{},now:()=>0});
+ assert.equal(result.reason,"edges");assert.deepEqual(result.turns.map(x=>x.id),all.map(x=>x.id));assert.equal(scroll.scrollTop,1300);
+});
+test("manual history cancellation does not report complete coverage",async()=>{
+ const scroll={scrollHeight:2000,clientHeight:400,scrollTop:1200};let reads=0;
+ const result=await scanHistory({read:()=>[row(1)],scroller:scroll,alive:()=>reads<2,progress:()=>{},wait:async()=>{reads++;},now:()=>0});
+ assert.equal(result.reason,"stopped");assert.equal(scroll.scrollTop,1200);
 });
