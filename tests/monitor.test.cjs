@@ -272,3 +272,24 @@ test("delayed native download retains the original explicit anchor name",async()
  const f=await downloadFixture({binary:true,captured:true,revoked:true,delayedName:"şehir-atlası.zip",size:1024});
  assert.deepEqual(f.names,["şehir-atlası.zip"]);assert.deepEqual(f.output,f.data);assert.equal(f.fetchCount,0);
 });
+
+test("context paste is staged in chunks and never clicks send",()=>{
+ const f=sendFixture(),send=(op,extra={})=>f.w.__floatingContextPaste({op,id:"draft",url:f.loc.href,...extra});
+ assert.equal(send("begin",{total:11}),"OK");
+ assert.equal(send("chunk",{offset:0,text:"Merhaba "}),"OK");
+ assert.equal(send("chunk",{offset:8,text:"dün"}),"OK");
+ assert.equal(send("end"),"PASTED");
+ assert.equal(f.editor.innerText,"Merhaba dün");assert.deepEqual(f.counts(),{clicks:0,insertions:1});
+});
+test("context paste refuses an existing draft and a draft edited during transfer",()=>{
+ const f=sendFixture(),send=(op,extra={})=>f.w.__floatingContextPaste({op,id:"draft",url:f.loc.href,...extra});
+ f.editor.innerText="Benim taslağım";assert.equal(send("begin",{total:3}),"DRAFT_OR_BUSY");
+ f.editor.innerText="";assert.equal(send("begin",{total:3}),"OK");assert.equal(send("chunk",{offset:0,text:"abc"}),"OK");
+ f.editor.innerText="Yeni taslak";assert.equal(send("end"),"DRAFT_OR_BUSY");assert.equal(f.editor.innerText,"Yeni taslak");
+ assert.deepEqual(f.counts(),{clicks:0,insertions:0});
+});
+test("context paste rejects incorrect offsets and navigation",()=>{
+ const f=sendFixture(),url=f.loc.href,send=(op,extra={})=>f.w.__floatingContextPaste({op,id:"draft",url,...extra});
+ assert.equal(send("begin",{total:3}),"OK");assert.equal(send("chunk",{offset:1,text:"abc"}),"INVALID");
+ f.loc.href="https://chatgpt.com/c/other";assert.equal(send("end"),"STALE");assert.equal(f.counts().clicks,0);
+});

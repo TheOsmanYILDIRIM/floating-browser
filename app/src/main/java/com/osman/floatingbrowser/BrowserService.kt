@@ -74,6 +74,15 @@ private class WindowOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistryO
 }
 class BrowserService:Service() {
     private val windows=LinkedHashMap<String,BrowserWindow>()
+    private val contextTransfer=ChatContextTransfer()
+    private val contextHandler=Handler(Looper.getMainLooper())
+    private val contextExpiry=object:Runnable{
+        override fun run(){scheduleContextExpiry()}
+    }
+    private fun scheduleContextExpiry(){
+        contextHandler.removeCallbacks(contextExpiry)
+        contextTransfer.nextExpiry(SystemClock.elapsedRealtime())?.let{contextHandler.postDelayed(contextExpiry,it)}
+    }
     private lateinit var wm:WindowManager
     private var downloadBar:DownloadBar?=null
     private fun showDownloads(){
@@ -257,7 +266,7 @@ class BrowserService:Service() {
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
-    override fun onDestroy(){shuttingDown=true;closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){shuttingDown=true;contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -742,6 +751,10 @@ class BrowserService:Service() {
         private var wasMode=s.restoreMode
         private var lastGesture=0L
         private var downloadAllowedUntil=0L
+        private var compactTicket=""
+        private var compactEpoch=-1L
+        private var compactUrl=""
+        private var contextPasting=false
         private var galleryTicket=""
         private var galleryEpoch=-1L
         private fun supportedBridge(uri:Uri):Boolean = uri.scheme=="https" && (uri.port==-1||uri.port==443) &&
@@ -994,6 +1007,10 @@ class BrowserService:Service() {
                         if(o.optString("kind")=="phase"){
                             // Status is consumed from a single ordered native snapshot path.
                             // A delayed bridge message must not overwrite a newer READY snapshot.
+                        }else if(o.optString("kind") in setOf("context-begin","context-chunk","context-end")){
+                            val ok=chatHost(origin.host)&&handleContextMessage(o)
+                            val ack=o.optString("ack")
+                            if(ack.isNotBlank())reply.postMessage(ack+"|"+if(ok)"1" else "0")
                         }else if(o.optString("kind")=="gallery-visible"){
                             if(chatHost(origin.host))captureGalleryImage(o)
                         }else if(o.optString("kind")=="media-error"){
@@ -1266,6 +1283,80 @@ class BrowserService:Service() {
             if(s.mode==Mode.MINI)s.mini=p else s.floating=p
             layout()
         }
+        private fun openChatCompact(){
+            compactTicket=java.util.UUID.randomUUID().toString()
+            compactEpoch=pageEpoch
+            compactUrl=web.url.orEmpty()
+            web.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.open('compact',"+JSONObject.quote(compactTicket)+")",null)
+        }
+        private fun handleContextMessage(o:JSONObject):Boolean{
+            val now=SystemClock.elapsedRealtime()
+            if(!attached||s.mode==Mode.MINI||rendererUnresponsive||compactTicket.isBlank()||
+                o.optString("ticket")!=compactTicket||compactEpoch!=pageEpoch||
+                o.optString("url")!=compactUrl||web.url!=compactUrl)return false
+            val ok=when(o.optString("kind")){
+                "context-begin"->{
+                    if(lastGesture<=0L||now-lastGesture>2500L)return false
+                    lastGesture=0L
+                    contextTransfer.begin(compactTicket,compactUrl,o.optInt("total",-1),now)
+                }
+                "context-chunk"->contextTransfer.append(compactTicket,o.optInt("offset",-1),o.optString("text"),now)
+                "context-end"->contextTransfer.finish(compactTicket,now)
+                else->false
+            }
+            if(ok&&o.optString("kind")!="context-chunk")scheduleContextExpiry()
+            if(ok&&o.optString("kind")=="context-end"){
+                compactTicket=""
+                Toast.makeText(this@BrowserService,"Bağlam hazır · yeni sohbeti aç",Toast.LENGTH_SHORT).show()
+            }
+            return ok
+        }
+        private fun pasteChatContext(){
+            if(contextPasting)return
+            val item=contextTransfer.available(SystemClock.elapsedRealtime())?:return
+            val v=web;val url=v.url.orEmpty();val epoch=pageEpoch
+            val allowed=contextTransfer.destination(item,url)
+            if(allowed!="OK"){
+                val message=when(allowed){
+                    "SAME"->"Önce yeni sohbet aç."
+                    "PROJECT"->"Kaynak projenin içinde yeni sohbet aç."
+                    else->"ChatGPT sohbet sayfasını aç."
+                }
+                Toast.makeText(this@BrowserService,message,Toast.LENGTH_LONG).show();return
+            }
+            val id=java.util.UUID.randomUUID().toString()
+            contextPasting=true
+            fun valid()=attached&&s.mode!=Mode.MINI&&v===web&&pageEpoch==epoch&&v.url==url&&
+                contextTransfer.available(SystemClock.elapsedRealtime())?.id==item.id
+            fun args(op:String)=JSONObject().put("op",op).put("id",id).put("url",url)
+            fun call(o:JSONObject,done:(String)->Unit){
+                v.evaluateJavascript("window.__floatingContextPaste && window.__floatingContextPaste("+o.toString()+")"){raw->
+                    done(raw?.removeSurrounding("\"").orEmpty())
+                }
+            }
+            fun finish(result:String){
+                contextPasting=false
+                if(result=="PASTED"){
+                    contextTransfer.consume(item.id);scheduleContextExpiry()
+                    Toast.makeText(this@BrowserService,"Bağlam mesaj alanında · gönderimi sen yap",Toast.LENGTH_LONG).show()
+                }else{
+                    if(attached&&v===web&&v.url==url&&pageEpoch==epoch)runCatching{call(args("abort")){}}
+                    val message=if(result=="DRAFT_OR_BUSY")"Mesaj alanı boş değil veya sohbet meşgul." else "Aktarım tamamlanamadı; taslağı kontrol et. Bağlam saklanıyor."
+                    Toast.makeText(this@BrowserService,message,Toast.LENGTH_LONG).show()
+                }
+            }
+            fun next(offset:Int){
+                if(!valid()){finish("STALE");return}
+                if(offset==item.text.length){call(args("end")){result->finish(result)};return}
+                var end=minOf(item.text.length,offset+ChatContextTransfer.CHUNK_CHARS)
+                if(end<item.text.length&&Character.isHighSurrogate(item.text[end-1]))end--
+                val nextOffset=end
+                call(args("chunk").put("offset",offset).put("text",item.text.substring(offset,end))){result->
+                    if(result=="OK")next(nextOffset)else finish(result)
+                }
+            }
+            call(args("begin").put("total",item.text.length)){result->if(result=="OK")next(0)else finish(result)}
+        }
         private fun openChatGallery(){
             galleryTicket=java.util.UUID.randomUUID().toString()
             galleryEpoch=pageEpoch.toLong()
@@ -1492,7 +1583,11 @@ class BrowserService:Service() {
                                             if(chatHost(Uri.parse(web.url?:s.url).host)){
                                                 Surface(shape=RoundedCornerShape(14.dp),color=Ink,modifier=Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp)){
                                                     Column(Modifier.padding(vertical=2.dp)){
-                                                        DropdownMenuItem(text={Column{Text("Compact",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text("Ham / sıkıştırılmış sohbet",fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;web.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.open('compact')",null)})
+                                                        DropdownMenuItem(text={Column{Text("Compact",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text("Ham / sıkıştırılmış sohbet",fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;openChatCompact()})
+                                                        if(contextTransfer.available(SystemClock.elapsedRealtime())!=null){
+                                                            HorizontalDivider(color=Panel)
+                                                            DropdownMenuItem(text={Column{Text("Bağlamı yapıştır",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text("Hazır sohbeti mesaj alanına ekle",fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;pasteChatContext()})
+                                                        }
                                                         HorizontalDivider(color=Panel)
                                                         DropdownMenuItem(text={Column{Text("Sohbet galerisi",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text("Resim, video, dosya ve link",fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;openChatGallery()})
                                                     }

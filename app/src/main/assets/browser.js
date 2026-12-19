@@ -185,6 +185,47 @@
      quick={url:expectedUrl,revision:expectedRevision,text:msg,state:"PREPARED",before:latestMessage()};
      return "PREPARED";
    };
+   // Draft-only context transfer. No call to sendButton or quick commit.
+   let contextPaste=null;
+   function clearContextPaste(){if(contextPaste?.timer)clearTimeout(contextPaste.timer);contextPaste=null;}
+   function emptyContextComposer(){
+     if(observed().state!=="IDLE"||quick?.state==="WAIT")return null;
+     const e=composer();if(!e)return null;
+     const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]')||document;
+     if(draft(e)||area.querySelector?.('[data-testid="attachment-preview"],[data-testid="file-preview"],[data-testid="upload-preview"],[data-testid="file-attachment"],[data-testid="remove-attachment"],input[type="file"][value]:not([value=""])'))return null;
+     return e;
+   }
+   window.__floatingContextPaste=(o)=>{
+     if(!o||location.href!==o.url||typeof o.id!=="string")return "STALE";
+     if(o.op==="abort"){if(contextPaste?.id===o.id)clearContextPaste();return "OK";}
+     if(o.op==="begin"){
+       const e=emptyContextComposer();
+       if(!e)return "DRAFT_OR_BUSY";
+       if(!Number.isInteger(o.total)||o.total<1||o.total>4*1024*1024)return "LIMIT";
+       clearContextPaste();
+       const job={id:o.id,url:o.url,total:o.total,size:0,chunks:[],editor:e,timer:0};
+       job.timer=setTimeout(()=>{if(contextPaste===job)clearContextPaste();},120000);
+       contextPaste=job;return "OK";
+     }
+     const job=contextPaste;
+     if(!job||job.id!==o.id||job.url!==o.url)return "STALE";
+     if(o.op==="chunk"){
+       if(o.offset!==job.size||typeof o.text!=="string"||!o.text.length||o.text.length>16*1024||job.size+o.text.length>job.total)return "INVALID";
+       job.chunks.push(o.text);job.size+=o.text.length;return "OK";
+     }
+     if(o.op!=="end"||job.size!==job.total)return "INVALID";
+     const e=emptyContextComposer();if(e!==job.editor){clearContextPaste();return "DRAFT_OR_BUSY";}
+     const msg=job.chunks.join("");clearContextPaste();
+     try{
+       e.focus();
+       if(e.tagName==="TEXTAREA"||e.tagName==="INPUT"){
+         const proto=e.tagName==="TEXTAREA"?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+         Object.getOwnPropertyDescriptor(proto,"value").set.call(e,msg);
+         e.dispatchEvent(new Event("input",{bubbles:true}));
+       }else if(!document.execCommand("insertText",false,msg))return "INSERT_FAILED";
+     }catch(_){return "INSERT_FAILED";}
+     return draft(e)===msg.trim()?"PASTED":"INSERT_FAILED";
+   };
    window.__floatingQuickCommit=()=>{
      if(!quick||quick.state!=="PREPARED")return "STALE";
      scan();
@@ -231,6 +272,20 @@
      }else post({...o,ack});
    }catch(_){pending.delete(ack);clearTimeout(timeout);reject(Error("transfer rejected"));}
  });
+ // Reuse the existing acknowledged bridge; never use Android clipboard or network.
+ if(isChat)window.__floatingContextSend=async(ticket,url,text,alive=()=>true)=>{
+   if(typeof text!=="string"||!text.length||text.length>4*1024*1024||location.href!==url||!alive())throw Error("context invalid");
+   await send({kind:"context-begin",ticket,url,total:text.length});
+   let offset=0;
+   while(offset<text.length){
+     if(location.href!==url||!alive())throw Error("context cancelled");
+     let end=Math.min(text.length,offset+16*1024);
+     if(end<text.length&&/[\uD800-\uDBFF]/.test(text[end-1]))end--;
+     await send({kind:"context-chunk",ticket,url,offset,text:text.slice(offset,end)});offset=end;
+   }
+   if(location.href!==url||!alive())throw Error("context cancelled");
+   await send({kind:"context-end",ticket,url});
+ };
  // Keep legacy text frames small; binary uses larger bounded frames with fewer acknowledgements.
  const CHUNK=binary?768*1024:192*1024,WINDOW=binary?2:4;
  // Keep a few original Blob references, not copies. Revoking the public URL still
