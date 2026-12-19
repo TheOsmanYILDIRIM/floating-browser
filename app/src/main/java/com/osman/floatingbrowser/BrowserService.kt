@@ -1159,7 +1159,7 @@ class BrowserService:Service() {
             baseH=(h*s.height).roundToInt().coerceIn(dp(220).coerceAtMost(h),h)
             val mode=s.mode
             dockShown=mode==Mode.MINI&&dockHost(s.id)
-            dockGeometry=DockGeometry.create(dp(AppearanceSettings.value.miniSize),dp(26),dp(7),recent().size,w,h)
+            dockGeometry=DockGeometry.create(dp(AppearanceSettings.value.miniSize),dp(28),dp(3),recent().size,w,h)
             val permissionUi=MediaPermissionFlow.current!=null||Picker.active
             // Keep the input window opaque to WindowManager; only its drawn badge is translucent.
             lp.alpha=if(permissionUi)0f else if(dockShown)1f else if(mode==Mode.MINI)0f else s.opacity
@@ -1314,7 +1314,7 @@ class BrowserService:Service() {
             val plate=if(icon?.lightPlate==true)Color(0xFFF0F2F5)else Color.Transparent
             Box(modifier.clip(CircleShape).background(plate),contentAlignment=Alignment.Center){
                 if(icon!=null)Image(bitmap=icon.image,contentDescription=null,
-                    modifier=Modifier.fillMaxSize(if(icon.lightPlate).86f else 1f),contentScale=ContentScale.Fit)
+                    modifier=Modifier.fillMaxSize(if(icon.lightPlate).94f else 1f),contentScale=ContentScale.Fit)
                 else Canvas(Modifier.fillMaxSize(.85f)){
                     val r=size.minDimension*.44f
                     val stroke=(size.minDimension*.08f).coerceAtLeast(1f)
@@ -1334,13 +1334,13 @@ class BrowserService:Service() {
                 val main=appearance.miniSize.dp.coerceAtMost(maxWidth).coerceAtMost(maxHeight)
                 val strip=(maxHeight-main).coerceAtLeast(0.dp)
                 val slot=if(sessions.size>1)maxWidth/(sessions.size-1) else 0.dp
-                val tiny=(main/5).coerceAtMost(slot).coerceAtMost(strip)
+                val tiny=(main*DockGeometry.SECONDARY_RATIO).coerceAtMost(slot).coerceAtMost((strip-1.dp).coerceAtLeast(0.dp))
                 Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally){
-                    if(sessions.size>1)Row(Modifier.fillMaxWidth().height(strip),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
+                    if(sessions.size>1)Row(Modifier.fillMaxWidth().height(strip).padding(bottom=1.dp),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.Bottom){
                         val touch=with(density){dockGeometry.slot.toDp()}
                         sessions.drop(1).forEach{other->
-                            Box(Modifier.width(touch).fillMaxHeight(),contentAlignment=Alignment.Center){
-                                Box(Modifier.size(tiny).background(Color(0xFF171A20),CircleShape).border(1.5.dp,phaseColor(other.phase),CircleShape).padding(2.dp),contentAlignment=Alignment.Center){
+                            Box(Modifier.width(touch).fillMaxHeight(),contentAlignment=Alignment.BottomCenter){
+                                Box(Modifier.size(tiny).background(Color(0xFF171A20),CircleShape).border(1.5.dp,phaseColor(other.phase),CircleShape).padding(1.5.dp),contentAlignment=Alignment.Center){
                                     if(other.siteIcon!=null)SiteMark(other,Modifier.fillMaxSize())
                                     else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(phaseColor(other.phase),CircleShape))
                                 }
@@ -1361,7 +1361,7 @@ class BrowserService:Service() {
                             .border(if(active)3.dp else 2.5.dp,color,shape))
                         Box(Modifier.fillMaxSize().padding(5.dp)
                             .border(1.dp,Color.White.copy(alpha=.12f),RoundedCornerShape(main*.34f)))
-                        SiteMark(current,Modifier.align(Alignment.Center).size(main*.70f))
+                        SiteMark(current,Modifier.align(Alignment.Center).size(main*DockGeometry.MAIN_ICON_RATIO))
                         // No text labels; the corner badge is a static vector glyph.
                         if(phase!=Phase.IDLE)Box(Modifier.align(Alignment.BottomEnd).size(badge)
                             .background(color,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape),

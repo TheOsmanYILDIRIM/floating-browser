@@ -124,10 +124,12 @@ data class DockGeometry(val main:Int,val slot:Int,val strip:Int,val width:Int,va
         return (1+((x-(width-(count-1)*slot)/2f)/slot).toInt()).coerceIn(1,count-1)
     }
     companion object {
+        const val MAIN_ICON_RATIO=.85f
+        const val SECONDARY_RATIO=.34f
         fun create(main:Int,minSlot:Int,gap:Int,count:Int,maxWidth:Int,maxHeight:Int):DockGeometry {
             val n=count.coerceAtLeast(1)
             val m=main.coerceIn(1,minOf(maxWidth,maxHeight).coerceAtLeast(1))
-            val slot=maxOf(m/5+gap,minSlot).coerceAtMost((maxWidth/(n-1).coerceAtLeast(1)).coerceAtLeast(1))
+            val slot=maxOf(kotlin.math.ceil(m*SECONDARY_RATIO).toInt()+gap,minSlot).coerceAtMost((maxWidth/(n-1).coerceAtLeast(1)).coerceAtLeast(1))
             val strip=if(n>1)minOf(slot,(maxHeight-m).coerceAtLeast(0))else 0
             return DockGeometry(m,slot,strip,maxOf(m,(n-1)*slot).coerceAtMost(maxWidth),m+strip,n)
         }
