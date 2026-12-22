@@ -182,3 +182,36 @@ test("sparse windows fill internal gaps in chronological order and flag ambiguou
  const conflict=mergeTurns([row(1),row(2),row(3)],[row(3),row(1)],false);
  assert.equal(conflict.gap,true);assert.equal(conflict.turns.length,3);
 });
+
+test("39/37 alternating mixed-ID snapshots retain all actual messages without inflation",async()=>{
+ const all=Array.from({length:39},(_,i)=>row(i));all[8]={...all[8],id:""};all[15]={...all[15],id:""};
+ const sparse=all.filter((_,i)=>i!==8&&i!==15).map((t,i)=>i%4===0?{...t,id:""}:t);
+ let reads=0,time=0;const counts=[];
+ const scroll={scrollHeight:400,clientHeight:400,scrollTop:0};
+ const result=await scanHistoryComplete({read:()=>++reads%2?all:sparse,scroller:scroll,alive:()=>true,
+ progress:n=>counts.push(n),now:()=>time,wait:async ms=>{time+=ms;},seed:sparse});
+ assert.equal(result.turns.length,39);assert.deepEqual(result.turns.map(t=>t.text),all.map(t=>t.text));
+ assert.ok(counts.every((n,i)=>i===0||n>=counts[i-1]));assert.ok(reads<30);
+});
+test("temporary missing IDs cannot duplicate known messages or erase their stable IDs",()=>{
+ const rows=[row(1),row(2),row(3),row(4)];
+ const a=mergeTurns(rows,[{...row(1),id:""},row(3),{...row(4),id:""}],false);
+ assert.deepEqual(a.turns.map(t=>t.id),rows.map(t=>t.id));
+ const b=mergeTurns(a.turns,[row(1),row(2),row(3),row(4),row(5)],false);
+ assert.equal(b.turns.length,5);
+});
+test("positional conversation-turn test IDs do not masquerade as stable message IDs",()=>{
+ const a=new FakeElement({"data-turn":"user","data-testid":"conversation-turn-1"},"ilk");
+ const b=new FakeElement({"data-turn":"user","data-testid":"conversation-turn-1"},"başka");
+ assert.deepEqual(collectTurns({querySelectorAll:()=>[a,b]}).map(t=>t.id),["",""]);
+});
+test("blocked scroller finishes with explicit partial result instead of burning entire budget",async()=>{
+ let time=0;const scroll={scrollHeight:5000,clientHeight:400,get scrollTop(){return 2000;},set scrollTop(v){}};
+ const result=await scanHistoryComplete({read:()=>[row(1)],scroller:scroll,alive:()=>true,progress:()=>{},now:()=>time,wait:async ms=>{time+=ms;}});
+ assert.equal(result.reason,"stalled");assert.ok(result.steps<=5);assert.equal(result.turns.length,1);
+});
+test("jittering height at an already reached edge does not restart the scan forever",async()=>{
+ let time=0;const scroll={scrollHeight:400,clientHeight:400,scrollTop:0};
+ const result=await scanHistoryComplete({read:()=>[row(1)],scroller:scroll,alive:()=>true,progress:()=>{},now:()=>time,wait:async ms=>{time+=ms;scroll.scrollHeight=scroll.scrollHeight===400?401:400;}});
+ assert.equal(result.turns.length,1);assert.ok(result.steps<40);
+});

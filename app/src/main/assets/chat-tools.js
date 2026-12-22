@@ -91,7 +91,7 @@ function* collectTurnWork(doc,includeText=true,memo=null){
       if(outer.role!==t.role||children.get(p)?.length!==1)break;
       host=p;
     }
-    const id=el.getAttribute("data-message-id")||host.getAttribute("data-message-id")||el.getAttribute("data-turn-id")||host.getAttribute("data-turn-id")||el.getAttribute("data-chatgpt-search-unit-key")||host.getAttribute("data-chatgpt-search-unit-key")||(/^conversation-turn-/.test(host.getAttribute("data-testid")||"")?host.getAttribute("data-testid"):"")||"";
+    const id=el.getAttribute("data-message-id")||host.getAttribute("data-message-id")||el.closest("[data-message-id]")?.getAttribute("data-message-id")||el.getAttribute("data-turn-id")||host.getAttribute("data-turn-id")||el.getAttribute("data-chatgpt-search-unit-key")||host.getAttribute("data-chatgpt-search-unit-key")||""; // conversation-turn-N is a render position, not a stable message ID.
     let text="",hasCode=false;
     if(includeText){
       const cached=memo?.get(el);
@@ -184,50 +184,61 @@ function exportName(title,mode,date=new Date()){
   const name=String(title||"sohbet").replace(/[^\p{L}\p{N}._ -]/gu,"_").replace(/^[. ]+|[. ]+$/g,"").slice(0,70)||"sohbet";
   return name+"-"+(mode==="compact"?"compact":"ham")+"-"+date.toISOString().slice(0,10)+".txt";
 }
+// Treat each mounted DOM window as evidence, not as the complete transcript.
+// Match stable IDs first, then unambiguous text when one ID is missing.
+// A scan never deletes an already collected row or silently claims a gap is complete.
 function mergeTurns(existing,incoming,prepend){
   if(!existing.length)return {turns:incoming.slice(),gap:false};
   if(!incoming.length)return {turns:existing.slice(),gap:false};
-  // Fast linear alignment for normal overlapping windows; retain the previous
-  // conservative fallback for ambiguous or disjoint snapshots.
-  const aligned=mergeCached(existing,incoming);if(aligned.compatible)return {turns:aligned.turns,gap:false};
-  const superset=refreshSubset(incoming,existing);
-  if(superset)return {turns:incoming.slice(),gap:false};
-  // Merge sparse windows using ordered shared IDs. Between two anchors,
-  // unique rows on both sides are ambiguous; preserve both and flag the gap.
-  // Do not treat reordered anchors as a verified continuation.
-  if(existing.every(t=>t.id)&&incoming.every(t=>t.id)){
-    const index=new Map(existing.map((t,i)=>[t.id,i])),anchors=[];
-    let prev=-1,conflict=false;
-    for(let j=0;j<incoming.length;j++){
-      const i=index.get(incoming[j].id);if(i===undefined)continue;
-      if(i<=prev){conflict=true;break;}anchors.push([i,j]);prev=i;
-    }
-    if(conflict)return {turns:existing.slice(),gap:true};
-    if(anchors.length){
-      const rows=[];let x=0,y=0,gap=false;
-      for(const [i,j] of anchors.concat([[existing.length,incoming.length]])){
-        const a=existing.slice(x,i),b=incoming.slice(y,j);
-        if(a.length&&b.length)gap=true;
-        rows.push(...(prepend?b.concat(a):a.concat(b)));
-        if(i<existing.length)rows.push(incoming[j]);
-        x=i+1;y=j+1;
-      }
-      return {turns:rows,gap};
+  const ids=new Map(),used=new Set(),matched=new Map();
+  existing.forEach((t,i)=>{if(t.id)ids.set(t.id,i);});
+  incoming.forEach((t,j)=>{const i=t.id?ids.get(t.id):undefined;
+    if(i!==undefined&&!used.has(i)&&existing[i].role===t.role){matched.set(j,i);used.add(i);}
+  });
+  const key=t=>t.role+"\0"+t.text;
+  function unique(rows,skip){
+    const m=new Map();rows.forEach((t,i)=>{if(skip(i))return;const k=key(t);m.set(k,m.has(k)?-1:i);});return m;
+  }
+  const a=unique(existing,i=>used.has(i)),b=unique(incoming,j=>matched.has(j));
+  for(const [k,j] of b){
+    const i=a.get(k);
+    if(j>=0&&i!==undefined&&i>=0&&(!existing[i].id||!incoming[j].id)){
+      matched.set(j,i);used.add(i);
     }
   }
-  const left=prepend?incoming:existing,right=prepend?existing:incoming;
-  // A fully overlapping snapshot adds nothing, even if the scroll position changes.
-  for(let i=0;i<=existing.length-incoming.length;i++){
-    if(sameTurn(existing[i],incoming[0])&&incoming.every((t,j)=>sameTurn(existing[i+j],t)))return {turns:existing.slice(),gap:false};
+  const prefer=(old,fresh)=>({...fresh,id:fresh.id||old.id||"",text:old.text.length>fresh.text.length&&old.text.includes(fresh.text)?old.text:fresh.text,hasCode:!!(old.hasCode||fresh.hasCode)});
+  let previous=-1,conflict=false;
+  const anchors=[...matched].sort((a,b)=>a[0]-b[0]).map(([j,i])=>[i,j]);
+  for(const [i] of anchors){if(i<=previous)conflict=true;previous=i;}
+  if(conflict){
+    // Do not reorder known messages based on a conflicting transient DOM.
+    const rows=existing.slice();
+    for(const [j,i] of matched)rows[i]=prefer(rows[i],incoming[j]);
+    const extra=incoming.filter((t,j)=>!matched.has(j));
+    return {turns:prepend?extra.concat(rows):rows.concat(extra),gap:true};
   }
-  for(let i=0;i<=incoming.length-existing.length;i++){
-    if(sameTurn(incoming[i],existing[0])&&existing.every((t,j)=>sameTurn(incoming[i+j],t)))return {turns:incoming.slice(),gap:false};
+  const rows=[];let x=0,y=0,gap=false;
+  for(const [i,j] of anchors.concat([[existing.length,incoming.length]])){
+    const left=existing.slice(x,i),right=incoming.slice(y,j);
+    // Repeated anonymous text has no reliable identity. Within the same anchored
+    // interval match equal occurrences one-to-one instead of growing forever.
+    const anonymous=new Map(),consumed=new Set(),updates=new Map(),unmatched=[];
+    left.forEach((t,k)=>{const k1=key(t);if(!anonymous.has(k1))anonymous.set(k1,[]);anonymous.get(k1).push(k);});
+    for(const t of right){
+      const p=(anonymous.get(key(t))||[]).find(v=>!consumed.has(v)&&(!left[v].id||!t.id));
+      if(p===undefined)unmatched.push(t);
+      else{consumed.add(p);updates.set(p,prefer(left[p],t));}
+    }
+    const refreshed=left.map((t,k)=>updates.get(k)||t);
+    if(refreshed.length&&unmatched.length)gap=true;
+    if(!anchors.length)gap=true;
+    // If matching anonymous occurrences lacked anchors, their ordering is uncertain.
+    if(consumed.size&&(left.length!==right.length||unmatched.length))gap=true;
+    rows.push(...(prepend?unmatched.concat(refreshed):refreshed.concat(unmatched)));
+    if(i<existing.length)rows.push(prefer(existing[i],incoming[j]));
+    x=i+1;y=j+1;
   }
-  for(let n=Math.min(left.length,right.length);n>0;n--){
-    if(sameTurn(left[left.length-n],right[0])&&right.slice(0,n).every((t,i)=>sameTurn(left[left.length-n+i],t)))return {turns:left.slice(0,left.length-n).concat(right),gap:false};
-  }
-  // No shared boundary: retain both snapshots but never claim complete coverage.
-  const ids=new Set();return {turns:left.concat(right).filter(t=>!t.id||(!ids.has(t.id)&&!!ids.add(t.id))),gap:true};
+  return {turns:rows,gap};
 }
 function messageScroller(doc,rows,style){
   for(const row of rows.slice().reverse()){
@@ -242,18 +253,18 @@ async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(re
   const initial=await read()||[];
   const aligned=mergeTurns(seed,initial,false);
   let collected=aligned.turns,gap=aligned.gap,steps=0,reason="limit",stopped=false;
-  progress(collected.length,collected);
+  progress(collected.length,collected,{mounted:initial.length,steps,stage:"initial"});
   const live=()=>alive()&&steps<maxSteps&&now()-start<maxMillis;
   const sample=async(prepend)=>{
     const next=await read();if(!alive()||!next)return;
     const merged=mergeTurns(collected,next,prepend);
-    collected=merged.turns;gap=gap||merged.gap;progress(collected.length,collected);return next;
+    collected=merged.turns;gap=gap||merged.gap;progress(collected.length,collected,{mounted:next.length,steps,stage:prepend?"up":"down"});return next;
   };
   const pause=async ms=>{await wait(ms);return live();};
-  let upDone=false,downDone=false;
+  let upDone=false,downDone=false,blocked=false;
   try{
     // Start at the existing position, not a jump across a virtualized transcript.
-    let stable=0;
+    let stable=0,stalled=0;
     while(live()){
       const before=scroller.scrollTop,extent=scroller.scrollHeight,oldCount=collected.length;
       const delta=Math.max(64,Math.floor(scroller.clientHeight*.70));
@@ -265,24 +276,28 @@ async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(re
       scroller.scrollTop=Math.max(0,before-delta);steps++;
       if(!await pause(scroller.scrollTop<=1?Math.min(2400,edgeDelay*Math.pow(1.6,stable)):stepDelay))break;
       await sample(true);
-      if(scroller.scrollTop<=1&&scroller.scrollHeight===extent&&oldCount===collected.length)stable++;else stable=0;
+      if(scroller.scrollTop<=1&&oldCount===collected.length)stable++;else stable=0;
+      if(scroller.scrollTop>1&&Math.abs(scroller.scrollTop-before)<1&&oldCount===collected.length)stalled++;else stalled=0;
       if(stable>=edgeChecks){upDone=true;break;}
+      if(stalled>=5){blocked=true;break;}
     }
     // Return to the starting point via overlapping windows, then reach the end.
     // This also handles a transcript opened in its middle.
-    stable=0;
-    while(live()){
+    stable=0;stalled=0;
+    while(live()&&!blocked){
       const before=scroller.scrollTop,extent=scroller.scrollHeight,oldCount=collected.length;
       const bottom=Math.max(0,extent-scroller.clientHeight);
       if(bottom-before<=1){
         steps++;if(!await pause(edgeDelay))break;await sample(false);
-        if(scroller.scrollHeight===extent&&oldCount===collected.length)stable++;else stable=0;
+        if(scroller.scrollHeight-scroller.clientHeight-scroller.scrollTop<=1&&oldCount===collected.length)stable++;else stable=0;
         if(stable>=2){downDone=true;break;}continue;
       }
       scroller.scrollTop=Math.min(bottom,before+Math.max(64,Math.floor(scroller.clientHeight*.70)));steps++;
       if(!await pause(stepDelay))break;await sample(false);
+      if(Math.abs(scroller.scrollTop-before)<1&&oldCount===collected.length)stalled++;else stalled=0;
+      if(stalled>=5){blocked=true;break;}
     }
-    stopped=!alive();reason=upDone&&downDone&&!gap?"edges":stopped?"stopped":gap?"gap":"limit";
+    stopped=!alive();reason=stopped?"stopped":blocked?"stalled":upDone&&downDone&&!gap?"edges":gap?"gap":"limit";
   }finally{
     // New older turns may have been prepended: restore distance from bottom,
     // not the obsolete absolute scroll offset.
@@ -292,18 +307,17 @@ async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(re
 }
 async function scanHistoryComplete(options){
   const now=options.now||(()=>Date.now()),start=now(),maxMillis=options.maxMillis||110000,maxSteps=options.maxSteps||240;
-  let seed=options.seed||[],result={turns:seed,reason:"limit",gap:false,steps:0},steps=0;
+  let seed=options.seed||[],result={turns:seed,reason:"limit",gap:false,steps:0},steps=0,uncertain=false;
   for(let pass=0;pass<3&&options.alive()&&steps<maxSteps&&now()-start<maxMillis;pass++){
     const before=seed.length;
     result=await scanHistory({...options,seed,maxSteps:maxSteps-steps,maxMillis:maxMillis-(now()-start)});
     steps+=result.steps;
     // Every pass includes the previous seed. Never replace it with a smaller DOM window.
-    seed=result.turns;
-    if(result.reason==="stopped"||!options.alive())break;
-    if(seed.length<=before&&result.reason==="edges")break;
-    if(seed.length<=before&&pass>0)break;
+    seed=result.turns;uncertain=uncertain||result.gap;
+    if(result.reason==="stopped"||result.reason==="stalled"||!options.alive())break;
+    if(seed.length<=before)break;
   }
-  return {...result,turns:seed,steps};
+  return {...result,reason:uncertain&&result.reason==="edges"?"gap":result.reason,gap:uncertain,turns:seed,steps};
 }
 // Use the visible viewport rather than the desktop/layout viewport. Normalize
 // the local panel scale without modifying the site's zoom or viewport metadata.
@@ -406,6 +420,7 @@ function openCompact(ticket){
       else await new Promise(r=>setTimeout(r,ms));
     };
     const read=()=>readRowsAsync(alive,()=>wait(mini?24:12));
+    let latestRows=source;
     const originalStyle=scroller.style?.scrollBehavior;
     if(scroller.style)scroller.style.scrollBehavior="auto";
     status.textContent="Eski mesajlar taranıyor. ChatGPT gerekirse kendi normal sayfa yüklemesini yapabilir.";
@@ -414,15 +429,19 @@ function openCompact(ticket){
         await window.__floatingHistoryClock("begin",ticket,page);nativeClock=true;
       }
       let checkpointAt=0;
-      const result=await scanHistoryComplete({read,scroller,alive,wait,seed:source,progress:(n,snapshot)=>{
+      const result=await scanHistoryComplete({read,scroller,alive,wait,seed:source,progress:(n,snapshot,info)=>{
+        latestRows=snapshot;
         if(key&&location.href===page&&Date.now()-checkpointAt>=1500){checkpointAt=Date.now();transcriptCache.put(key,snapshot,{merge:false});}
-        if(present())status.textContent=n+" mesaj toplandı · Geçmiş taranıyor…";
+        if(present()){
+          stats.textContent=n+" benzersiz olarak toplanan mesaj\nBoyut ve token hesabı tarama bitince güncellenir.";
+          status.textContent="Taranıyor · "+n+" toplandı · "+(info?.mounted??0)+" şu an yüklü · "+(info?.stage==="down"?"aşağı":"yukarı")+" yön";
+        }
       }});
       const stored=conversationKey(location.href)===key&&key?transcriptCache.put(key,result.turns,{coverage:result.reason,attempted:true,merge:false}):null;
       if(!present())return;
       source=result.turns;
-      status.textContent=(result.reason==="edges"?"Kaydırma alanının iki ucu tarandı. Sunucuda başka mesaj olup olmadığı doğrulanamaz.":result.reason==="stopped"?"Tarama durduruldu; toplanan bölüm kullanılabilir.":result.reason==="gap"?"Bazı mesaj aralıkları örtüşmedi; geçmiş eksik olabilir.":"Tarama sınırına ulaşıldı; geçmiş eksik olabilir.")+(stored?.coverage==="limited"?" RAM sınırı aşıldı; bu ekranda tam toplanan metin var, kapatmadan kaydet.":"");
-    }catch(_){if(present())status.textContent="Geçmiş taraması başarısız; önceden toplanan mesajlar korunuyor.";}
+      status.textContent=(result.reason==="edges"?"Kaydırma alanının iki ucu tarandı. Sunucuda başka mesaj olup olmadığı doğrulanamaz.":result.reason==="stopped"?"Tarama durduruldu; toplanan bölüm kullanılabilir.":result.reason==="gap"?"Bazı mesaj aralıkları örtüşmedi; geçmiş eksik olabilir.":result.reason==="stalled"?"Sayfanın kaydırma alanı ilerlemedi. Toplanan metin hazır; geçmiş eksik olabilir.":"Tarama sınırına ulaşıldı; geçmiş eksik olabilir.")+(stored?.coverage==="limited"?" RAM sınırı aşıldı; bu ekranda tam toplanan metin var, kapatmadan kaydet.":"");
+    }catch(_){if(key&&location.href===page&&latestRows.length)transcriptCache.put(key,latestRows,{merge:false});if(present()){source=latestRows;status.textContent="Tarama kesildi; "+source.length+" toplanan mesaj hazır." ;}}
     finally{if(nativeClock&&location.href===page)window.__floatingHistoryClock("end",ticket,page).catch(()=>{});manualScanning=false;if(scroller.style)scroller.style.scrollBehavior=originalStyle||"";if(present()){scanning=false;save.disabled=false;prepare.disabled=false;history.textContent="Tüm geçmişi tara";calculate();}}
   });
   const save=button("Downloads'a TXT kaydet",()=>{
@@ -451,7 +470,8 @@ function openCompact(ticket){
   const initRevision=compute;
   readRowsAsync(()=>present()&&compute===initRevision&&!scanning).then(rows=>{
     if(!rows?.length||!present()||compute!==initRevision||scanning)return;
-    const latest=key?transcriptCache.put(key,rows):null;const next=latest?.rows||rows;
+    const merged=mergeTurns(source,rows,false);const next=merged.turns;
+    if(key)transcriptCache.put(key,next,{merge:false,coverage:!merged.gap&&cached?.coverage==="edges"&&next.length===source.length?"edges":"partial"});
     if(next.length!==source.length||next.some((t,i)=>t.text!==source[i]?.text||t.id!==source[i]?.id)){source=next;calculate();}
   }).catch(()=>{});
   status.textContent=cached?.coverage==="edges"?"Önbellek: kaydırma alanının iki ucu tarandı; sunucudaki bütünlük garanti edilmez.":cached?.coverage==="limited"?"Önbellek boyut sınırına ulaştı; son tam mesajlar tutuluyor.":source.length?"Geçmiş yalnız Tüm geçmişi tara ile yüklenir. Başlatılan tarama ikon modunda da sürer.":"Yüklenmiş sohbet mesajı bulunamadı; geçmişi taramayı deneyebilirsin.";
