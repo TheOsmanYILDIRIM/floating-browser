@@ -111,9 +111,24 @@ function* collectTurnWork(doc,includeText=true,memo=null){
 }
 function collectTurns(doc,includeText=true,memo=null){return finishWork(collectTurnWork(doc,includeText,memo));}
 function sameTurn(a,b){return a.role===b.role&&(a.id&&b.id?a.id===b.id:a.text===b.text);}
+// A virtualized DOM can omit rows in the middle of a snapshot. An ordered
+// stable-ID subset is not evidence of a conversation edit or regeneration.
+function refreshSubset(existing,incoming){
+  if(!incoming.length||!existing.length||incoming.length>existing.length)return null;
+  const index=new Map();existing.forEach((t,i)=>{if(t.id)index.set(t.id,i);});
+  let previous=-1;const updates=new Map();
+  for(const t of incoming){
+    if(!t.id)return null;
+    const i=index.get(t.id);
+    if(i===undefined||i<=previous||existing[i].role!==t.role)return null;
+    updates.set(i,t);previous=i;
+  }
+  return existing.map((t,i)=>updates.get(i)||t);
+}
 function mergeCached(existing,incoming){
   if(!existing.length)return {turns:incoming.slice(),compatible:true};
   if(!incoming.length)return {turns:existing.slice(),compatible:true};
+  const subset=refreshSubset(existing,incoming);if(subset)return {turns:subset,compatible:true};
   const index=new Map();existing.forEach((t,i)=>{if(t.id)index.set(t.id,i);});
   let shift=null;
   for(let i=0;i<incoming.length;i++){const old=index.get(incoming[i].id);if(old===undefined)continue;
@@ -175,6 +190,31 @@ function mergeTurns(existing,incoming,prepend){
   // Fast linear alignment for normal overlapping windows; retain the previous
   // conservative fallback for ambiguous or disjoint snapshots.
   const aligned=mergeCached(existing,incoming);if(aligned.compatible)return {turns:aligned.turns,gap:false};
+  const superset=refreshSubset(incoming,existing);
+  if(superset)return {turns:incoming.slice(),gap:false};
+  // Merge sparse windows using ordered shared IDs. Between two anchors,
+  // unique rows on both sides are ambiguous; preserve both and flag the gap.
+  // Do not treat reordered anchors as a verified continuation.
+  if(existing.every(t=>t.id)&&incoming.every(t=>t.id)){
+    const index=new Map(existing.map((t,i)=>[t.id,i])),anchors=[];
+    let prev=-1,conflict=false;
+    for(let j=0;j<incoming.length;j++){
+      const i=index.get(incoming[j].id);if(i===undefined)continue;
+      if(i<=prev){conflict=true;break;}anchors.push([i,j]);prev=i;
+    }
+    if(conflict)return {turns:existing.slice(),gap:true};
+    if(anchors.length){
+      const rows=[];let x=0,y=0,gap=false;
+      for(const [i,j] of anchors.concat([[existing.length,incoming.length]])){
+        const a=existing.slice(x,i),b=incoming.slice(y,j);
+        if(a.length&&b.length)gap=true;
+        rows.push(...(prepend?b.concat(a):a.concat(b)));
+        if(i<existing.length)rows.push(incoming[j]);
+        x=i+1;y=j+1;
+      }
+      return {turns:rows,gap};
+    }
+  }
   const left=prepend?incoming:existing,right=prepend?existing:incoming;
   // A fully overlapping snapshot adds nothing, even if the scroll position changes.
   for(let i=0;i<=existing.length-incoming.length;i++){
@@ -200,8 +240,9 @@ function messageScroller(doc,rows,style){
 async function scanHistory({read,scroller,alive,progress,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),maxSteps=240,maxMillis=110000,stepDelay=150,edgeDelay=420,edgeChecks=5,seed=[],now=()=>Date.now()}){
   const start=now(),original=scroller.scrollTop,originalBottom=scroller.scrollHeight-scroller.clientHeight-original;
   const initial=await read()||[];
-  const aligned=mergeCached(seed,initial);
-  let collected=aligned.compatible?aligned.turns:initial,gap=false,steps=0,reason="limit",stopped=false;
+  const aligned=mergeTurns(seed,initial,false);
+  let collected=aligned.turns,gap=aligned.gap,steps=0,reason="limit",stopped=false;
+  progress(collected.length,collected);
   const live=()=>alive()&&steps<maxSteps&&now()-start<maxMillis;
   const sample=async(prepend)=>{
     const next=await read();if(!alive()||!next)return;
@@ -256,8 +297,8 @@ async function scanHistoryComplete(options){
     const before=seed.length;
     result=await scanHistory({...options,seed,maxSteps:maxSteps-steps,maxMillis:maxMillis-(now()-start)});
     steps+=result.steps;
-    const joined=mergeCached(seed,result.turns);
-    seed=joined.compatible?joined.turns:result.turns;
+    // Every pass includes the previous seed. Never replace it with a smaller DOM window.
+    seed=result.turns;
     if(result.reason==="stopped"||!options.alive())break;
     if(seed.length<=before&&result.reason==="edges")break;
     if(seed.length<=before&&pass>0)break;
@@ -374,13 +415,13 @@ function openCompact(ticket){
       }
       let checkpointAt=0;
       const result=await scanHistoryComplete({read,scroller,alive,wait,seed:source,progress:(n,snapshot)=>{
-        if(key&&location.href===page&&Date.now()-checkpointAt>=1500){checkpointAt=Date.now();transcriptCache.put(key,snapshot,{merge:true});}
+        if(key&&location.href===page&&Date.now()-checkpointAt>=1500){checkpointAt=Date.now();transcriptCache.put(key,snapshot,{merge:false});}
         if(present())status.textContent=n+" mesaj toplandı · Geçmiş taranıyor…";
       }});
-      if(conversationKey(location.href)===key&&key)transcriptCache.put(key,result.turns,{coverage:result.reason,attempted:true,merge:true});
+      const stored=conversationKey(location.href)===key&&key?transcriptCache.put(key,result.turns,{coverage:result.reason,attempted:true,merge:false}):null;
       if(!present())return;
-      source=transcriptCache.get(key)?.rows||(result.turns.length>=source.length||result.reason==="edges"?result.turns:source);
-      status.textContent=result.reason==="edges"?"Kaydırma alanının iki ucu tarandı. Sunucuda başka mesaj olup olmadığı doğrulanamaz.":result.reason==="stopped"?"Tarama durduruldu; toplanan bölüm kullanılabilir.":result.reason==="gap"?"Bazı mesaj aralıkları örtüşmedi; geçmiş eksik olabilir.":"Tarama sınırına ulaşıldı; geçmiş eksik olabilir.";
+      source=result.turns;
+      status.textContent=(result.reason==="edges"?"Kaydırma alanının iki ucu tarandı. Sunucuda başka mesaj olup olmadığı doğrulanamaz.":result.reason==="stopped"?"Tarama durduruldu; toplanan bölüm kullanılabilir.":result.reason==="gap"?"Bazı mesaj aralıkları örtüşmedi; geçmiş eksik olabilir.":"Tarama sınırına ulaşıldı; geçmiş eksik olabilir.")+(stored?.coverage==="limited"?" RAM sınırı aşıldı; bu ekranda tam toplanan metin var, kapatmadan kaydet.":"");
     }catch(_){if(present())status.textContent="Geçmiş taraması başarısız; önceden toplanan mesajlar korunuyor.";}
     finally{if(nativeClock&&location.href===page)window.__floatingHistoryClock("end",ticket,page).catch(()=>{});manualScanning=false;if(scroller.style)scroller.style.scrollBehavior=originalStyle||"";if(present()){scanning=false;save.disabled=false;prepare.disabled=false;history.textContent="Tüm geçmişi tara";calculate();}}
   });

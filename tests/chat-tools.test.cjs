@@ -155,3 +155,30 @@ test("manual scan keeps advancing with injected native clock across simulated mi
  wait:async ms=>{time+=ms;mini=true;},maxMillis:110000});
  assert.equal(result.reason,"edges");assert.equal(result.turns.length,40);assert.ok(backgroundReads>0);assert.equal(scroll.scrollTop,3200);
 });
+
+test("35 cached turns survive a sparse 31-turn remount",()=>{
+ const all=Array.from({length:35},(_,i)=>row(i));
+ const subset=all.filter((_,i)=>![4,10,20,30].includes(i));
+ const merged=mergeCached(all,subset);
+ assert.equal(merged.compatible,true);assert.deepEqual(merged.turns.map(t=>t.id),all.map(t=>t.id));
+ const cache=createTranscriptCache();cache.put("a",all,{coverage:"edges"});
+ cache.put("a",subset);assert.equal(cache.get("a").rows.length,35);
+});
+test("a second scan pass never drops earlier turns when DOM remounts sparsely",async()=>{
+ const all=Array.from({length:35},(_,i)=>row(i));
+ const sparse=all.filter((_,i)=>![4,10,20,30].includes(i));
+ let reads=0,time=0;const counts=[];
+ const scroll={scrollHeight:400,clientHeight:400,scrollTop:0};
+ const result=await scanHistoryComplete({read:()=>++reads===1?all:sparse,scroller:scroll,alive:()=>true,
+ progress:n=>counts.push(n),now:()=>time,wait:async ms=>{time+=ms;},seed:sparse});
+ assert.equal(result.turns.length,35);assert.deepEqual(result.turns.map(t=>t.id),all.map(t=>t.id));
+ assert.ok(counts.every((n,i)=>i===0||n>=counts[i-1]));
+});
+test("sparse windows fill internal gaps in chronological order and flag ambiguous regions",()=>{
+ const m=mergeTurns([row(1),row(3),row(5)],[row(1),row(2),row(3),row(4),row(5)],false);
+ assert.deepEqual(m.turns.map(t=>t.id),[1,2,3,4,5].map(i=>"message-"+i));
+ const ambiguous=mergeTurns([row(1),row(3),row(5)],[row(1),row(4),row(5)],false);
+ assert.equal(ambiguous.gap,true);assert.equal(ambiguous.turns.length,4);
+ const conflict=mergeTurns([row(1),row(2),row(3)],[row(3),row(1)],false);
+ assert.equal(conflict.gap,true);assert.equal(conflict.turns.length,3);
+});

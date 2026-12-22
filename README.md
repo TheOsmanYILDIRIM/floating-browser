@@ -107,3 +107,5 @@ The Compact panel follows the live visual viewport, including desktop scaling an
 
 ## Explicit history scan and finite aura bloom
 History is scanned only after the manual button is pressed. Compact may read the currently loaded messages when opened, and retains collected text in the existing temporary RAM cache. No automatic DOM capture or scroll is scheduled. The manual scan uses a bounded, native one-shot clock to avoid background JS timer throttling while the same WebView is minimized; no wake lock, extra WebView, or periodic scan is used. Aura transitions include a short initial highlight and smooth radial flow, then remain static. Real minimized WebView behavior and appearance require device verification.
+
+Manual scan snapshots now retain ordered stable-ID subsets across remounts and repeat passes. Ambiguous ordering is flagged as incomplete rather than silently claiming full history. The RAM cache remains bounded; the open export panel retains the collected result and warns if it cannot all be cached.
