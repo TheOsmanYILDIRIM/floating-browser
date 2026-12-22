@@ -61,6 +61,7 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
+import org.json.JSONArray
 import kotlin.math.roundToInt
 
 private class WindowOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistryOwner {
@@ -1456,7 +1457,7 @@ class BrowserService:Service() {
                 DownloadCenter.notice(this@BrowserService,"Görsel kaydedilemedi",e.message.orEmpty())
             }finally{bitmap?.recycle()}
         }
-        fun readRecentChats(done:(RecentChatSnapshot)->Unit){
+        internal fun readRecentChats(done:(RecentChatSnapshot)->Unit){
             val v=web;val url=v.url.orEmpty();val epoch=pageEpoch
             val empty=RecentChatSnapshot(sourceId=s.id)
             if(!attached||rendererUnresponsive||!chatHost(Uri.parse(url).host)){done(empty);return}
