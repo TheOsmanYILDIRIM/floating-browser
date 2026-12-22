@@ -29,6 +29,16 @@ class LibraryPolicyTest {
         assertFalse(LibraryPolicy.recordable("file:///data/private"))
         assertFalse(LibraryPolicy.recordable("https://user@example.com/"))
     }
+    @Test fun recentChatsKeepOnlyOriginalConversationRoutes(){
+        assertEquals("abc",recentChatKey("https://chatgpt.com/c/abc"))
+        assertEquals("abc",recentChatKey("https://chatgpt.com/g/g-p-project/c/abc"))
+        assertNull(recentChatKey("https://chatgpt.com/share/abc"))
+        assertNull(recentChatKey("https://chatgpt.com.evil.test/c/abc"))
+        assertNull(recentChatKey("https://chatgpt.com/c/abc?token=secret"))
+        val entries=listOf(RecentChat("Proje","https://chatgpt.com/g/g-p-project/c/abc"),RecentChat("Aynı","https://chatgpt.com/c/abc"),RecentChat("Diğer","https://chatgpt.com/c/def"))
+        assertEquals(2,recentChatRows(entries,"").size)
+        assertEquals("Proje",recentChatRows(entries,"proje").single().title)
+    }
     @Test fun archivePathIdValidated(){
         assertTrue(LibraryPolicy.validId("12345678-1234-1234-1234-123456789abc"))
         assertFalse(LibraryPolicy.validId("../secret"))

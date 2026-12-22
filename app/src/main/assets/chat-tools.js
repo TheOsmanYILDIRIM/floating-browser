@@ -330,7 +330,26 @@ function compactViewport(view,w,h){
     height:(valid(view?.height)?view.height:Math.max(1,h||1))*scale,
     inverse:1/scale};
 }
-if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,messageScroller,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete,compactViewport};return;}
+// Read only existing navigation links, never chat bodies or private endpoints.
+function recentChatLinks(doc,origin){
+  if(!/^https:\/\/(?:chatgpt\.com|chat\.openai\.com)$/.test(origin))return [];
+  const entries=new Map();
+  const anchors=doc.querySelectorAll('nav a[href],aside a[href],[data-testid="history"] a[href],[data-testid="sidebar"] a[href],#history a[href],#stage-slideover-sidebar a[href]');
+  for(const a of anchors){
+    let href=a.getAttribute("href")||"";
+    if(href.startsWith(origin+"/"))href=href.slice(origin.length);
+    const path=href.split(/[?#]/,1)[0];
+    const m=path.match(/^\/(?:g\/([A-Za-z0-9_-]+)\/)?c\/([A-Za-z0-9_-]+)\/?$/);
+    if(!m||m[2]==="new")continue;
+    const title=String(a.innerText||a.textContent||a.getAttribute("aria-label")||"").trim().replace(/\s+/g," ").slice(0,180);
+    if(!title)continue;
+    const item={title,url:origin+path};
+    if(!entries.has(m[2])&&entries.size<80)entries.set(m[2],item);
+    else if(m[1]&&entries.has(m[2])&&!entries.get(m[2]).url.includes("/g/"))entries.set(m[2],item);
+  }
+  return Array.from(entries.values());
+}
+if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,messageScroller,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete,compactViewport,recentChatLinks};return;}
 if(window!==window.top||window.__floatingChatTools||!["chatgpt.com","chat.openai.com"].includes(location.hostname))return;
 let panel=null,route="",generation=0,galleryTicket="";
 let textMemo=new WeakMap();
@@ -550,5 +569,5 @@ function openGallery(){
   for(const [k,label] of tabs){const b=button(label,()=>{type=k;limit=24;for(const c of filters.children)c.className="";b.className="primary";render();});if(k==="all")b.className="primary";filters.append(b);}
   scroll.append(grid,more);sheet.append(filters,scroll,status);render();
 }
-window.__floatingChatTools={open(which,ticket){if(which==="compact")openCompact(ticket);else if(which==="gallery"){galleryTicket=typeof ticket==="string"?ticket:"";openGallery();}},close,cacheTick,setMini,markDirty,onPhase};
+window.__floatingChatTools={recentChats:()=>recentChatLinks(document,location.origin),open(which,ticket){if(which==="compact")openCompact(ticket);else if(which==="gallery"){galleryTicket=typeof ticket==="string"?ticket:"";openGallery();}},close,cacheTick,setMini,markDirty,onPhase};
 })();

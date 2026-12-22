@@ -10,6 +10,9 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,6 +40,19 @@ internal fun newTabHistory(entries:List<LibraryEntry>,query:String,limit:Int=30)
         .distinctBy{it.url}.take(limit.coerceIn(0,LibraryPolicy.MAX_HISTORY)).toList()
 }
 
+internal fun recentChatKey(url:String):String?{
+    val u=runCatching{java.net.URI(url)}.getOrNull()?:return null
+    if(u.scheme!="https"||u.host !in setOf("chatgpt.com","chat.openai.com")||
+        u.rawUserInfo!=null||u.port !in listOf(-1,443)||!LibraryPolicy.recordable(url))return null
+    val match=Regex("^/(?:g/[A-Za-z0-9_-]+/)?c/([A-Za-z0-9_-]+)/?$").matchEntire(u.rawPath.orEmpty())?:return null
+    return match.groupValues[1].takeUnless{it=="new"}
+}
+internal data class RecentChat(val title:String,val url:String)
+internal data class RecentChatSnapshot(val rows:List<RecentChat> = emptyList(),val sourceId:String?=null)
+internal fun recentChatRows(entries:List<RecentChat>,query:String):List<RecentChat> =
+    entries.asSequence().filter{recentChatKey(it.url)!=null}
+        .filter{query.isBlank()||it.title.contains(query.trim(),true)||it.url.contains(query.trim(),true)}
+        .distinctBy{recentChatKey(it.url)}.take(80).toList()
 internal data class SessionCard(val session:Session,val preview:ImageBitmap?)
 private class ChooserOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistryOwner{
     private val life=LifecycleRegistry(this)
@@ -53,7 +69,9 @@ internal class SessionChooser(
     context:Context,private val wm:WindowManager,bounds:Rect,initial:List<SessionCard>,
     private val startShortcuts:Boolean,private val canAdd:()->Boolean,
     private val capture:(String)->ImageBitmap?,private val onDismiss:()->Unit,
-    private val onSelect:(String)->Unit,private val onRemove:(String)->Unit,private val onNew:(String)->Unit
+    private val onSelect:(String)->Unit,private val onRemove:(String)->Unit,private val onNew:(String)->Unit,
+    private val readChats:((RecentChatSnapshot)->Unit)->Unit,
+    private val onRecent:(String)->Unit,private val canOpenRecent:(String)->Boolean
 ){
     private val owner=ChooserOwner()
     private val cards=mutableStateListOf<SessionCard>().apply{addAll(initial)}
@@ -67,6 +85,15 @@ internal class SessionChooser(
     private var attached=false
     private var closed=false
     private var previewsLoaded=!startShortcuts
+    private var recentChats by mutableStateOf(RecentChatSnapshot())
+    private var chatsLoading by mutableStateOf(false)
+    private var chatRequest=0
+    private fun refreshChats(){
+        if(closed)return
+        val request=++chatRequest;chatsLoading=true
+        readChats{snapshot->if(!closed&&request==chatRequest){recentChats=snapshot;chatsLoading=false}}
+        root.postDelayed({if(!closed&&request==chatRequest&&chatsLoading){chatsLoading=false}},5000L)
+    }
     private val lp=WindowManager.LayoutParams(bounds.width().coerceAtLeast(1),bounds.height().coerceAtLeast(1),
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
@@ -97,55 +124,92 @@ internal class SessionChooser(
         var shortcuts by remember{mutableStateOf(startShortcuts)}
         var address by remember{mutableStateOf("")}
         var historyLimit by remember{mutableIntStateOf(30)}
+        var chatTab by remember{mutableStateOf(true)}
+        LaunchedEffect(shortcuts,chatTab){if(shortcuts&&chatTab)refreshChats()}
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.48f)).imePadding()){
             Box(Modifier.fillMaxSize().clickable(onClickLabel="Paneli kapat",onClick=onDismiss))
             val panelHeight=(maxHeight-24.dp).coerceAtLeast(1.dp)
             Surface(modifier=Modifier.align(if(shortcuts)Alignment.BottomCenter else Alignment.Center)
-                .padding(12.dp).widthIn(max=440.dp).fillMaxWidth().heightIn(max=panelHeight),
+                .padding(12.dp).widthIn(max=440.dp).fillMaxWidth().then(if(shortcuts)Modifier.height(panelHeight) else Modifier.heightIn(max=panelHeight)),
                 color=Panel,shape=RoundedCornerShape(24.dp),tonalElevation=4.dp){
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                Column(Modifier.then(if(shortcuts)Modifier.fillMaxHeight() else Modifier.verticalScroll(rememberScrollState())).padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                     Row(verticalAlignment=Alignment.CenterVertically){
                         Text(if(shortcuts)"Yeni sekme" else "Açık pencereler",fontSize=19.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
                         TextButton(onClick=onDismiss){Text("Kapat")}
                     }
                     if(shortcuts){
-                        if(!canAdd())Text("En fazla $MAX_LIVE_SESSIONS canlı pencere. Yeni sekme için birini kapat.",color=Muted,fontSize=12.sp)
-                        else{
-                            val defaults=listOf("ChatGPT" to "https://chatgpt.com/","Google" to "https://www.google.com/","GitHub" to "https://github.com/","Colab" to "https://colab.research.google.com/","Drive" to "https://drive.google.com/")
-                            val links=(PageLibrary.favorites.map{it.title to it.url}+defaults).distinctBy{it.second}.take(6)
-                            links.chunked(3).forEach{row->
-                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                                    row.forEach{(title,url)->
-                                        Surface(onClick={onNew(url)},modifier=Modifier.weight(1f),shape=RoundedCornerShape(14.dp),color=Ink){
-                                            Column(Modifier.padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                                                Text(title.take(1).uppercase(),color=Accent,fontSize=22.sp,fontWeight=FontWeight.Bold)
-                                                Text(title,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=11.sp)
+                        val defaults=listOf("ChatGPT" to "https://chatgpt.com/","Google" to "https://www.google.com/","GitHub" to "https://github.com/","Colab" to "https://colab.research.google.com/","Drive" to "https://drive.google.com/")
+                        val links=(PageLibrary.favorites.map{it.title to it.url}+defaults).distinctBy{it.second}
+                        if(panelHeight>=280.dp){
+                            LazyRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                items(links,key={it.second}){(title,url)->
+                                    Surface(onClick={onNew(url)},enabled=canAdd(),modifier=Modifier.width(100.dp),shape=RoundedCornerShape(12.dp),color=Ink){
+                                        Column(Modifier.padding(horizontal=8.dp,vertical=9.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                                            Text(title.take(1).uppercase(),color=Accent,fontSize=21.sp,fontWeight=FontWeight.Bold)
+                                            Text(title,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=11.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        OutlinedTextField(address,{address=it},singleLine=true,placeholder={Text("Adres, arama veya sohbet ara")},modifier=Modifier.fillMaxWidth(),
+                            enabled=canAdd()||chatTab,
+                            keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Go),
+                            keyboardActions=androidx.compose.foundation.text.KeyboardActions(onGo={if(address.isNotBlank()&&canAdd())onNew(normalizeUrl(address))}))
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            FilterChip(selected=chatTab,onClick={chatTab=true},label={Text("Son sohbetler",maxLines=1)},modifier=Modifier.weight(1f))
+                            FilterChip(selected=!chatTab,onClick={chatTab=false},label={Text("Geçmiş",maxLines=1)},modifier=Modifier.weight(1f))
+                        }
+                        if(!canAdd())Text("Pencere sınırı dolu; açık bir sohbeti seçebilirsin.",fontSize=11.sp,color=Muted)
+                        if(chatTab){
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                Text(if(chatsLoading)"Sohbetler okunuyor…" else "ChatGPT · "+recentChats.rows.size+" sohbet",fontSize=11.sp,color=Muted,modifier=Modifier.weight(1f))
+                                TextButton(onClick={refreshChats()},enabled=!chatsLoading,contentPadding=PaddingValues(horizontal=8.dp)){Text("Yenile",fontSize=12.sp)}
+                            }
+                            val chats=recentChatRows(recentChats.rows,address)
+                            key("recent"){
+                                LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                                    if(chats.isEmpty())item{
+                                        Text(when{
+                                            chatsLoading->"Mevcut ChatGPT penceresinden liste okunuyor."
+                                            recentChats.sourceId==null->"Açık ChatGPT penceresi bulunamadı."
+                                            recentChats.rows.isEmpty()->"ChatGPT geçmişi henüz yüklenmemiş. Web penceresinde yan menüyü açıp tekrar dene."
+                                            else->"Eşleşen sohbet yok."
+                                        },fontSize=12.sp,color=Muted,modifier=Modifier.padding(6.dp))
+                                    }
+                                    items(chats,key={recentChatKey(it.url)?:it.url}){entry->
+                                        Surface(onClick={onRecent(entry.url)},enabled=canOpenRecent(entry.url),modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(10.dp),color=Ink){
+                                            Row(Modifier.padding(horizontal=12.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
+                                                Text(entry.title,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
+                                                Text("›",fontSize=18.sp,color=Accent)
                                             }
                                         }
                                     }
-                                    repeat(3-row.size){Spacer(Modifier.weight(1f))}
+                                    if(recentChats.sourceId!=null)item{
+                                        TextButton(onClick={recentChats.sourceId?.let(onSelect)},modifier=Modifier.fillMaxWidth()){Text("ChatGPT penceresine git")}
+                                        Text("Liste web sayfasında yüklenmiş sohbetlerden alınır; Android uygulamasındaki yeni sohbetler için web geçmişini güncelle.",fontSize=11.sp,color=Muted,modifier=Modifier.padding(horizontal=6.dp))
+                                    }
                                 }
                             }
-                            OutlinedTextField(address,{address=it},singleLine=true,label={Text("Adres veya arama")},modifier=Modifier.fillMaxWidth(),
-                                keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Go),
-                                keyboardActions=androidx.compose.foundation.text.KeyboardActions(onGo={if(address.isNotBlank())onNew(normalizeUrl(address))}))
-                            Button(onClick={onNew(normalizeUrl(address))},enabled=address.isNotBlank(),modifier=Modifier.fillMaxWidth()){Text("Aç")}
-                        }
-                        TextButton(onClick={loadPreviews();shortcuts=false},modifier=Modifier.fillMaxWidth()){Text("Açık pencereler · ${cards.size}")}
-                        HorizontalDivider(color=Muted.copy(alpha=.25f))
-                        Text("Geçmiş",fontSize=15.sp,fontWeight=FontWeight.SemiBold)
-                        val history=newTabHistory(PageLibrary.history,address,historyLimit)
-                        if(history.isEmpty())Text(if(address.isBlank())"Henüz ziyaret yok." else "Eşleşen geçmiş yok.",fontSize=12.sp,color=Muted)
-                        history.forEach{entry->
-                            Surface(onClick={onNew(entry.url)},enabled=canAdd(),modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(10.dp),color=Ink){
-                                Column(Modifier.padding(horizontal=12.dp,vertical=9.dp)){
-                                    Text(entry.title,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                                    Text(android.net.Uri.parse(entry.url).host.orEmpty(),fontSize=11.sp,color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }else{
+                            val history=newTabHistory(PageLibrary.history,address,historyLimit)
+                            key("history"){
+                                LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                                    if(history.isEmpty())item{Text(if(address.isBlank())"Henüz ziyaret yok." else "Eşleşen geçmiş yok.",fontSize=12.sp,color=Muted)}
+                                    items(history,key={it.url}){entry->
+                                        Surface(onClick={onNew(entry.url)},enabled=canAdd(),modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(10.dp),color=Ink){
+                                            Column(Modifier.padding(horizontal=12.dp,vertical=9.dp)){
+                                                Text(entry.title,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                                Text(android.net.Uri.parse(entry.url).host.orEmpty(),fontSize=11.sp,color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                    if(history.size==historyLimit&&historyLimit<LibraryPolicy.MAX_HISTORY)item{
+                                        TextButton(onClick={historyLimit=(historyLimit+30).coerceAtMost(LibraryPolicy.MAX_HISTORY)},modifier=Modifier.fillMaxWidth()){Text("Daha fazla geçmiş")}
+                                    }
                                 }
                             }
                         }
-                        if(history.size==historyLimit&&historyLimit<LibraryPolicy.MAX_HISTORY)
-                            TextButton(onClick={historyLimit=(historyLimit+30).coerceAtMost(LibraryPolicy.MAX_HISTORY)},modifier=Modifier.fillMaxWidth()){Text("Daha fazla geçmiş")}
                     }else{
                         cards.chunked(2).forEach{row->
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){

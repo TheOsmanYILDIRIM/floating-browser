@@ -1,5 +1,5 @@
 const test=require("node:test"),assert=require("node:assert/strict");
-const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete,compactViewport}=require("../app/src/main/assets/chat-tools.js");
+const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete,compactViewport,recentChatLinks}=require("../app/src/main/assets/chat-tools.js");
 test("Turkish Unicode tokens and local estimate",()=>{assert.deepEqual(words("İSTANBUL, ışık ve şehir!"),["istanbul","ışık","şehir"]);assert.ok(estimate("şğü")>=1);});
 test("keeps user instructions, recent answers and technical facts exactly",()=>{
  const old=Array.from({length:32},(_,i)=>"Bu eski açıklama şehir görselleri ve taş yüzeylerin genel görünümüne odaklanır. "+["Görsel uyum renk dengesi sağlar.","Yüzey görünümü doğal kalır.","Yerleşim biçimleri farklılaşır."][i%3]).join("\n\n");
@@ -214,4 +214,26 @@ test("jittering height at an already reached edge does not restart the scan fore
  let time=0;const scroll={scrollHeight:400,clientHeight:400,scrollTop:0};
  const result=await scanHistoryComplete({read:()=>[row(1)],scroller:scroll,alive:()=>true,progress:()=>{},now:()=>time,wait:async ms=>{time+=ms;scroll.scrollHeight=scroll.scrollHeight===400?401:400;}});
  assert.equal(result.turns.length,1);assert.ok(result.steps<40);
+});
+
+test("recent chats read only original sidebar links, dedupe and retain project routes",()=>{
+ const links=[
+  new FakeElement({href:"/c/first?token=discard"},"First"),
+  new FakeElement({href:"/g/g-p-project/c/first"},"First in project"),
+  new FakeElement({href:"https://chatgpt.com/c/second"},"Second"),
+  new FakeElement({href:"/share/third"},"Shared"),
+  new FakeElement({href:"https://evil.test/c/other"},"External"),
+  new FakeElement({href:"/c/new"},"New"),
+  new FakeElement({href:"/c/empty"},"")
+ ];
+ let selector="";
+ const result=recentChatLinks({querySelectorAll:s=>{selector=s;return links;}},"https://chatgpt.com");
+ assert.ok(selector.includes("nav a[href]"));
+ assert.deepEqual(result,[{title:"First in project",url:"https://chatgpt.com/g/g-p-project/c/first"},{title:"Second",url:"https://chatgpt.com/c/second"}]);
+ assert.deepEqual(recentChatLinks({querySelectorAll:()=>links},"https://evil.test"),[]);
+});
+test("recent chat list stays bounded and preserves sidebar order",()=>{
+ const links=Array.from({length:100},(_,i)=>new FakeElement({href:"/c/id-"+i},"Title "+i));
+ const rows=recentChatLinks({querySelectorAll:()=>links},"https://chatgpt.com");
+ assert.equal(rows.length,80);assert.equal(rows[0].title,"Title 0");assert.equal(rows[79].title,"Title 79");
 });
