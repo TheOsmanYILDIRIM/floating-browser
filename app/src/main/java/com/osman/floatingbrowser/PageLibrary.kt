@@ -54,7 +54,26 @@ object LibraryPolicy {
     fun validId(id:String)=id.matches(Regex("[a-f0-9-]{36}"))
 }
 data class LibraryEntry(val id:String,val url:String,val title:String,val time:Long)
+internal fun cleanShortcutName(name:String):String = name.trim().take(80)
 object PageLibrary {
+    // User labels are independent of webpage titles and apply to built-in links too.
+    private val shortcutNames=mutableStateMapOf<String,String>()
+    private const val SHORTCUT_NAMES="shortcut_names"
+    fun shortcutName(url:String,fallback:String):String=shortcutNames[url]?:fallback
+    fun renameShortcut(c:Context,url:String,name:String):Boolean{
+        load(c)
+        if(!LibraryPolicy.recordable(url))return false
+        val label=cleanShortcutName(name)
+        if(label.isEmpty())shortcutNames.remove(url)
+        else{
+            if(url !in shortcutNames&&shortcutNames.size>=LibraryPolicy.MAX_FAVORITES+5)return false
+            shortcutNames[url]=label
+        }
+        val data=JSONObject()
+        shortcutNames.forEach{(k,v)->data.put(k,v)}
+        prefs(c).edit().putString(SHORTCUT_NAMES,data.toString()).apply()
+        return true
+    }
     val favorites=mutableStateListOf<LibraryEntry>()
     val history=mutableStateListOf<LibraryEntry>()
     val archives=mutableStateListOf<LibraryEntry>()
@@ -76,6 +95,14 @@ object PageLibrary {
         }
         read("favorites",favorites,LibraryPolicy.MAX_FAVORITES);read("history",history,LibraryPolicy.MAX_HISTORY)
         read("archives",archives,LibraryPolicy.MAX_ARCHIVES)
+        runCatching{
+            val names=JSONObject(prefs(c).getString(SHORTCUT_NAMES,"{}")?:"{}")
+            val keys=names.keys()
+            while(keys.hasNext()&&shortcutNames.size<LibraryPolicy.MAX_FAVORITES+5){
+                val url=keys.next();val label=cleanShortcutName(names.optString(url))
+                if(LibraryPolicy.recordable(url)&&label.isNotEmpty())shortcutNames[url]=label
+            }
+        }
     }
     private fun persist(c:Context,key:String,entries:List<LibraryEntry>){
         val a=JSONArray()

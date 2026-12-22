@@ -39,6 +39,11 @@ class LibraryPolicyTest {
         assertEquals(2,recentChatRows(entries,"").size)
         assertEquals("Proje",recentChatRows(entries,"proje").single().title)
     }
+    @Test fun shortcutNamesAreTrimmedAndBounded(){
+        assertEquals("Benim sohbetim",cleanShortcutName("  Benim sohbetim  "))
+        assertEquals("",cleanShortcutName("  "))
+        assertEquals(80,cleanShortcutName("x".repeat(200)).length)
+    }
     @Test fun archivePathIdValidated(){
         assertTrue(LibraryPolicy.validId("12345678-1234-1234-1234-123456789abc"))
         assertFalse(LibraryPolicy.validId("../secret"))

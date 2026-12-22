@@ -32,8 +32,8 @@ class AppearanceTest {
     @Test fun compactChromeRemovesDedicatedMoveButton(){
         val floating=CompactToolbar.actions(Mode.FLOAT)
         val full=CompactToolbar.actions(Mode.FULL)
-        assertEquals(listOf("Geri","Küçült","Büyüt","Menü"),floating.map{it.label})
-        assertEquals(listOf("Geri","Oturum","Küçült","Yüzen","Menü"),full.map{it.label})
+        assertEquals(listOf("Geri","Büyüt","Küçült","Menü"),floating.map{it.label})
+        assertEquals(listOf("Geri","Oturum","Yüzen","Küçült","Menü"),full.map{it.label})
         assertEquals(50,CompactToolbar.HEIGHT)
         assertEquals(4,floating.distinct().size);assertEquals(5,full.distinct().size)
     }

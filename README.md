@@ -114,3 +114,6 @@ Mixed-ID and transient positional DOM snapshots are merged using stable ID ancho
 
 ## New-tab recent chats
 The new-tab chooser has a single horizontal shortcut row, IME Go instead of a separate Open button, and independent lazy lists for Recent chats and History. Recent chats is the default tab; it reads original conversation links (including project routes) from the already-mounted ChatGPT navigation in the most recently used existing ChatGPT WebView. No private endpoint, extra WebView, background polling, reload or public sharing is used. Refresh re-reads the mounted list; if it is stale or absent, open the existing ChatGPT window and refresh its own history. Selecting a conversation already open reuses that window. The list is bounded to 80 links and held only while the chooser is open. Actual account synchronization and visual behavior require device verification.
+
+## Shortcut labels and compact chrome
+New tab → Düzenle → tap a shortcut → Kaydet (or Sıfırla) renames built-in or favorite shortcuts locally. Custom labels remain independent from webpage-title updates. The expand/float control now precedes minimize in both expanded toolbar modes. The standalone chat gallery and its capture bridge are removed; normal downloads and Media / ekler remain available.

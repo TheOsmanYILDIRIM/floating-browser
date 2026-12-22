@@ -66,7 +66,7 @@ private class ChooserOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistry
 
 /** One transient native overlay. Existing WebViews remain attached and untouched. */
 internal class SessionChooser(
-    context:Context,private val wm:WindowManager,bounds:Rect,initial:List<SessionCard>,
+    private val context:Context,private val wm:WindowManager,bounds:Rect,initial:List<SessionCard>,
     private val startShortcuts:Boolean,private val canAdd:()->Boolean,
     private val capture:(String)->ImageBitmap?,private val onDismiss:()->Unit,
     private val onSelect:(String)->Unit,private val onRemove:(String)->Unit,private val onNew:(String)->Unit,
@@ -125,6 +125,10 @@ internal class SessionChooser(
         var address by remember{mutableStateOf("")}
         var historyLimit by remember{mutableIntStateOf(30)}
         var chatTab by remember{mutableStateOf(true)}
+        var editingNames by remember{mutableStateOf(false)}
+        var renameUrl by remember{mutableStateOf<String?>(null)}
+        var renameText by remember{mutableStateOf("")}
+        var renameError by remember{mutableStateOf(false)}
         LaunchedEffect(shortcuts,chatTab){if(shortcuts&&chatTab)refreshChats()}
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.48f)).imePadding()){
             Box(Modifier.fillMaxSize().clickable(onClickLabel="Paneli kapat",onClick=onDismiss))
@@ -135,33 +139,55 @@ internal class SessionChooser(
                 Column(Modifier.then(if(shortcuts)Modifier.fillMaxHeight() else Modifier.verticalScroll(rememberScrollState())).padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                     Row(verticalAlignment=Alignment.CenterVertically){
                         Text(if(shortcuts)"Yeni sekme" else "Açık pencereler",fontSize=19.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
+                        if(shortcuts&&(panelHeight>=280.dp||editingNames))TextButton(onClick={editingNames=!editingNames;renameUrl=null;renameError=false},contentPadding=PaddingValues(horizontal=6.dp)){Text(if(editingNames)"Bitti" else "Düzenle",fontSize=12.sp)}
                         TextButton(onClick=onDismiss){Text("Kapat")}
                     }
                     if(shortcuts){
                         val defaults=listOf("ChatGPT" to "https://chatgpt.com/","Google" to "https://www.google.com/","GitHub" to "https://github.com/","Colab" to "https://colab.research.google.com/","Drive" to "https://drive.google.com/")
                         val links=(PageLibrary.favorites.map{it.title to it.url}+defaults).distinctBy{it.second}
-                        if(panelHeight>=280.dp){
+                        if(panelHeight>=280.dp||editingNames&&renameUrl==null){
                             LazyRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                                 items(links,key={it.second}){(title,url)->
-                                    Surface(onClick={onNew(url)},enabled=canAdd(),modifier=Modifier.width(100.dp),shape=RoundedCornerShape(12.dp),color=Ink){
+                                    val label=PageLibrary.shortcutName(url,title)
+                                    Surface(onClick={if(editingNames){renameUrl=url;renameText=label;renameError=false}else onNew(url)},enabled=editingNames||canAdd(),modifier=Modifier.width(100.dp),shape=RoundedCornerShape(12.dp),color=if(editingNames&&renameUrl==url)Accent.copy(alpha=.22f) else Ink){
                                         Column(Modifier.padding(horizontal=8.dp,vertical=9.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                                            Text(title.take(1).uppercase(),color=Accent,fontSize=21.sp,fontWeight=FontWeight.Bold)
-                                            Text(title,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=11.sp)
+                                            Text(if(editingNames)"✎" else label.take(1).uppercase(),color=Accent,fontSize=21.sp,fontWeight=FontWeight.Bold)
+                                            Text(label,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=11.sp)
                                         }
                                     }
                                 }
                             }
                         }
+                        if(editingNames){
+                            val selected=renameUrl
+                            if(selected==null)Text("Adını değiştirmek istediğin kısayola dokun.",color=Muted,fontSize=12.sp)
+                            else{
+                                fun saveName(name:String){
+                                    if(PageLibrary.renameShortcut(context,selected,name)){renameUrl=null;renameError=false}
+                                    else renameError=true
+                                }
+                                OutlinedTextField(renameText,{renameText=it.take(80);renameError=false},singleLine=true,label={Text("Kısayol adı")},isError=renameError,modifier=Modifier.fillMaxWidth(),
+                                    keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Done),
+                                    keyboardActions=androidx.compose.foundation.text.KeyboardActions(onDone={if(renameText.isNotBlank())saveName(renameText)}))
+                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
+                                    TextButton(onClick={saveName("")}){Text("Sıfırla")}
+                                    TextButton(onClick={renameUrl=null;renameError=false}){Text("İptal")}
+                                    TextButton(onClick={saveName(renameText)},enabled=renameText.isNotBlank()){Text("Kaydet")}
+                                }
+                                if(renameError)Text("Ad kaydedilemedi.",fontSize=11.sp,color=Muted)
+                            }
+                        }else{
                         OutlinedTextField(address,{address=it},singleLine=true,placeholder={Text("Adres, arama veya sohbet ara")},modifier=Modifier.fillMaxWidth(),
                             enabled=canAdd()||chatTab,
                             keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Go),
                             keyboardActions=androidx.compose.foundation.text.KeyboardActions(onGo={if(address.isNotBlank()&&canAdd())onNew(normalizeUrl(address))}))
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        }
+                        if(!editingNames)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                             FilterChip(selected=chatTab,onClick={chatTab=true},label={Text("Son sohbetler",maxLines=1)},modifier=Modifier.weight(1f))
                             FilterChip(selected=!chatTab,onClick={chatTab=false},label={Text("Geçmiş",maxLines=1)},modifier=Modifier.weight(1f))
                         }
-                        if(!canAdd())Text("Pencere sınırı dolu; açık bir sohbeti seçebilirsin.",fontSize=11.sp,color=Muted)
-                        if(chatTab){
+                        if(!canAdd()&&!editingNames)Text("Pencere sınırı dolu; açık bir sohbeti seçebilirsin.",fontSize=11.sp,color=Muted)
+                        if(editingNames){Spacer(Modifier.weight(1f))}else if(chatTab){
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                                 Text(if(chatsLoading)"Sohbetler okunuyor…" else "ChatGPT · "+recentChats.rows.size+" sohbet",fontSize=11.sp,color=Muted,modifier=Modifier.weight(1f))
                                 TextButton(onClick={refreshChats()},enabled=!chatsLoading,contentPadding=PaddingValues(horizontal=8.dp)){Text("Yenile",fontSize=12.sp)}
