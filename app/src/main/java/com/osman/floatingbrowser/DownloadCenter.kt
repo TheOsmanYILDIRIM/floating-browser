@@ -289,9 +289,9 @@ internal class DownloadBar(private val c:Context,private val wm:WindowManager,pr
             DownloadPhase.DONE->tr("✓ İndirildi · ${DownloadCenter.bytes(r.bytes)}","✓ Downloaded · ${DownloadCenter.bytes(r.bytes)}")
             DownloadPhase.FAILED->tr("! İndirme başarısız","! Download failed")
             DownloadPhase.CANCELLED->tr("× İptal edildi","× Cancelled")
-            else->r.phase.label
+            else->ui(r.phase.label)
         }
-        view.contentDescription=tr("İndirmeler: ","Downloads: ")+r.phase.label+", "+r.name
+        view.contentDescription=tr("İndirmeler: ","Downloads: ")+ui(r.phase.label)+", "+r.name
         val b=bounds();lp.y=b.top+dp(4)
         // Right gravity offsets relative to the physical right edge.
         lp.x=dp(10)

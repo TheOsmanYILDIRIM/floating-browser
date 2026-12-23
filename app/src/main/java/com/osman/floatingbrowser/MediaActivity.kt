@@ -162,7 +162,7 @@ class MediaActivity:Activity(){
         fun updateFilters(){
             filters.removeAllViews()
             for(name in listOf("Tümü","Görseller","Videolar","Ses")){
-                val chip=button(name){mediaFilter=name;listSignature="";updateFilters();renderRows()}
+                val chip=button(ui(name)){mediaFilter=name;listSignature="";updateFilters();renderRows()}
                 if(name==mediaFilter)chip.background=rounded(0xFF6651B9.toInt())
                 filters.addView(chip,LinearLayout.LayoutParams(-2,dp(44)).apply{marginEnd=dp(6)})
             }

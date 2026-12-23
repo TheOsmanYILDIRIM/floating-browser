@@ -19,7 +19,17 @@ class AppearanceTest {
         assertEquals(.95f,clamped.height,.001f);assertEquals(.45f,clamped.opacity,.001f)
         assertEquals(Position(0f,1f),clamped.floating)
     }
-    @Test fun cleanTitle(){assertEquals("TAMU",miniTitle("TAMU - ChatGPT"));assertEquals("ChatGPT",miniTitle("ChatGPT"));assertEquals("Tarayıcı",miniTitle(" "))}
+    @Test fun cleanTitle(){
+        val previous=java.util.Locale.getDefault()
+        try{
+            assertEquals("TAMU",miniTitle("TAMU - ChatGPT"))
+            assertEquals("ChatGPT",miniTitle("ChatGPT"))
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+            assertEquals("Tarayıcı",miniTitle(" "))
+            java.util.Locale.setDefault(java.util.Locale.US)
+            assertEquals("Browser",miniTitle(" "))
+        }finally{java.util.Locale.setDefault(previous)}
+    }
     @Test fun oneHandLayoutDefaultsToBottom(){assertTrue(WindowAppearance().bottomBar)}
     @Test fun pinchKeepsFocusAndBoundsPan(){
         val zoom=MediaTransform().zoom(2f,30f,-20f)
@@ -49,10 +59,19 @@ class AppearanceTest {
         assertEquals(0f to 0f,g.move(107f,218f))
     }
     @Test fun miniLabelsKeepGenerationAndCompletionDistinct(){
-        assertEquals("Üretiyor",miniPhaseText(Phase.BUSY))
-        assertEquals("Hazır",miniPhaseText(Phase.READY))
-        assertEquals("Boşta",miniPhaseText(Phase.IDLE))
-        assertEquals("Belirsiz",miniPhaseText(Phase.UNKNOWN))
+        val previous=java.util.Locale.getDefault()
+        try{
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+            assertEquals("Üretiyor",miniPhaseText(Phase.BUSY))
+            assertEquals("Hazır",miniPhaseText(Phase.READY))
+            assertEquals("Boşta",miniPhaseText(Phase.IDLE))
+            assertEquals("Belirsiz",miniPhaseText(Phase.UNKNOWN))
+            java.util.Locale.setDefault(java.util.Locale.US)
+            assertEquals("Generating",miniPhaseText(Phase.BUSY))
+            assertEquals("Ready",miniPhaseText(Phase.READY))
+            assertEquals("Idle",miniPhaseText(Phase.IDLE))
+            assertEquals("Unknown",miniPhaseText(Phase.UNKNOWN))
+        }finally{java.util.Locale.setDefault(previous)}
     }
     @Test fun recoveryKeepsCurrentOrSavedConversation(){
         val saved="https://chatgpt.com/c/saved"
