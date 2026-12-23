@@ -39,6 +39,15 @@ class LibraryPolicyTest {
         assertEquals(2,recentChatRows(entries,"").size)
         assertEquals("Proje",recentChatRows(entries,"proje").single().title)
     }
+    @Test fun localRecentChatFallbackNeverIncludesNonConversationOrSharedLinks(){
+        val history=listOf(
+            LibraryEntry("1","https://chatgpt.com/c/abc","A",100L),
+            LibraryEntry("2","https://chatgpt.com/g/g-p-project/c/abc","Duplicate",90L),
+            LibraryEntry("3","https://chatgpt.com/share/abc","Shared",80L),
+            LibraryEntry("4","https://example.com/c/other","Other",70L),
+            LibraryEntry("5","https://chatgpt.com/c/def","D",60L))
+        assertEquals(listOf("A","D"),localRecentChats(history).map{it.title})
+    }
     @Test fun shortcutNamesAreTrimmedAndBounded(){
         assertEquals("Benim sohbetim",cleanShortcutName("  Benim sohbetim  "))
         assertEquals("",cleanShortcutName("  "))

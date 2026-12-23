@@ -26,6 +26,10 @@ Open the latest successful **ARM64 release** workflow and download the `floating
 | Workspace | Save all sessions and exit; restore URLs and window settings later. |
 | Appearance | Page zoom, window size, opacity, native dark WebView theme, Turkish and English UI selected from device language. |
 
+## Recent ChatGPT conversations
+
+The new-tab chooser opens one temporary, normal ChatGPT homepage using the existing WebView sign-in to read recently loaded account-history links. It does not reload live chats or call private APIs. Refresh repeats the bounded read on demand. Locally visited chats are shown separately when the account list is unavailable, and the normal web history remains accessible for searching older chats. The temporary WebView is destroyed on completion, timeout or closing the chooser. Actual site markup and account synchronization remain device-dependent.
+
 ## Privacy and limitations
 
 Web pages run in Android System WebView. Chat tools read loaded page content and may scroll to load older messages. Compact mode only replaces exact repeated paragraphs. No private ChatGPT API, cloud transcript storage or public share link is required. A scan cannot guarantee complete server-side history. Restoring sessions does not preserve live JavaScript or unsent drafts. Authentication, CORS, WebView features and Android restrictions can affect downloads, media permissions and login.

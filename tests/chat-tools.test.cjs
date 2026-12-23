@@ -1,5 +1,5 @@
 const test=require("node:test"),assert=require("node:assert/strict");
-const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete,compactViewport,recentChatLinks}=require("../app/src/main/assets/chat-tools.js");
+const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete,compactViewport,recentChatLinks,openRecentSidebar}=require("../app/src/main/assets/chat-tools.js");
 test("Turkish Unicode tokens and local estimate",()=>{assert.deepEqual(words("İSTANBUL, ışık ve şehir!"),["istanbul","ışık","şehir"]);assert.ok(estimate("şğü")>=1);});
 test("keeps user instructions, recent answers and technical facts exactly",()=>{
  const old=Array.from({length:32},(_,i)=>"Bu eski açıklama şehir görselleri ve taş yüzeylerin genel görünümüne odaklanır. "+["Görsel uyum renk dengesi sağlar.","Yüzey görünümü doğal kalır.","Yerleşim biçimleri farklılaşır."][i%3]).join("\n\n");
@@ -236,4 +236,20 @@ test("recent chat list stays bounded and preserves sidebar order",()=>{
  const links=Array.from({length:100},(_,i)=>new FakeElement({href:"/c/id-"+i},"Title "+i));
  const rows=recentChatLinks({querySelectorAll:()=>links},"https://chatgpt.com");
  assert.equal(rows.length,80);assert.equal(rows[0].title,"Title 0");assert.equal(rows[79].title,"Title 79");
+});
+
+test("history reader recognizes modern navigation roles and title attributes",()=>{
+ let selector="";
+ const rows=recentChatLinks({querySelectorAll:s=>{selector=s;return [new FakeElement({href:"/c/abc",title:"Named conversation"},"")]}},"https://chatgpt.com");
+ assert.ok(selector.includes('[role="navigation"]'));assert.ok(selector.includes('a[data-testid^="history-item"]'));
+ assert.deepEqual(rows,[{title:"Named conversation",url:"https://chatgpt.com/c/abc"}]);
+});
+test("history reader opens only known sidebar controls and never toggles an expanded one",()=>{
+ let clicks=0;const button={getAttribute:()=>null,click:()=>clicks++,disabled:false};
+ assert.equal(openRecentSidebar({querySelector:s=>s==='button[data-testid="open-sidebar-button"]'?button:null}),true);
+ assert.equal(clicks,1);
+ button.getAttribute=()=> "true";
+ assert.equal(openRecentSidebar({querySelector:()=>button}),false);
+ assert.equal(clicks,1);
+ assert.equal(openRecentSidebar({querySelector:()=>null}),false);
 });

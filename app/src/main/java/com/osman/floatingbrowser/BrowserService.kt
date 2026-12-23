@@ -109,11 +109,10 @@ class BrowserService:Service() {
             onSelect={id->closeSessionChooser();selectWindow(id)},
             onRemove={id->windows[id]?.let{remove(it)}},
             onNew={url->closeSessionChooser();add(Session(start=url))},
-            readChats={done->
-                val source=recent().firstNotNullOfOrNull{session->
-                    windows[session.id]?.takeIf{chatHost(Uri.parse(it.s.url).host)}
-                }
-                if(source==null)done(RecentChatSnapshot()) else source.readRecentChats(done)
+            localChats={
+                val source=recent().firstOrNull{chatHost(Uri.parse(it.url).host)}
+                val opened=recent().map{RecentChat(it.title,it.url)}
+                RecentChatSnapshot(recentChatRows(opened+localRecentChats(PageLibrary.history),""),source?.id)
             },
             onRecent={url->
                 if(recentChatKey(url)!=null){
@@ -1449,23 +1448,6 @@ class BrowserService:Service() {
                 }
             }
             call(args("begin").put("total",item.text.length)){result->if(result=="OK")next(0)else finish(result)}
-        }
-        internal fun readRecentChats(done:(RecentChatSnapshot)->Unit){
-            val v=web;val url=v.url.orEmpty();val epoch=pageEpoch
-            val empty=RecentChatSnapshot(sourceId=s.id)
-            if(!attached||rendererUnresponsive||!chatHost(Uri.parse(url).host)){done(empty);return}
-            v.evaluateJavascript("window.__floatingChatTools ? window.__floatingChatTools.recentChats() : null"){raw->
-                if(!attached||web!==v||pageEpoch!=epoch||v.url!=url){done(empty);return@evaluateJavascript}
-                val rows=runCatching{
-                    val array=JSONArray(raw?:"[]")
-                    (0 until minOf(array.length(),80)).mapNotNull{i->
-                        val entry=array.optJSONObject(i)?:return@mapNotNull null
-                        val link=entry.optString("url");val title=entry.optString("title").trim().take(180)
-                        if(recentChatKey(link)==null||title.isBlank())null else RecentChat(title,link)
-                    }
-                }.getOrDefault(emptyList())
-                done(RecentChatSnapshot(recentChatRows(rows,""),s.id))
-            }
         }
         fun capturePreview():androidx.compose.ui.graphics.ImageBitmap? {
             val w=pageViewport.width;val h=pageViewport.height

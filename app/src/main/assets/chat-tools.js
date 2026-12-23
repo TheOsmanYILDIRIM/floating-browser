@@ -334,22 +334,31 @@ function compactViewport(view,w,h){
 function recentChatLinks(doc,origin){
   if(!/^https:\/\/(?:chatgpt\.com|chat\.openai\.com)$/.test(origin))return [];
   const entries=new Map();
-  const anchors=doc.querySelectorAll('nav a[href],aside a[href],[data-testid="history"] a[href],[data-testid="sidebar"] a[href],#history a[href],#stage-slideover-sidebar a[href]');
+  const anchors=doc.querySelectorAll('nav a[href],aside a[href],[role="navigation"] a[href],[data-testid="history"] a[href],[data-testid="sidebar"] a[href],#history a[href],#stage-slideover-sidebar a[href],a[data-testid^="history-item"],a[data-testid^="conversation-link"],[data-testid^="history-item"] a[href]');
   for(const a of anchors){
+    if(entries.size>=80)break;
     let href=a.getAttribute("href")||"";
     if(href.startsWith(origin+"/"))href=href.slice(origin.length);
     const path=href.split(/[?#]/,1)[0];
     const m=path.match(/^\/(?:g\/([A-Za-z0-9_-]+)\/)?c\/([A-Za-z0-9_-]+)\/?$/);
     if(!m||m[2]==="new")continue;
-    const title=String(a.innerText||a.textContent||a.getAttribute("aria-label")||"").trim().replace(/\s+/g," ").slice(0,180);
+    const title=String(a.getAttribute("title")||a.innerText||a.textContent||a.getAttribute("aria-label")||"").trim().replace(/\s+/g," ").slice(0,180);
     if(!title)continue;
     const item={title,url:origin+path};
-    if(!entries.has(m[2])&&entries.size<80)entries.set(m[2],item);
-    else if(m[1]&&entries.has(m[2])&&!entries.get(m[2]).url.includes("/g/"))entries.set(m[2],item);
+    if(!entries.has(m[2])||m[1]&&!entries.get(m[2]).url.includes("/g/"))entries.set(m[2],item);
   }
   return Array.from(entries.values());
 }
-if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,messageScroller,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete,compactViewport,recentChatLinks};return;}
+// Called only on a disposable history page, never on the user's live chat.
+function openRecentSidebar(doc){
+  const selectors=['button[data-testid="open-sidebar-button"]','button[data-testid="open-sidebar"]','button[aria-label="Open sidebar"]','button[aria-label="Open history"]','button[aria-label="Kenar çubuğunu aç"]','button[aria-label="Kenar çubuğunu açın"]'];
+  for(const selector of selectors){
+    const button=doc.querySelector(selector);
+    if(button&&button.getAttribute("aria-expanded")!=="true"&&!button.disabled){button.click();return true;}
+  }
+  return false;
+}
+if(typeof module==="object"&&module.exports){module.exports={words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,messageScroller,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete,compactViewport,recentChatLinks,openRecentSidebar};return;}
 if(window!==window.top||window.__floatingChatTools||!["chatgpt.com","chat.openai.com"].includes(location.hostname))return;
 let panel=null,route="",generation=0;
 let textMemo=new WeakMap();
@@ -493,5 +502,5 @@ function openCompact(ticket,turkish=true){
   }).catch(()=>{});
   status.textContent=cached?.coverage==="edges"?local("Önbellek: kaydırma alanının iki ucu tarandı; sunucudaki bütünlük garanti edilmez.","Cache: both scroll edges scanned; server completeness is not guaranteed."):cached?.coverage==="limited"?local("Önbellek boyut sınırına ulaştı; son tam mesajlar tutuluyor.","Cache limit reached; latest complete messages retained."):source.length?local("Geçmiş yalnız Tüm geçmişi tara ile yüklenir. Başlatılan tarama ikon modunda da sürer.","History loads only when you scan it. A started scan continues in mini mode."):local("Yüklenmiş sohbet mesajı bulunamadı; geçmişi taramayı deneyebilirsin.","No loaded messages found; try scanning history.");
 }
-window.__floatingChatTools={recentChats:()=>recentChatLinks(document,location.origin),open(which,ticket,turkish=true){if(which==="compact")openCompact(ticket,turkish);},close,cacheTick,setMini,markDirty,onPhase};
+window.__floatingChatTools={recentChats:()=>recentChatLinks(document,location.origin),openRecentSidebar:()=>openRecentSidebar(document),open(which,ticket,turkish=true){if(which==="compact")openCompact(ticket,turkish);},close,cacheTick,setMini,markDirty,onPhase};
 })();
