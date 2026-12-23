@@ -87,7 +87,7 @@ object DownloadCenter {
                 var phase=runCatching{DownloadPhase.valueOf(o.optString("phase"))}.getOrDefault(DownloadPhase.FAILED)
                 if(phase.active&&dm==null)phase=DownloadPhase.FAILED
                 rows.add(DownloadRow(o.optString("id"),o.optString("name"),o.optString("mime"),phase,o.optLong("bytes"),o.optLong("total",-1),
-                    if(phase==DownloadPhase.FAILED&&o.optString("phase")=="RUNNING")"Oturum kapandı" else o.optString("detail"),
+                    if(phase==DownloadPhase.FAILED&&o.optString("phase")=="RUNNING")tr("Oturum kapandı","Session closed") else o.optString("detail"),
                     o.optString("uri").ifBlank{null},dm,o.optString("media").ifBlank{null},o.optString("diagnostic")))
             }
         }
@@ -168,9 +168,9 @@ object DownloadCenter {
                     if(completed)dm.getUriForDownloadedFile(r.dm) to DownloadPhase.DONE
                     else {dm.remove(r.dm);null to DownloadPhase.CANCELLED}
                 }
-                handler.post{outcome.onSuccess{update(app,id,it.second,uri=it.first)}.onFailure{update(app,id,DownloadPhase.FAILED,"İptal edilemedi")}}
+                handler.post{outcome.onSuccess{update(app,id,it.second,uri=it.first)}.onFailure{update(app,id,DownloadPhase.FAILED,tr("İptal edilemedi","Could not cancel"))}}
             }
-        }else callbacks[id]?.invoke()?:update(c,id,DownloadPhase.FAILED,"Oturum artık açık değil")
+        }else callbacks[id]?.invoke()?:update(c,id,DownloadPhase.FAILED,tr("Oturum artık açık değil","Session is no longer open"))
     }
     fun forget(c:Context,id:String){
         load(c);val r=rows.firstOrNull{it.id==id}?:return
@@ -189,14 +189,14 @@ object DownloadCenter {
                 val dm=app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                 val result=targets.mapNotNull{r->runCatching{
                     dm.query(DownloadManager.Query().setFilterById(r.dm!!))?.use{cur->
-                        if(!cur.moveToFirst())return@use r.copy(phase=DownloadPhase.FAILED,detail="Dosya bulunamadı")
+                        if(!cur.moveToFirst())return@use r.copy(phase=DownloadPhase.FAILED,detail=tr("Dosya bulunamadı","File not found"))
                         val status=cur.getInt(cur.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
                         val bytes=cur.getLong(cur.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
                         val total=cur.getLong(cur.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
                         val phase=when(status){DownloadManager.STATUS_SUCCESSFUL->DownloadPhase.DONE;DownloadManager.STATUS_FAILED->DownloadPhase.FAILED;else->DownloadPhase.RUNNING}
                         val uri=if(phase==DownloadPhase.DONE)dm.getUriForDownloadedFile(r.dm)?.toString()else null
-                        val detail=when(status){DownloadManager.STATUS_FAILED->"Android indirme hatası: "+cur.getInt(cur.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
-                            DownloadManager.STATUS_PAUSED->"Bağlantı bekleniyor";DownloadManager.STATUS_PENDING->"Sırada";else->""}
+                        val detail=when(status){DownloadManager.STATUS_FAILED->tr("Android indirme hatası: ","Android download error: ")+cur.getInt(cur.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                            DownloadManager.STATUS_PAUSED->tr("Bağlantı bekleniyor","Waiting for connection");DownloadManager.STATUS_PENDING->tr("Sırada","Queued");else->""}
                         r.copy(phase=phase,bytes=bytes.coerceAtLeast(0),total=total,uri=uri,detail=detail)
                     }
                 }.getOrNull()}
@@ -224,12 +224,12 @@ object DownloadCenter {
             }
         }
         val uri=r.uri?.let{Uri.parse(it)}?:r.dm?.let{(c.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).getUriForDownloadedFile(it)}
-        if(uri==null){Toast.makeText(c,"Dosya bulunamadı.",Toast.LENGTH_SHORT).show();return}
-        if(uri.scheme!="content"){Toast.makeText(c,"Dosya İndirilenler klasöründe.",Toast.LENGTH_SHORT).show();return}
+        if(uri==null){Toast.makeText(c,tr("Dosya bulunamadı.","File not found."),Toast.LENGTH_SHORT).show();return}
+        if(uri.scheme!="content"){Toast.makeText(c,tr("Dosya İndirilenler klasöründe.","File is in Downloads."),Toast.LENGTH_SHORT).show();return}
         runCatching{
             c.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,r.mime.ifBlank{"application/octet-stream"})
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or if(c is android.app.Activity)0 else Intent.FLAG_ACTIVITY_NEW_TASK))
-        }.onFailure{Toast.makeText(c,"Bu dosya için uygun uygulama yok.",Toast.LENGTH_SHORT).show()}
+        }.onFailure{Toast.makeText(c,tr("Bu dosya için uygun uygulama yok.","No app can open this file."),Toast.LENGTH_SHORT).show()}
     }
     fun bytes(n:Long):String=when{
         n<0->"?"
@@ -284,14 +284,14 @@ internal class DownloadBar(private val c:Context,private val wm:WindowManager,pr
         if(attached&&shownKey!=key)detach()
         val color=when(r.phase){DownloadPhase.RUNNING,DownloadPhase.CANCELLING->0xFF334E7D;DownloadPhase.DONE->0xFF276247;DownloadPhase.FAILED->0xFF803D3D;DownloadPhase.CANCELLED->0xFF555961}
         view.background=GradientDrawable().apply{setColor(color.toInt());cornerRadius=dp(16).toFloat()}
-        val progress=if(r.phase==DownloadPhase.CANCELLING)"İptal…" else r.fraction?.let{"%${(it*100).toInt()}"}?:DownloadCenter.bytes(r.bytes)
+        val progress=if(r.phase==DownloadPhase.CANCELLING)tr("İptal…","Cancel…") else r.fraction?.let{"%${(it*100).toInt()}"}?:DownloadCenter.bytes(r.bytes)
         view.text=if(r.phase.active)"↓ ${if(active.size>1)"${active.size} · " else ""}$progress" else when(r.phase){
             DownloadPhase.DONE->"✓ İndirildi · ${DownloadCenter.bytes(r.bytes)}"
-            DownloadPhase.FAILED->"! İndirme başarısız"
-            DownloadPhase.CANCELLED->"× İptal edildi"
+            DownloadPhase.FAILED->tr("! İndirme başarısız","! Download failed")
+            DownloadPhase.CANCELLED->tr("× İptal edildi","× Cancelled")
             else->r.phase.label
         }
-        view.contentDescription="İndirmeler: "+r.phase.label+", "+r.name
+        view.contentDescription=tr("İndirmeler: ","Downloads: ")+r.phase.label+", "+r.name
         val b=bounds();lp.y=b.top+dp(4)
         // Right gravity offsets relative to the physical right edge.
         lp.x=dp(10)
@@ -325,16 +325,16 @@ class DownloadActivity:ComponentActivity(){
                 Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(16.dp)){
                     Row(verticalAlignment=Alignment.CenterVertically){
                         TextButton(onClick={finish()}){Text("‹")}
-                        Text("İndirmeler",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
-                        TextButton(onClick={MediaHistory.open(this@DownloadActivity)}){Text("Medya")}
+                        Text(ui("İndirmeler"),style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
+                        TextButton(onClick={MediaHistory.open(this@DownloadActivity)}){Text(ui("Medya"))}
                     }
                     Text("${all.count{it.phase.active}} aktif · ${all.count{it.phase==DownloadPhase.DONE}} tamamlanan",color=Muted,fontSize=13.sp)
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(query,{query=it},singleLine=true,placeholder={Text("Dosyalarda ara")},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp))
+                    OutlinedTextField(query,{query=it},singleLine=true,placeholder={Text(tr("Dosyalarda ara","Search files"))},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp))
                     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                        listOf("Tümü","Aktif","Tamamlanan","Hatalı").forEach{tab->FilterChip(selected=filter==tab,onClick={filter=tab},label={Text(tab)})}
+                        listOf("Tümü","Aktif","Tamamlanan","Hatalı").forEach{tab->FilterChip(selected=filter==tab,onClick={filter=tab},label={Text(ui(tab))})}
                     }
-                    if(visible.isEmpty())Text("Bu bölümde indirme yok.",color=Muted,modifier=Modifier.padding(12.dp))
+                    if(visible.isEmpty())Text(tr("Bu bölümde indirme yok.","No downloads in this section."),color=Muted,modifier=Modifier.padding(12.dp))
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
                         items(visible,key={it.id}){r->
                             Surface(shape=RoundedCornerShape(14.dp),color=Panel){
@@ -342,11 +342,11 @@ class DownloadActivity:ComponentActivity(){
                                     Row(verticalAlignment=Alignment.CenterVertically){
                                         Column(Modifier.weight(1f)){
                                             Text(r.name,maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=14.sp,fontWeight=FontWeight.Medium)
-                                            Text(r.phase.label+" · "+DownloadCenter.bytes(r.bytes)+(if(r.total>0)" / "+DownloadCenter.bytes(r.total)else ""),
+                                            Text(ui(r.phase.label)+" · "+DownloadCenter.bytes(r.bytes)+(if(r.total>0)" / "+DownloadCenter.bytes(r.total)else ""),
                                                 color=when(r.phase){DownloadPhase.DONE->Color(0xFF6DE1B5);DownloadPhase.FAILED->Color(0xFFFF8189);else->Accent},fontSize=12.sp)
                                         }
-                                        if(r.phase==DownloadPhase.RUNNING)TextButton(onClick={DownloadCenter.cancel(this@DownloadActivity,r.id)}){Text("İptal")}
-                                        if(r.phase==DownloadPhase.DONE)TextButton(onClick={DownloadCenter.openFile(this@DownloadActivity,r)}){Text("Aç")}
+                                        if(r.phase==DownloadPhase.RUNNING)TextButton(onClick={DownloadCenter.cancel(this@DownloadActivity,r.id)}){Text(tr("İptal","Cancel"))}
+                                        if(r.phase==DownloadPhase.DONE)TextButton(onClick={DownloadCenter.openFile(this@DownloadActivity,r)}){Text(tr("Aç","Open"))}
                                         if(!r.phase.active)TextButton(onClick={DownloadCenter.forget(this@DownloadActivity,r.id)}){Text("×")}
                                     }
                                     if(r.phase.active){val fraction=r.fraction
@@ -356,7 +356,7 @@ class DownloadActivity:ComponentActivity(){
                                     if(r.detail.isNotBlank())Text(r.detail,fontSize=11.sp,color=Color.Gray)
                                     if(r.diagnostic.isNotBlank()){
                                         var expanded by remember(r.id){mutableStateOf(r.phase==DownloadPhase.FAILED)}
-                                        TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Tanılamayı gizle" else "İndirme tanılama ›",fontSize=12.sp)}
+                                        TextButton(onClick={expanded=!expanded}){Text(if(expanded)tr("Tanılamayı gizle","Hide diagnostics") else tr("İndirme tanılama ›","Download diagnostics ›"),fontSize=12.sp)}
                                         if(expanded)Text(r.diagnostic,fontSize=11.sp,color=Muted)
                                     }
                                 }
@@ -364,9 +364,9 @@ class DownloadActivity:ComponentActivity(){
                         }
                     }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        TextButton(onClick={finish()}){Text("‹ Geri")}
-                        Text("× yalnızca kayıt siler; dosya kalır.",color=Muted,fontSize=11.sp,modifier=Modifier.weight(1f))
-                        TextButton(onClick={MediaHistory.open(this@DownloadActivity)}){Text("Medya ›")}
+                        TextButton(onClick={finish()}){Text(tr("‹ Geri","‹ Back"))}
+                        Text(tr("× yalnızca kayıt siler; dosya kalır.","× removes only the entry; the file stays."),color=Muted,fontSize=11.sp,modifier=Modifier.weight(1f))
+                        TextButton(onClick={MediaHistory.open(this@DownloadActivity)}){Text(tr("Medya ›","Media ›"))}
                     }
                 }
             }

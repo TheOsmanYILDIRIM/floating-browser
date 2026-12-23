@@ -47,7 +47,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
     private fun userCancel(id:String){
         runCatching{cancelWeb(id)}
         if(!io.isShutdown)runCatching{io.execute{
-            finish(id,DownloadPhase.CANCELLED,"Kullanıcı iptal etti")
+            finish(id,DownloadPhase.CANCELLED,tr("Kullanıcı iptal etti","Cancelled by user"))
         }}
     }
     private val io=java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -58,7 +58,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
             if(!io.isShutdown)runCatching{io.execute{
                 val now=android.os.SystemClock.elapsedRealtime()
                 active.filterValues{now-it.lastActivity>10*60*1000L}.keys.toList().forEach{id->
-                    finish(id,DownloadPhase.FAILED,"10 dakika boyunca veri gelmedi")
+                    finish(id,DownloadPhase.FAILED,tr("10 dakika boyunca veri gelmedi","No data received for 10 minutes"))
                 }
             }}
         },60,60,java.util.concurrent.TimeUnit.SECONDS)
@@ -83,12 +83,12 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
             }
         }
         runCatching{io.execute{val ok=message(o,binary);main.post{runCatching{reply(ok)}}}}.onFailure{
-            DownloadCenter.update(c,key(id),DownloadPhase.FAILED,"İndirme servisi kapandı");reply(false)
+            DownloadCenter.update(c,key(id),DownloadPhase.FAILED,tr("İndirme servisi kapandı","Download service closed"));reply(false)
         }
     }
     companion object {
         fun exportArchive(c:Context,file:File,title:String){
-            val transfer=Downloads(c,{DownloadCenter.notice(c,"Sayfa dışa aktarma",it)})
+            val transfer=Downloads(c,{DownloadCenter.notice(c,tr("Sayfa dışa aktarma","Page export"),it)})
             transfer.localArchive(file,DownloadProtocol.archiveName(title))
         }
     }
@@ -103,7 +103,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
             try{
                 if(cancelled.get()){state(id,DownloadPhase.CANCELLED,"İptal edildi");return@execute}
                 val expected=file.length()
-                require(file.isFile&&expected in 1..LibraryPolicy.MAX_ARCHIVE_BYTES){"Kayıtlı dosya geçersiz"}
+                require(file.isFile&&expected in 1..LibraryPolicy.MAX_ARCHIVE_BYTES){tr("Kayıtlı dosya geçersiz","Invalid archive file")}
                 file.inputStream().use{input->
                     if(!message(JSONObject().put("kind","begin").put("id",id).put("name",name).put("mime",mime),null))return@execute
                     if(!message(JSONObject().put("kind","meta").put("id",id).put("mime",mime).put("expected",expected),null))return@execute
@@ -124,7 +124,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                 if(active.containsKey(id))finish(id,DownloadPhase.FAILED,e.message.orEmpty())
                 else state(id,DownloadPhase.FAILED,e.message.orEmpty())
             }finally{close()}
-        }}.onFailure{close();DownloadCenter.update(c,key(id),DownloadPhase.FAILED,"Dışa aktarma başlatılamadı")}
+        }}.onFailure{close();DownloadCenter.update(c,key(id),DownloadPhase.FAILED,tr("Dışa aktarma başlatılamadı","Could not start export"))}
     }
     fun http(url:String,ua:String?,disposition:String?,mime:String?) {
         runCatching {
@@ -139,7 +139,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
             val id=(c.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(r)
             val media=MediaHistory.add(c,name,mime.orEmpty(),null,id)
             DownloadCenter.system(c,id,name,mime.orEmpty(),media)
-        }.onFailure{DownloadCenter.notice(c,"İndirme başlatılamadı",it.message.orEmpty())}
+        }.onFailure{DownloadCenter.notice(c,tr("İndirme başlatılamadı","Could not start download"),it.message.orEmpty())}
     }
     private fun safe(name:String)=name.replace(Regex("[^\\p{L}\\p{N}._() -]"),"_").trim('.',' ').take(120).ifBlank{"download.bin"}
     private fun message(o:JSONObject,binary:ByteArray?):Boolean {
@@ -153,8 +153,8 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                         val uri=c.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply{
                             put(MediaStore.Downloads.DISPLAY_NAME,name);put(MediaStore.Downloads.MIME_TYPE,mime)
                             put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);put(MediaStore.Downloads.IS_PENDING,1)
-                        })?:error("Dosya oluşturulamadı")
-                        val out=try{c.contentResolver.openOutputStream(uri)?.buffered(256*1024)?:error("Dosya açılamadı")}
+                        })?:error(tr("Dosya oluşturulamadı","Could not create file"))
+                        val out=try{c.contentResolver.openOutputStream(uri)?.buffered(256*1024)?:error(tr("Dosya açılamadı","Could not open file"))}
                             catch(e:Exception){c.contentResolver.delete(uri,null,null);throw e}
                         active[id]=Transfer(uri,null,out,name,mime,o.optBoolean("preview"))
                     } else {
@@ -168,7 +168,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                     observe(t,o)
                 }
                 "meta" -> {
-                    val t=active[id]?:error("Geçersiz aktarım")
+                    val t=active[id]?:error(tr("Geçersiz aktarım","Invalid transfer"))
                     val mime=o.optString("mime").substringBefore(';').trim().take(120)
                     if(mime.matches(Regex("[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+"))){
                         t.mime=mime
@@ -179,22 +179,22 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                     state(id,DownloadPhase.RUNNING,bytes=t.count,total=t.expected)
                 }
                 "restart" -> {
-                    val t=active[id]?:error("Geçersiz aktarım")
+                    val t=active[id]?:error(tr("Geçersiz aktarım","Invalid transfer"))
                     t.output.close()
-                    t.output=(if(t.uri!=null)c.contentResolver.openOutputStream(t.uri,"wt")?:error("Dosya açılamadı")
+                    t.output=(if(t.uri!=null)c.contentResolver.openOutputStream(t.uri,"wt")?:error(tr("Dosya açılamadı","Could not open file"))
                         else t.file!!.outputStream()).buffered(256*1024)
                     t.count=0;t.expected=-1;t.lastActivity=android.os.SystemClock.elapsedRealtime()
-                    state(id,DownloadPhase.RUNNING,"Yeniden deneniyor",0,-1)
+                    state(id,DownloadPhase.RUNNING,tr("Yeniden deneniyor","Retrying"),0,-1)
                 }
                 "chunk" -> {
-                    val t=active[id]?:error("Geçersiz aktarım")
+                    val t=active[id]?:error(tr("Geçersiz aktarım","Invalid transfer"))
                     val data=binary?:run{
-                        val b=o.getString("data");require(b.length<=DownloadProtocol.MAX_BASE64){"Parça çok büyük"}
+                        val b=o.getString("data");require(b.length<=DownloadProtocol.MAX_BASE64){tr("Parça çok büyük","Chunk too large")}
                         Base64.decode(b,Base64.DEFAULT)
                     }
-                    require(DownloadProtocol.validChunk(t.count,o.optLong("offset",-1),data.size)){"Dosya parça sırası geçersiz"}
-                    require(binary!=null||data.size<=DownloadProtocol.LEGACY_CHUNK_BYTES){"Eski aktarım parçası çok büyük"}
-                    require(t.expected<0||data.size.toLong()<=t.expected-t.count){"Dosya boyutu aşıldı"}
+                    require(DownloadProtocol.validChunk(t.count,o.optLong("offset",-1),data.size)){tr("Dosya parça sırası geçersiz","Invalid chunk sequence")}
+                    require(binary!=null||data.size<=DownloadProtocol.LEGACY_CHUNK_BYTES){tr("Eski aktarım parçası çok büyük","Legacy transfer chunk too large")}
+                    require(t.expected<0||data.size.toLong()<=t.expected-t.count){tr("Dosya boyutu aşıldı","File size exceeded")}
                     t.output.write(data);t.count+=data.size;t.writtenTotal+=data.size;t.lastActivity=android.os.SystemClock.elapsedRealtime()
                     if(t.lastActivity-t.lastReport>=400L){
                         t.lastReport=t.lastActivity
@@ -202,12 +202,12 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                     }
                 }
                 "end" -> {
-                    val t=active[id]?:error("Geçersiz aktarım")
+                    val t=active[id]?:error(tr("Geçersiz aktarım","Invalid transfer"))
                     observe(t,o)
                     require(DownloadProtocol.complete(t.count,o.optLong("total",-1),t.expected)&&
-                        t.expected==o.optLong("expected",-1)){"Dosya boyutu uyuşmuyor"}
+                        t.expected==o.optLong("expected",-1)){tr("Dosya boyutu uyuşmuyor","File size mismatch")}
                     t.output.close()
-                    t.uri?.let{require(c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)},null,null)>0){"Dosya yayınlanamadı"}}
+                    t.uri?.let{require(c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)},null,null)>0){tr("Dosya yayınlanamadı","Could not publish file")}}
                     t.diag.stage="done"
                     val snapshot=diagnostic(t)
                     active.remove(id)
@@ -223,20 +223,20 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                     finish(id,if(o.optString("reason")=="cancelled")DownloadPhase.CANCELLED else DownloadPhase.FAILED,
                         if(o.optString("reason")=="cancelled")"İptal edildi" else DownloadProtocol.errorLabel(o.optString("reason")))
                 }
-                else -> error("Bilinmeyen aktarım")
+                else -> error(tr("Bilinmeyen aktarım","Unknown transfer"))
             }
             true
         }.getOrElse{
             if(active.containsKey(id)){
                 active[id]?.diag?.stage="write"
-                finish(id,DownloadPhase.FAILED,"Dosya kaydedilemedi: "+it.message.orEmpty())
-            }else if(o.optString("kind")=="begin")state(id,DownloadPhase.FAILED,"Dosya kaydedilemedi: "+it.message.orEmpty())
+                finish(id,DownloadPhase.FAILED,tr("Dosya kaydedilemedi: ","Could not save file: ")+it.message.orEmpty())
+            }else if(o.optString("kind")=="begin")state(id,DownloadPhase.FAILED,tr("Dosya kaydedilemedi: ","Could not save file: ")+it.message.orEmpty())
             false
         }
     }
     private fun cancel(id:String){active.remove(id)?.let{t->runCatching{t.output.close()};t.uri?.let{runCatching{c.contentResolver.delete(it,null,null)}};t.file?.delete()}}
     fun cancelAll(){if(!io.isShutdown)runCatching{io.execute{active.keys.toList().forEach{id->
-        finish(id,DownloadPhase.FAILED,"Kaynak sayfa kapandı veya değişti")
+        finish(id,DownloadPhase.FAILED,tr("Kaynak sayfa kapandı veya değişti","Source page closed or changed"))
     }}}}
     fun close(){watchdog.shutdownNow();cancelAll();io.shutdown()}
 }
@@ -260,12 +260,12 @@ internal class DownloadDiagnostics {
     }
     fun describe(uidRx:Long,deviceRx:Long,written:Long,writtenTotal:Long,seconds:Long):String {
         val name=when(stage){
-            "headers"->"HTTP yanıtı bekleniyor";"response"->"HTTP yanıtı geldi";"body"->"WebView veri okuyor"
-            "bridge"->"Köprü onayı bekleniyor";"range"->"Kısmi yanıt bekleniyor";"retry"->"Yeniden deneniyor"
-            "finalizing"->"Dosya tamamlanıyor";"done"->"Tamamlandı";"write"->"Dosya yazma hatası";else->"Bilinmiyor"
+            "headers"->tr("HTTP yanıtı bekleniyor","Waiting for HTTP response");"response"->tr("HTTP yanıtı geldi","HTTP response received");"body"->tr("WebView veri okuyor","WebView reading data")
+            "bridge"->tr("Köprü onayı bekleniyor","Waiting for bridge acknowledgment");"range"->tr("Kısmi yanıt bekleniyor","Waiting for partial response");"retry"->tr("Yeniden deneniyor","Retrying")
+            "finalizing"->tr("Dosya tamamlanıyor","Finalizing file");"done"->"Tamamlandı";"write"->tr("Dosya yazma hatası","File write error");else->tr("Bilinmiyor","Unknown")
         }
         val route=when(source){
-            "blob-direct"->"Yerel Blob (doğrudan)";"blob-url"->"Geçici Blob bağlantısı";"data"->"Data URL";"https"->"HTTPS";"local-snapshot"->"Yerel ekran pikselleri";"local-archive"->"Yerel sayfa arşivi";else->"Bilinmiyor"
+            "blob-direct"->tr("Yerel Blob (doğrudan)","Local Blob (direct)");"blob-url"->tr("Geçici Blob bağlantısı","Temporary Blob URL");"data"->"Data URL";"https"->"HTTPS";"local-snapshot"->tr("Yerel ekran pikselleri","Local screen pixels");"local-archive"->tr("Yerel sayfa arşivi","Local page archive");else->tr("Bilinmiyor","Unknown")
         }
         return "$route · $name · ${seconds}s · İstek: $requests · HTTP: ${if(httpStatus==0)"—" else httpStatus}\n"+
             "Ağ RX (uygulama UID, yaklaşık): ${DownloadCenter.bytes(uidRx)} · Cihaz toplam RX: ${DownloadCenter.bytes(deviceRx)}\n"+
@@ -321,18 +321,18 @@ object DownloadProtocol {
     fun validChunk(count:Long,offset:Long,size:Int)=count>=0&&offset==count&&size in 1..CHUNK_BYTES&&count<=Long.MAX_VALUE-size
     fun complete(count:Long,total:Long,expected:Long)=count>=0&&count==total&&(expected==-1L||expected==count)
     fun errorLabel(reason:String)=when{
-        reason=="transfer timeout"->"Dosya aktarımında zaman aşımı."
-        reason=="transfer rejected"->"Dosya yazma işlemi reddedildi."
-        reason=="size mismatch"->"İndirilen veri eksik."
-        reason=="cross-origin"->"Bu dosya adresine erişilemiyor."
-        reason=="network timeout"->"Sunucudan 60 saniye boyunca veri gelmedi."
-        reason=="unexpected response"->"Dosya yerine bir web sayfası döndü. Bağlantıyı yenileyip tekrar deneyin."
-        reason=="blob unavailable"->"Geçici dosya bağlantısı geçersiz veya bu belgeye ait değil."
-        reason=="blob read failure"->"Yerel Blob verisi okunamadı."
-        reason=="network headers"->"Dosya yanıtı alınamadı (ağ, bağlantı süresi veya CORS)."
-        reason=="network body"->"Dosya verisi gelirken ağ bağlantısı kesildi."
-        reason=="network"->"Ağ bağlantısı veya dosya bağlantısı kesildi."
+        reason=="transfer timeout"->tr("Dosya aktarımında zaman aşımı.","File transfer timed out.")
+        reason=="transfer rejected"->tr("Dosya yazma işlemi reddedildi.","File write rejected.")
+        reason=="size mismatch"->tr("İndirilen veri eksik.","Downloaded data is incomplete.")
+        reason=="cross-origin"->tr("Bu dosya adresine erişilemiyor.","File URL is inaccessible.")
+        reason=="network timeout"->tr("Sunucudan 60 saniye boyunca veri gelmedi.","No data received from server for 60 seconds.")
+        reason=="unexpected response"->tr("Dosya yerine bir web sayfası döndü. Bağlantıyı yenileyip tekrar deneyin.","A web page was returned instead of a file. Refresh the link and retry.")
+        reason=="blob unavailable"->tr("Geçici dosya bağlantısı geçersiz veya bu belgeye ait değil.","Temporary file URL is invalid or belongs to another document.")
+        reason=="blob read failure"->tr("Yerel Blob verisi okunamadı.","Could not read local Blob data.")
+        reason=="network headers"->tr("Dosya yanıtı alınamadı (ağ, bağlantı süresi veya CORS).","No file response (network, timeout or CORS).")
+        reason=="network body"->tr("Dosya verisi gelirken ağ bağlantısı kesildi.","Network disconnected during file transfer.")
+        reason=="network"->tr("Ağ bağlantısı veya dosya bağlantısı kesildi.","Network or file connection interrupted.")
         reason.matches(Regex("HTTP [1-5][0-9]{2}"))->reason
-        else->"Dosya aktarımı tamamlanamadı."
+        else->tr("Dosya aktarımı tamamlanamadı.","File transfer could not finish.")
     }
 }

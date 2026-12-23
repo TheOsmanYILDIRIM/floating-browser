@@ -82,8 +82,8 @@ object Picker {
             main.post{
                 if(matches(id)&&batch.isFailure){
                     android.util.Log.w("FloatingBrowser","Upload staging failed: "+batch.exceptionOrNull()?.javaClass?.simpleName)
-                    Toast.makeText(app,if(batch.exceptionOrNull() is UploadLimitException)"Dosya sınırı: 20 dosya, toplam 512 MB."
-                        else "Seçilen dosya okunamadı. Başka bir dosya veya sağlayıcı dene.",Toast.LENGTH_LONG).show()
+                    Toast.makeText(app,if(batch.exceptionOrNull() is UploadLimitException)tr("Dosya sınırı: 20 dosya, toplam 512 MB.","File limit: 20 files, 512 MB total.")
+                        else tr("Seçilen dosya okunamadı. Başka bir dosya veya sağlayıcı dene.","Could not read selected file. Try another file or provider."),Toast.LENGTH_LONG).show()
                 }
                 finish(id,batch.getOrNull())
             }
@@ -166,7 +166,7 @@ class PickerActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         if(!Picker.bindUi(ticket,close)){finish();return}
-        setContentView(TextView(this).apply{text="Dosyalar hazırlanıyor…";gravity=Gravity.CENTER;textSize=16f})
+        setContentView(TextView(this).apply{text=tr("Dosyalar hazırlanıyor…","Preparing files…");gravity=Gravity.CENTER;textSize=16f})
         if(savedInstanceState==null){
             val types=UploadPolicy.mimeTypes(intent.getStringArrayExtra("types")?:emptyArray())
             fun selection(action:String)=Intent(action).addCategory(Intent.CATEGORY_OPENABLE)
@@ -177,7 +177,7 @@ class PickerActivity:ComponentActivity(){
                 }
             runCatching{picker.launch(selection(Intent.ACTION_OPEN_DOCUMENT))}.onFailure{
                 runCatching{picker.launch(selection(Intent.ACTION_GET_CONTENT))}.onFailure{
-                    Toast.makeText(this,"Dosya seçici bulunamadı.",Toast.LENGTH_LONG).show()
+                    Toast.makeText(this,tr("Dosya seçici bulunamadı.","No file picker available."),Toast.LENGTH_LONG).show()
                     Picker.finish(ticket,null)
                 }
             }

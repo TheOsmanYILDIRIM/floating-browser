@@ -145,7 +145,7 @@ class BrowserService:Service() {
             onAttachment={index->target.previewAttachment(reply,index)},
             onSend={message,done->target.sendQuickReply(reply,message,done)})
         replyPopup=popup;replyPopupId=id
-        if(!popup.show()){closeReplyPopup();Toast.makeText(this,"Yanıt penceresi açılamadı.",Toast.LENGTH_SHORT).show()}
+        if(!popup.show()){closeReplyPopup();Toast.makeText(this,tr("Yanıt penceresi açılamadı.","Could not open reply window."),Toast.LENGTH_SHORT).show()}
         else downloadBar?.raise()
     }
     private fun openDockSession(id:String){
@@ -209,7 +209,7 @@ class BrowserService:Service() {
         DownloadCenter.load(this)
         downloadBar=DownloadBar(overlayContext,wm,{bounds()},{!shuttingDown&&MediaPermissionFlow.current==null&&!Picker.active},{showDownloads()})
         val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(NotificationChannel("live","Canlı tarayıcı",NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel("live",tr("Canlı tarayıcı","Live browser"),NotificationManager.IMPORTANCE_LOW))
         notifyForeground()
     }
     private fun notifyForeground(){
@@ -217,12 +217,12 @@ class BrowserService:Service() {
         val stop=PendingIntent.getService(this,1,Intent(this,BrowserService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val media=mediaSessions.values.fold(0){acc,value->acc or value}
         val allowed=buildList {
-            if(media and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE!=0)add("Mikrofon")
-            if(media and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA!=0)add("Kamera")
+            if(media and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE!=0)add(tr("Mikrofon","Microphone"))
+            if(media and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA!=0)add(tr("Kamera","Camera"))
         }
-        val summary="Canlı oturumlar: "+windows.size+if(allowed.isEmpty())"" else " · "+allowed.joinToString(" / ")+" izinli"
+        val summary=tr("Canlı oturumlar: ","Live sessions: ")+windows.size+if(allowed.isEmpty())"" else " · "+allowed.joinToString(" / ")+tr(" izinli"," allowed")
         val n=Notification.Builder(this,"live").setContentTitle("Floating Browser").setContentText(summary)
-            .setSmallIcon(com.osman.floatingbrowser.R.drawable.ic_float).setContentIntent(pi).setOngoing(true).addAction(Notification.Action.Builder(null,"Kapat",stop).build()).build()
+            .setSmallIcon(com.osman.floatingbrowser.R.drawable.ic_float).setContentIntent(pi).setOngoing(true).addAction(Notification.Action.Builder(null,tr("Kapat","Close"),stop).build()).build()
         // Never implicitly start every manifest-declared foreground-service type.
         val types=(if(Build.VERSION.SDK_INT>=34)ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0) or
             (if(Build.VERSION.SDK_INT>=30)media else 0)
@@ -255,7 +255,7 @@ class BrowserService:Service() {
     private fun saveAndCloseApplication():Boolean{
         if(shuttingDown)return true
         if(!BrowserState.saveAndClearWorkspace(this)){
-            Toast.makeText(this,"Oturum kaydedilemedi; uygulama açık bırakıldı.",Toast.LENGTH_LONG).show()
+            Toast.makeText(this,tr("Oturum kaydedilemedi; uygulama açık bırakıldı.","Could not save workspace; the app remains open."),Toast.LENGTH_LONG).show()
             return false
         }
         shuttingDown=true
@@ -294,7 +294,7 @@ class BrowserService:Service() {
             if(!restoring)selectWindow(s.id)
             BrowserState.store(this);notifyForeground();refreshDock();w
         }catch(e:Exception){
-            windows.remove(s.id);BrowserState.sessions.remove(s);w.dispose();refreshDock();Toast.makeText(this,"Pencere açılamadı",Toast.LENGTH_SHORT).show();null}
+            windows.remove(s.id);BrowserState.sessions.remove(s);w.dispose();refreshDock();Toast.makeText(this,tr("Pencere açılamadı","Could not open window"),Toast.LENGTH_SHORT).show();null}
     }
     private fun remove(w:BrowserWindow){if(replyPopupId==w.s.id)closeReplyPopup();sessionChooser?.removeCard(w.s.id);windows.remove(w.s.id);BrowserState.sessions.remove(w.s);w.dispose();BrowserState.store(this)
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
@@ -460,8 +460,8 @@ class BrowserService:Service() {
             val ticket=java.util.UUID.randomUUID().toString()
             previewTicket=ticket;previewUntil=SystemClock.elapsedRealtime()+15000L
             web.evaluateJavascript("window.__floatingPreviewAttachment && window.__floatingPreviewAttachment("+JSONObject.quote(reply.url)+","+reply.revision+","+index+","+JSONObject.quote(ticket)+")"){raw->
-                if(raw=="true")Toast.makeText(this@BrowserService,"Medya hazırlanıyor…",Toast.LENGTH_SHORT).show()
-                else {if(previewTicket==ticket)previewTicket="";Toast.makeText(this@BrowserService,"Ek açılamadı. Sohbetten açmayı dene.",Toast.LENGTH_SHORT).show()}
+                if(raw=="true")Toast.makeText(this@BrowserService,tr("Medya hazırlanıyor…","Preparing media…"),Toast.LENGTH_SHORT).show()
+                else {if(previewTicket==ticket)previewTicket="";Toast.makeText(this@BrowserService,tr("Ek açılamadı. Sohbetten açmayı dene.","Could not open attachment. Try from the chat."),Toast.LENGTH_SHORT).show()}
             }
         }
         private fun readCompletedReply(revision:Int,url:String){
@@ -485,7 +485,7 @@ class BrowserService:Service() {
             }
         }
         fun sendQuickReply(reply:CompletedReply,message:String,done:(String)->Unit){
-            if(!matchesReply(reply)||quickSending||message.isBlank()||message.length>4000){done("Sohbet değişti veya başka gönderim sürüyor.");return}
+            if(!matchesReply(reply)||quickSending||message.isBlank()||message.length>4000){done(tr("Sohbet değişti veya başka gönderim sürüyor.","Chat changed or another message is being sent."));return}
             val v=web;val epoch=pageEpoch
             quickSending=true
             val started=SystemClock.elapsedRealtime()
@@ -503,8 +503,8 @@ class BrowserService:Service() {
             }
             fun status(raw:String?)=runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull().orEmpty()
             fun evaluate(code:String,callback:(String)->Unit){
-                if(!current()){finish("Sohbet değişti. Mesajı sohbetten kontrol et.");return}
-                v.evaluateJavascript(code){raw->if(current())callback(status(raw))else finish("Sohbet değişti. Mesajı sohbetten kontrol et.")}
+                if(!current()){finish(tr("Sohbet değişti. Mesajı sohbetten kontrol et.","Chat changed. Check the message in the chat."));return}
+                v.evaluateJavascript(code){raw->if(current())callback(status(raw))else finish(tr("Sohbet değişti. Mesajı sohbetten kontrol et.","Chat changed. Check the message in the chat."))}
             }
             val confirm=object:Runnable{
                 override fun run(){
@@ -512,7 +512,7 @@ class BrowserService:Service() {
                         when {
                             state=="SENT"->finish("")
                             state=="WAIT"&&SystemClock.elapsedRealtime()-started<9000L->root.postDelayed(this,300)
-                            else->finish("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.")
+                            else->finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))
                         }
                     }
                 }
@@ -523,7 +523,7 @@ class BrowserService:Service() {
                         when {
                             state=="WAIT"->root.postDelayed(confirm,300)
                             state=="WAIT_BUTTON"&&SystemClock.elapsedRealtime()-started<2500L->root.postDelayed(this,150)
-                            else->finish("Gönder düğmesi hazır değil. Taslak sohbet içinde kalmış olabilir.")
+                            else->finish(tr("Gönder düğmesi hazır değil. Taslak sohbet içinde kalmış olabilir.","Send button is not ready. The draft may remain in the chat."))
                         }
                     }
                 }
@@ -531,8 +531,8 @@ class BrowserService:Service() {
             evaluate("typeof window.__floatingQuickPrepare==='function'?window.__floatingQuickPrepare("+JSONObject.quote(reply.url)+","+reply.revision+","+JSONObject.quote(message)+"):'STALE'"){state->
                 when(state){
                     "PREPARED"->root.postDelayed(commit,160)
-                    "DRAFT_EXISTS"->finish("Sohbette mevcut taslak veya ek var. Önce sohbeti aç.")
-                    else->finish("Mesaj hazırlanamadı. Sohbeti açarak kontrol et.")
+                    "DRAFT_EXISTS"->finish(tr("Sohbette mevcut taslak veya ek var. Önce sohbeti aç.","A draft or attachment exists. Open the chat first."))
+                    else->finish(tr("Mesaj hazırlanamadı. Sohbeti açarak kontrol et.","Could not prepare message. Open the chat to check."))
                 }
             }
         }
@@ -552,7 +552,7 @@ class BrowserService:Service() {
             rendererUnresponsive=false;faviconSource=null
             resetSiteIcon(url)
             s.url=url;s.phase=if(load)Phase.UNKNOWN else Phase.ERROR
-            s.progress=0;s.error=if(load)"" else "WebView kapandı; Yenile ile geri aç."
+            s.progress=0;s.error=if(load)"" else tr("WebView kapandı; Yenile ile geri aç.","WebView closed; reload to reopen.")
             pageViewport.removeView(old)
             old.destroy()
             val replacement=WebView(android.view.ContextThemeWrapper(overlayContext,R.style.WebContentTheme))
@@ -573,7 +573,7 @@ class BrowserService:Service() {
             val url=web.url?:return
             if(!LibraryPolicy.recordable(url)||archiveSaving)return
             if(!PageLibrary.canSave(this@BrowserService)){
-                Toast.makeText(this@BrowserService,"Kayıt alanı dolu. Önce eski bir kaydı sil.",Toast.LENGTH_LONG).show();return
+                Toast.makeText(this@BrowserService,tr("Kayıt alanı dolu. Önce eski bir kaydı sil.","Archive storage is full. Delete an old archive first."),Toast.LENGTH_LONG).show();return
             }
             val id=java.util.UUID.randomUUID().toString()
             val file=PageLibrary.archiveFile(this@BrowserService,id)?:return
@@ -586,11 +586,11 @@ class BrowserService:Service() {
                     archiveSaving=false
                     val ok=result!=null&&file.isFile&&PageLibrary.addArchive(this@BrowserService,id,url,title)
                     if(!ok)file.delete()
-                    Toast.makeText(this@BrowserService,if(ok)"Sayfa çevrimdışı kaydedildi." else "Sayfa kaydedilemedi veya kayıt sınırı aşıldı.",Toast.LENGTH_LONG).show()
+                    Toast.makeText(this@BrowserService,if(ok)tr("Sayfa çevrimdışı kaydedildi.","Page saved offline.") else tr("Sayfa kaydedilemedi veya kayıt sınırı aşıldı.","Could not save page or archive limit exceeded."),Toast.LENGTH_LONG).show()
                 }
             }.onFailure{
                 archiveSaving=false;file.delete()
-                Toast.makeText(this@BrowserService,"Sayfa kaydedilemedi.",Toast.LENGTH_LONG).show()
+                Toast.makeText(this@BrowserService,tr("Sayfa kaydedilemedi.","Could not save page."),Toast.LENGTH_LONG).show()
             }
         }
         private var selectionMode:OverlaySelectionMode?=null
@@ -614,20 +614,20 @@ class BrowserService:Service() {
         }
         private fun copyLink(url:String){
             val clipboard=getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("Bağlantı",url))
-            Toast.makeText(this@BrowserService,"Bağlantı kopyalandı",Toast.LENGTH_SHORT).show()
+            clipboard.setPrimaryClip(ClipData.newPlainText(tr("Bağlantı","Link"),url))
+            Toast.makeText(this@BrowserService,tr("Bağlantı kopyalandı","Link copied"),Toast.LENGTH_SHORT).show()
         }
         private fun showLinkMenu(url:String){
             closeContextMenus()
             val panel=ContextMenuPanel(root,web,bottomBar)
-            panel.addAction("Tarayıcıda aç"){closeContextMenus();openExternal(url)}
-            panel.addAction("Bağlantıyı kopyala"){closeContextMenus();copyLink(url)}
-            panel.addAction("İptal"){closeContextMenus()}
+            panel.addAction(tr("Tarayıcıda aç","Open in browser")){closeContextMenus();openExternal(url)}
+            panel.addAction(tr("Bağlantıyı kopyala","Copy link")){closeContextMenus();copyLink(url)}
+            panel.addAction(tr("İptal","Cancel")){closeContextMenus()}
             linkMenu=panel.show()
         }
         private fun openExternal(url:String):Boolean {
             if(!ExternalBrowser.open(this@BrowserService,url)){
-                Toast.makeText(this@BrowserService,"Uygun tarayıcı bulunamadı.",Toast.LENGTH_LONG).show()
+                Toast.makeText(this@BrowserService,tr("Uygun tarayıcı bulunamadı.","No suitable browser found."),Toast.LENGTH_LONG).show()
                 return false
             }
             closeContextMenus()
@@ -694,7 +694,7 @@ class BrowserService:Service() {
                     runCatching{callback.onReceiveValue(batch?.uris)}
                         .onFailure{
                             if(batch!=null){uploadedBatches.remove(batch);batch.delete()}
-                            Toast.makeText(this@BrowserService,"Dosya WebView'a aktarılamadı.",Toast.LENGTH_LONG).show()
+                            Toast.makeText(this@BrowserService,tr("Dosya WebView'a aktarılamadı.","Could not transfer file to WebView."),Toast.LENGTH_LONG).show()
                         }
                     refreshDock()
                 }
@@ -797,7 +797,7 @@ class BrowserService:Service() {
         private var compactUrl=""
         private var contextPasteId=""
         private fun supportedBridge(uri:Uri):Boolean = uri.userInfo==null&&DownloadProtocol.bridgeOrigin(uri.scheme,uri.host,uri.port)
-        private val downloads=Downloads(this@BrowserService,{DownloadCenter.notice(this@BrowserService,"İndirme",it)},{item->
+        private val downloads=Downloads(this@BrowserService,{DownloadCenter.notice(this@BrowserService,tr("İndirme","Download"),it)},{item->
             if(attached&&s.mode==Mode.MINI&&replyPopupId==s.id){closeReplyPopup();MediaHistory.open(this@BrowserService,item)}
         },{id->if(attached)web.evaluateJavascript("window.__floatingCancelDownload && window.__floatingCancelDownload("+JSONObject.quote(id)+")",null)})
         private val binaryDownloads=WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
@@ -1019,7 +1019,7 @@ class BrowserService:Service() {
                         if(view!==web||!attached||rendererUnresponsive)return
                         rendererUnresponsive=true
                         android.util.Log.w("FloatingBrowser","WebView renderer reported unresponsive")
-                        if(s.mode!=Mode.MINI)Toast.makeText(this@BrowserService,"WebView yanıt vermiyor. Menüden yeniden açabilirsin.",Toast.LENGTH_LONG).show()
+                        if(s.mode!=Mode.MINI)Toast.makeText(this@BrowserService,tr("WebView yanıt vermiyor. Menüden yeniden açabilirsin.","WebView is not responding. Reopen it from the menu."),Toast.LENGTH_LONG).show()
                     }
                     override fun onRenderProcessResponsive(view:WebView,renderer:androidx.webkit.WebViewRenderProcess?){
                         if(view===web&&attached)rendererUnresponsive=false
@@ -1076,7 +1076,7 @@ class BrowserService:Service() {
                             val authorized=requestedPreview||DownloadProtocol.canBegin(legacy,lastGesture,downloadAllowedUntil,now)
                             if(o.optString("kind")=="begin"&&!authorized){
                                 reply.postMessage(o.optString("ack")+"|0")
-                                DownloadCenter.notice(this@BrowserService,o.optString("name","İndirme"),"İndirmeyi tekrar dokunarak başlat")
+                                DownloadCenter.notice(this@BrowserService,o.optString("name",tr("İndirme","Download")),tr("İndirmeyi tekrar dokunarak başlat","Tap again to start the download"))
                             }else if(DownloadProtocol.downloadKind(kind)){
                                 // Ordinary sites get one bridge download per native touch;
                                 // a script cannot mint another permission via DownloadListener.
@@ -1087,7 +1087,7 @@ class BrowserService:Service() {
                                 }
                             }
                         }
-                    }.onFailure{s.error="Sayfa mesajı işlenemedi"}
+                    }.onFailure{s.error=tr("Sayfa mesajı işlenemedi","Could not process page message")}
                 }
                 if(WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
                     WebViewCompat.addDocumentStartJavaScript(v,script,rules)
@@ -1181,7 +1181,7 @@ class BrowserService:Service() {
                         refreshDock()
                     }.onFailure{
                         cancelFilePicker();refreshDock()
-                        Toast.makeText(this@BrowserService,"Dosya seçici açılamadı.",Toast.LENGTH_LONG).show()
+                        Toast.makeText(this@BrowserService,tr("Dosya seçici açılamadı.","Could not open file picker."),Toast.LENGTH_LONG).show()
                     }
                     return true
                 }
@@ -1193,7 +1193,7 @@ class BrowserService:Service() {
                     if(DownloadProtocol.legacyDownloadHost(origin.host))downloadAllowedUntil=SystemClock.elapsedRealtime()+15000L
                     val name=DownloadProtocol.modelName(URLUtil.guessFileName(if(u.scheme=="blob"||u.scheme=="data")"download" else url,disp,mime),mime)
                     v.evaluateJavascript("window.__floatingDownload && window.__floatingDownload("+JSONObject.quote(url)+","+JSONObject.quote(name)+")",null)
-                }else if(u.scheme=="blob"||u.scheme=="data")DownloadCenter.notice(this@BrowserService,"İndirme","Bu WebView yerel dosya aktarımını desteklemiyor.")
+                }else if(u.scheme=="blob"||u.scheme=="data")DownloadCenter.notice(this@BrowserService,tr("İndirme","Download"),tr("Bu WebView yerel dosya aktarımını desteklemiyor.","This WebView does not support local file transfers."))
                 else downloads.http(url,ua,disp,mime)
             }
             v.isLongClickable=true
@@ -1345,7 +1345,7 @@ class BrowserService:Service() {
             historyTicket=compactTicket
             compactEpoch=pageEpoch
             compactUrl=web.url.orEmpty()
-            web.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.open('compact',"+JSONObject.quote(compactTicket)+")",null)
+            web.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.open('compact',"+JSONObject.quote(compactTicket)+","+isTurkishUi()+")",null)
         }
         private fun handleHistoryClock(o:JSONObject,reply:(Boolean)->Unit){
             val now=SystemClock.elapsedRealtime()
@@ -1398,7 +1398,7 @@ class BrowserService:Service() {
             if(ok&&o.optString("kind")!="context-chunk")scheduleContextExpiry()
             if(ok&&o.optString("kind")=="context-end"){
                 compactTicket=""
-                Toast.makeText(this@BrowserService,"Bağlam hazır · yeni sohbeti aç",Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@BrowserService,tr("Bağlam hazır · yeni sohbeti aç","Context ready · open a new chat"),Toast.LENGTH_SHORT).show()
             }
             return ok
         }
@@ -1409,9 +1409,9 @@ class BrowserService:Service() {
             val allowed=contextTransfer.destination(item,url)
             if(allowed!="OK"){
                 val message=when(allowed){
-                    "SAME"->"Önce yeni sohbet aç."
-                    "PROJECT"->"Kaynak projenin içinde yeni sohbet aç."
-                    else->"ChatGPT sohbet sayfasını aç."
+                    "SAME"->tr("Önce yeni sohbet aç.","Open a new chat first.")
+                    "PROJECT"->tr("Kaynak projenin içinde yeni sohbet aç.","Open a new chat in the source project.")
+                    else->tr("ChatGPT sohbet sayfasını aç.","Open a ChatGPT conversation.")
                 }
                 Toast.makeText(this@BrowserService,message,Toast.LENGTH_LONG).show();return
             }
@@ -1431,10 +1431,10 @@ class BrowserService:Service() {
                 contextPasteId=""
                 if(result=="PASTED"&&stillCurrent){
                     contextTransfer.consume(item.id);scheduleContextExpiry()
-                    Toast.makeText(this@BrowserService,"Bağlam mesaj alanında · gönderimi sen yap",Toast.LENGTH_LONG).show()
+                    Toast.makeText(this@BrowserService,tr("Bağlam mesaj alanında · gönderimi sen yap","Context in composer · send it yourself"),Toast.LENGTH_LONG).show()
                 }else{
                     if(attached&&v===web&&v.url==url&&pageEpoch==epoch)runCatching{call(args("abort")){}}
-                    val message=if(result=="DRAFT_OR_BUSY")"Mesaj alanı boş değil veya sohbet meşgul." else "Aktarım tamamlanamadı; taslağı kontrol et. Bağlam saklanıyor."
+                    val message=if(result=="DRAFT_OR_BUSY")tr("Mesaj alanı boş değil veya sohbet meşgul.","Composer is not empty or chat is busy.") else tr("Aktarım tamamlanamadı; taslağı kontrol et. Bağlam saklanıyor.","Transfer incomplete; check the draft. Context is retained.")
                     Toast.makeText(this@BrowserService,message,Toast.LENGTH_LONG).show()
                 }
             }
@@ -1646,8 +1646,8 @@ class BrowserService:Service() {
                                 textStyle=MaterialTheme.typography.bodySmall.copy(color=Color.White),cursorBrush=SolidColor(Accent),
                                 keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Go),
                                 keyboardActions=androidx.compose.foundation.text.KeyboardActions(onGo={go()}))
-                            TextButton(onClick=go,enabled=address.isNotBlank(),contentPadding=PaddingValues(horizontal=8.dp)){Text("Git")}
-                            TextButton(onClick={editing=false;keyboardController?.hide();web.requestFocus()},contentPadding=PaddingValues(horizontal=6.dp)){Text("İptal",fontSize=11.sp)}
+                            TextButton(onClick=go,enabled=address.isNotBlank(),contentPadding=PaddingValues(horizontal=8.dp)){Text(tr("Git","Go"))}
+                            TextButton(onClick={editing=false;keyboardController?.hide();web.requestFocus()},contentPadding=PaddingValues(horizontal=6.dp)){Text(tr("İptal","Cancel"),fontSize=11.sp)}
                         }
                         LaunchedEffect(Unit){requester.requestFocus();keyboardController?.show()}
                     }else Row(Modifier.fillMaxWidth().height(CompactToolbar.HEIGHT.dp),verticalAlignment=Alignment.CenterVertically){
@@ -1657,18 +1657,18 @@ class BrowserService:Service() {
                                     ChromeButton(action,Modifier.fillMaxWidth(),active=menuOpen){advanced=false;confirmReopen=false;menuOpen=true}
                                     DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false},modifier=Modifier.width(menuWidth).heightIn(max=500.dp).background(Panel)){
                                         if(confirmReopen){
-                                            MenuHeading("WebView'i yeniden aç")
-                                            Text("Aynı adres ve hesap oturumu korunur. Gönderilmemiş taslak, devam eden üretim ve sayfaya bağlı indirme kesilebilir.",fontSize=13.sp,color=Color.White,modifier=Modifier.padding(16.dp))
-                                            MenuPair("Vazgeç",{confirmReopen=false},"Yeniden aç",{menuOpen=false;confirmReopen=false;replaceWebView()})
+                                            MenuHeading(tr("WebView'i yeniden aç","Reopen WebView"))
+                                            Text(tr("Aynı adres ve hesap oturumu korunur. Gönderilmemiş taslak, devam eden üretim ve sayfaya bağlı indirme kesilebilir.","URL and sign-in are retained. Unsent drafts, generation and page downloads may be interrupted."),fontSize=13.sp,color=Color.White,modifier=Modifier.padding(16.dp))
+                                            MenuPair(tr("Vazgeç","Cancel"),{confirmReopen=false},tr("Yeniden aç","Reopen"),{menuOpen=false;confirmReopen=false;replaceWebView()})
                                         }else if(!advanced){
-                                            MenuHeading("Hızlı işlemler")
+                                            MenuHeading(tr("Hızlı işlemler","Quick actions"))
                                             if(chatHost(Uri.parse(web.url?:s.url).host)){
                                                 Surface(shape=RoundedCornerShape(14.dp),color=Ink,modifier=Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp)){
                                                     Column(Modifier.padding(vertical=2.dp)){
-                                                        DropdownMenuItem(text={Column{Text("Compact",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text("Ham / sıkıştırılmış sohbet",fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;openChatCompact()})
+                                                        DropdownMenuItem(text={Column{Text("Compact",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text(tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;openChatCompact()})
                                                         if(contextTransfer.available(SystemClock.elapsedRealtime())!=null){
                                                             HorizontalDivider(color=Panel)
-                                                            DropdownMenuItem(text={Column{Text("Bağlamı yapıştır",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text("Hazır sohbeti mesaj alanına ekle",fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;pasteChatContext()})
+                                                            DropdownMenuItem(text={Column{Text(tr("Bağlamı yapıştır","Paste context"),fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text(tr("Hazır sohbeti mesaj alanına ekle","Insert prepared chat into composer"),fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;pasteChatContext()})
                                                         }
                                                     }
                                                 }
@@ -1676,37 +1676,37 @@ class BrowserService:Service() {
                                             // Shared zoom is available immediately, with explicit labels.
                                             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
                                                 TextButton(onClick={setPageZoom(s.zoom-10)},enabled=s.zoom>PageZoom.MIN,contentPadding=PaddingValues(8.dp)){Text("−",fontSize=22.sp)}
-                                                Column(Modifier.weight(1f).clickable(onClickLabel="Sayfa ölçeğini sıfırla"){setPageZoom(100)},horizontalAlignment=Alignment.CenterHorizontally){
+                                                Column(Modifier.weight(1f).clickable(onClickLabel=tr("Sayfa ölçeğini sıfırla","Reset page zoom")){setPageZoom(100)},horizontalAlignment=Alignment.CenterHorizontally){
                                                     Text("${s.zoom}%",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-                                                    Text("Sayfa ölçeği · Sıfırla",fontSize=10.sp,color=Muted)
+                                                    Text(tr("Sayfa ölçeği · Sıfırla","Page zoom · Reset"),fontSize=10.sp,color=Muted)
                                                 }
                                                 TextButton(onClick={setPageZoom(s.zoom+10)},enabled=s.zoom<PageZoom.MAX,contentPadding=PaddingValues(8.dp)){Text("+",fontSize=22.sp)}
                                             }
                                             HorizontalDivider(color=Ink)
-                                            MenuHeading("Sayfa")
-                                            MenuPair("Yenile",{if(rendererUnresponsive)confirmReopen=true else {menuOpen=false;reload()}},"İleri",{menuOpen=false;if(web.canGoForward())web.goForward()},rightEnabled=web.canGoForward())
-                                            DropdownMenuItem(text={Text(if(rendererUnresponsive)"WebView yanıt vermiyor · Yeniden aç" else "WebView'i yeniden aç",color=if(rendererUnresponsive)Color(0xFFFF8189)else Color.White,fontSize=13.sp)},onClick={confirmReopen=true})
-                                            MenuPair("Adres aç",{menuOpen=false;address=s.url;editing=true},"Ana sayfa",{menuOpen=false;change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
+                                            MenuHeading(tr("Sayfa","Page"))
+                                            MenuPair(tr("Yenile","Refresh"),{if(rendererUnresponsive)confirmReopen=true else {menuOpen=false;reload()}},tr("İleri","Forward"),{menuOpen=false;if(web.canGoForward())web.goForward()},rightEnabled=web.canGoForward())
+                                            DropdownMenuItem(text={Text(if(rendererUnresponsive)tr("WebView yanıt vermiyor · Yeniden aç","WebView not responding · Reopen") else tr("WebView'i yeniden aç","Reopen WebView"),color=if(rendererUnresponsive)Color(0xFFFF8189)else Color.White,fontSize=13.sp)},onClick={confirmReopen=true})
+                                            MenuPair(tr("Adres aç","Open address"),{menuOpen=false;address=s.url;editing=true},"Ana sayfa",{menuOpen=false;change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
                                             HorizontalDivider(color=Ink)
-                                            MenuHeading("Çalışma alanı")
-                                            DropdownMenuItem(text={Text("+ Yeni sekme",fontSize=13.sp)},onClick={menuOpen=false;change(Mode.MINI);showSessionChooser(true)})
+                                            MenuHeading(tr("Çalışma alanı","Workspace"))
+                                            DropdownMenuItem(text={Text(tr("+ Yeni sekme","+ New tab"),fontSize=13.sp)},onClick={menuOpen=false;change(Mode.MINI);showSessionChooser(true)})
                                             MenuPair("Oturumlar",{showManager(true,0)},"İndirmeler",{menuOpen=false;showDownloads()})
-                                            MenuPair("Ayarlar",{showManager(true,1)},"Medya / ekler",{menuOpen=false;change(Mode.MINI);MediaHistory.open(this@BrowserService)})
-                                            DropdownMenuItem(text={Text("Diğer sayfa işlemleri",fontSize=13.sp)},trailingIcon={Text("›",color=Accent,fontSize=20.sp)},onClick={advanced=true})
+                                            MenuPair("Ayarlar",{showManager(true,1)},tr("Medya / ekler","Media / attachments"),{menuOpen=false;change(Mode.MINI);MediaHistory.open(this@BrowserService)})
+                                            DropdownMenuItem(text={Text(tr("Diğer sayfa işlemleri","More page actions"),fontSize=13.sp)},trailingIcon={Text("›",color=Accent,fontSize=20.sp)},onClick={advanced=true})
                                             HorizontalDivider(color=Ink)
-                                            DropdownMenuItem(text={Text("Pencereyi kapat",color=Color(0xFFFFA0A7),fontSize=13.sp)},onClick={menuOpen=false;remove(this@BrowserWindow)})
-                                            DropdownMenuItem(text={Column{Text("Uygulamayı kapat",color=Color(0xFFFFA0A7),fontSize=14.sp);Text("Tüm oturumları kaydet ve çık",color=Muted,fontSize=11.sp)}},onClick={menuOpen=false;saveAndCloseApplication()})
+                                            DropdownMenuItem(text={Text(tr("Pencereyi kapat","Close window"),color=Color(0xFFFFA0A7),fontSize=13.sp)},onClick={menuOpen=false;remove(this@BrowserWindow)})
+                                            DropdownMenuItem(text={Column{Text(tr("Uygulamayı kapat","Exit app"),color=Color(0xFFFFA0A7),fontSize=14.sp);Text(tr("Tüm oturumları kaydet ve çık","Save all sessions and exit"),color=Muted,fontSize=11.sp)}},onClick={menuOpen=false;saveAndCloseApplication()})
                                         }else{
-                                            DropdownMenuItem(text={Text("‹  Ana menü",color=Accent,fontWeight=FontWeight.Medium)},onClick={advanced=false})
+                                            DropdownMenuItem(text={Text(tr("‹  Ana menü","‹  Main menu"),color=Accent,fontWeight=FontWeight.Medium)},onClick={advanced=false})
                                             HorizontalDivider(color=Ink)
-                                            MenuHeading("Sayfa işlemleri")
+                                            MenuHeading(tr("Sayfa işlemleri","Page actions"))
                                             val favorite=PageLibrary.favorites.any{it.url==s.url}
-                                            DropdownMenuItem(text={Text(if(favorite)"Favorilerden çıkar" else "Favorilere ekle")},enabled=LibraryPolicy.recordable(s.url),
+                                            DropdownMenuItem(text={Text(if(favorite)tr("Favorilerden çıkar","Remove favorite") else tr("Favorilere ekle","Add favorite"))},enabled=LibraryPolicy.recordable(s.url),
                                                 onClick={menuOpen=false;PageLibrary.toggleFavorite(this@BrowserService,s.url,s.title)})
-                                            DropdownMenuItem(text={Text(if(archiveSaving)"Kaydediliyor…" else "Çevrimdışı kaydet")},enabled=!archiveSaving&&LibraryPolicy.recordable(s.url),onClick={menuOpen=false;saveCurrentPage()})
-                                            DropdownMenuItem(text={Text("Sayfa kitaplığı")},onClick={showManager(true,2)})
-                                            DropdownMenuItem(text={Text("Harici tarayıcıda aç")},onClick={menuOpen=false;openExternal(s.url)})
-                                            DropdownMenuItem(text={Text("Masaüstü görünümü")},trailingIcon={Text(if(s.desktop)"Açık" else "Kapalı",color=Muted,fontSize=12.sp)},
+                                            DropdownMenuItem(text={Text(if(archiveSaving)tr("Kaydediliyor…","Saving…") else tr("Çevrimdışı kaydet","Save offline"))},enabled=!archiveSaving&&LibraryPolicy.recordable(s.url),onClick={menuOpen=false;saveCurrentPage()})
+                                            DropdownMenuItem(text={Text(tr("Sayfa kitaplığı","Page library"))},onClick={showManager(true,2)})
+                                            DropdownMenuItem(text={Text(tr("Harici tarayıcıda aç","Open in external browser"))},onClick={menuOpen=false;openExternal(s.url)})
+                                            DropdownMenuItem(text={Text(tr("Masaüstü görünümü","Desktop site"))},trailingIcon={Text(if(s.desktop)tr("Açık","On") else tr("Kapalı","Off"),color=Muted,fontSize=12.sp)},
                                                 onClick={menuOpen=false;s.desktop=!s.desktop;applyDesktop(web);web.reload();BrowserState.store(this@BrowserService)})
                                         }
                                     }
@@ -1730,14 +1730,14 @@ class BrowserService:Service() {
         }
         @Composable private fun MenuPair(left:String,onLeft:()->Unit,right:String,onRight:()->Unit,rightEnabled:Boolean=true){
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                TextButton(onClick=onLeft,modifier=Modifier.weight(1f).heightIn(min=44.dp),contentPadding=PaddingValues(6.dp)){Text(left,fontSize=13.sp,textAlign=TextAlign.Center)}
-                TextButton(onClick=onRight,enabled=rightEnabled,modifier=Modifier.weight(1f).heightIn(min=44.dp),contentPadding=PaddingValues(6.dp)){Text(right,fontSize=13.sp,textAlign=TextAlign.Center)}
+                TextButton(onClick=onLeft,modifier=Modifier.weight(1f).heightIn(min=44.dp),contentPadding=PaddingValues(6.dp)){Text(ui(left),fontSize=13.sp,textAlign=TextAlign.Center)}
+                TextButton(onClick=onRight,enabled=rightEnabled,modifier=Modifier.weight(1f).heightIn(min=44.dp),contentPadding=PaddingValues(6.dp)){Text(ui(right),fontSize=13.sp,textAlign=TextAlign.Center)}
             }
         }
         @Composable private fun ChromeButton(action:ChromeAction,modifier:Modifier,active:Boolean=false,onClick:()->Unit){
             val shape=RoundedCornerShape(10.dp)
             val base=modifier.fillMaxHeight().padding(horizontal=1.dp,vertical=3.dp).background(if(active)PrimaryFill else Color.Transparent,shape)
-            val touch=base.clickable(onClickLabel=action.label,onClick=onClick)
+            val touch=base.clickable(onClickLabel=ui(action.label),onClick=onClick)
             Column(touch,horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                 val tint=if(active)Color.White else Accent
                 Canvas(Modifier.size(17.dp)){
@@ -1753,7 +1753,7 @@ class BrowserService:Service() {
                         ChromeAction.MENU->{for(x in listOf(5f,12f,19f))drawCircle(tint,1.6f*k,Offset(x*k,12f*k))}
                     }
                 }
-                Text(action.label,fontSize=10.sp,fontWeight=FontWeight.Medium,color=if(active)Color.White else Color(0xFFE8E5F0),maxLines=1,overflow=TextOverflow.Ellipsis)
+                Text(ui(action.label),fontSize=10.sp,fontWeight=FontWeight.Medium,color=if(active)Color.White else Color(0xFFE8E5F0),maxLines=1,overflow=TextOverflow.Ellipsis)
             }
         }
         @Composable private fun ManagerPanel(){
@@ -1761,7 +1761,7 @@ class BrowserService:Service() {
                 Column(Modifier.fillMaxSize().padding(12.dp)){
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
-                            Text("Çalışma alanı",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+                            Text(tr("Çalışma alanı","Workspace"),fontSize=18.sp,fontWeight=FontWeight.SemiBold)
                             Text("${BrowserState.sessions.size} açık pencere",fontSize=11.sp,color=Color(0xFF9C9FA8))
                         }
                     }
@@ -1777,7 +1777,7 @@ class BrowserService:Service() {
                                         Box(Modifier.size(9.dp).background(phaseColor(session.phase),RoundedCornerShape(5.dp)))
                                         Column(Modifier.weight(1f).clickable{selectWindow(session.id)}.padding(8.dp)){
                                             Text(miniTitle(session.title),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=13.sp)
-                                            Text(session.phase.label,color=phaseColor(session.phase),fontSize=11.sp)
+                                            Text(ui(session.phase.label),color=phaseColor(session.phase),fontSize=11.sp)
                                         }
                                         if(session.id==s.id)Text("Bu",fontSize=10.sp,color=Accent)
                                         TextButton(onClick={windows[session.id]?.let{remove(it)}}){Text("×")}
@@ -1786,35 +1786,35 @@ class BrowserService:Service() {
                             }
                         }else{
                             val a=AutomationSettings.value
-                            AutomationToggle("Dışarı dokununca küçült","Kayıtlı mini konumu.",a.minimizeOutside){
+                            AutomationToggle(tr("Dışarı dokununca küçült","Minimize on outside tap"),tr("Kayıtlı mini konumu.","Saved mini position."),a.minimizeOutside){
                                 AutomationSettings.save(this@BrowserService,AutomationSettings.value.copy(minimizeOutside=it))
                             }
                             ReplyControls(this@BrowserService)
                             AppearanceControls(this@BrowserService)
-                            Text("Mikrofon ve kamera",fontSize=13.sp,color=Accent,modifier=Modifier.padding(8.dp))
-                            Text("Siteye özel tek seferlik veya kalıcı izin.",fontSize=12.sp,color=Color.Gray,modifier=Modifier.padding(horizontal=8.dp))
+                            Text(tr("Mikrofon ve kamera","Microphone and camera"),fontSize=13.sp,color=Accent,modifier=Modifier.padding(8.dp))
+                            Text(tr("Siteye özel tek seferlik veya kalıcı izin.","One-time or remembered permission per site."),fontSize=12.sp,color=Color.Gray,modifier=Modifier.padding(horizontal=8.dp))
                             TextButton(onClick={
                                 RememberedMedia.clear(this@BrowserService)
                                 windows.values.forEach{it.forgetMediaApproval()}
-                                Toast.makeText(this@BrowserService,"Hatırlanan izinler silindi. Mevcut erişimi durdurmak için sayfayı yenile.",Toast.LENGTH_LONG).show()
-                            }){Text("Hatırlanan site izinlerini temizle")}
+                                Toast.makeText(this@BrowserService,tr("Hatırlanan izinler silindi. Mevcut erişimi durdurmak için sayfayı yenile.","Remembered permissions cleared. Reload to stop current access."),Toast.LENGTH_LONG).show()
+                            }){Text(tr("Hatırlanan site izinlerini temizle","Clear remembered site permissions"))}
                             TextButton(onClick={
                                 change(Mode.MINI)
                                 runCatching{startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}
-                            }){Text("Android uygulama izinleri")}
+                            }){Text(tr("Android uygulama izinleri","Android app permissions"))}
                         }
                     }
                     HorizontalDivider(color=Panel)
                     if(tab==0){
-                            Button(onClick={showManager(false);change(Mode.MINI);showSessionChooser(true)},modifier=Modifier.fillMaxWidth()){Text("+ Yeni sekme")}
+                            Button(onClick={showManager(false);change(Mode.MINI);showSessionChooser(true)},modifier=Modifier.fillMaxWidth()){Text(tr("+ Yeni sekme","+ New tab"))}
                     }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                            FilterChip(selected=tab==0,onClick={managerTab=0},label={Text("Oturumlar")})
-                            FilterChip(selected=tab==1,onClick={managerTab=1},label={Text("Ayarlar")})
-                            FilterChip(selected=tab==2,onClick={managerTab=2},label={Text("Kitaplık")})
+                            FilterChip(selected=tab==0,onClick={managerTab=0},label={Text(ui("Oturumlar"))})
+                            FilterChip(selected=tab==1,onClick={managerTab=1},label={Text(ui("Ayarlar"))})
+                            FilterChip(selected=tab==2,onClick={managerTab=2},label={Text(tr("Kitaplık","Library"))})
                         }
-                        TextButton(onClick={showManager(false)}){Text("Bitti")}
+                        TextButton(onClick={showManager(false)}){Text(tr("Bitti","Done"))}
                     }
                 }
             }

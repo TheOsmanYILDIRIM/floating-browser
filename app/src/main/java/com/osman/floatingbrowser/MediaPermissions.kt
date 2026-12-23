@@ -100,14 +100,13 @@ class MediaPermissionActivity:Activity(){
             approve(p,false)
         }
         if(!approved){
-            val labels=p.permissions.map{if(it==Manifest.permission.CAMERA)"Kamera" else "Mikrofon"}
+            val labels=p.permissions.map{if(it==Manifest.permission.CAMERA)tr("Kamera","Camera") else tr("Mikrofon","Microphone")}
             dialog=AlertDialog.Builder(this)
-                .setTitle(labels.joinToString(" ve ")+" izni")
-                .setMessage(p.origin+" sitesine "+labels.joinToString(" ve ").lowercase(Locale.forLanguageTag("tr"))+
-                    " erişimi verilsin mi? Her zaman seçeneği yalnızca bu site ve istenen cihazlar için hatırlanır. Android izni yine gereklidir.")
-                .setNegativeButton("Reddet"){_,_->MediaPermissionFlow.finish(ticket,false)}
-                .setPositiveButton("Her zaman izin ver"){_,_->approve(p,true)}
-                .setNeutralButton("Bu kez"){_,_->approve(p,false)}
+                .setTitle(if(isTurkishUi())labels.joinToString(" ve ")+" izni" else labels.joinToString(" and ")+" permission")
+                .setMessage(if(isTurkishUi())p.origin+" sitesine "+labels.joinToString(" ve ")+" erişimi verilsin mi? Her zaman seçeneği yalnızca bu site ve istenen cihazlar için hatırlanır. Android izni yine gereklidir." else "Allow "+p.origin+" to access "+labels.joinToString(" and ")+"? Always allow is remembered only for this site and the requested devices. Android permission is still required.")
+                .setNegativeButton(tr("Reddet","Deny")){_,_->MediaPermissionFlow.finish(ticket,false)}
+                .setPositiveButton(tr("Her zaman izin ver","Always allow")){_,_->approve(p,true)}
+                .setNeutralButton(tr("Bu kez","This time")){_,_->approve(p,false)}
                 .setOnCancelListener{MediaPermissionFlow.finish(ticket,false)}
                 .create()
             dialog?.show()
@@ -129,7 +128,7 @@ class MediaPermissionActivity:Activity(){
         val allowed=p.permissions.all{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
         if(allowed&&rememberChoice)RememberedMedia.remember(this,p.origin,p.permissions)
         if(!MediaPermissionFlow.finish(ticket,allowed)&&allowed)
-            Toast.makeText(this,"Kamera veya mikrofon erişimi başlatılamadı.",Toast.LENGTH_LONG).show()
+            Toast.makeText(this,tr("Kamera veya mikrofon erişimi başlatılamadı.","Could not start camera or microphone access."),Toast.LENGTH_LONG).show()
         finish()
     }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){

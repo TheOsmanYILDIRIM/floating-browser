@@ -252,14 +252,14 @@ fun chatHost(host: String?) = host=="chatgpt.com" || host=="chat.openai.com"
 
 /** UI-only metadata: do not modify the validated chat phase state machine. */
 data class SiteIcon(val image:ImageBitmap,val lightPlate:Boolean)
-fun miniPhaseText(phase:Phase)=when(phase){
+fun miniPhaseText(phase:Phase)=ui(when(phase){
     Phase.BUSY->"Üretiyor"
     Phase.READY->"Hazır"
     Phase.ACTION->"Onay"
     Phase.ERROR->"Hata"
     Phase.IDLE->"Boşta"
     Phase.UNKNOWN->"Belirsiz"
-}
+})
 
 /** Preserve the saved session if a failed renderer has no usable current address. */
 internal fun recoveryPageUrl(current:String?,saved:String):String = current?.takeIf{it.startsWith("https://")||it.startsWith("http://")}?:saved

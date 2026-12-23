@@ -76,22 +76,22 @@ object MediaHistory {
         val type=MediaType.resolve(e.name,e.mime)
         if(e.dm!=null)return runCatching{
             dm.query(DownloadManager.Query().setFilterById(e.dm))?.use{cur->
-                if(!cur.moveToFirst())return Resolved(null,type,"Dosya bulunamadı")
+                if(!cur.moveToFirst())return Resolved(null,type,tr("Dosya bulunamadı","File not found"))
                 val status=cur.getInt(cur.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
                 if(status==DownloadManager.STATUS_SUCCESSFUL){
                     val uri=dm.getUriForDownloadedFile(e.dm)
                     val mime=MediaType.resolve(e.name,dm.getMimeTypeForDownloadedFile(e.dm)?:e.mime)
-                    Resolved(uri,mime,if(mime==null)"Medya değil" else if(uri==null)"Dosya bulunamadı" else "Hazır")
-                }else Resolved(null,type,if(status==DownloadManager.STATUS_FAILED)"İndirme başarısız" else "İndiriliyor…")
-            }?:Resolved(null,type,"Dosya bulunamadı")
-        }.getOrDefault(Resolved(null,type,"Dosya bulunamadı"))
+                    Resolved(uri,mime,if(mime==null)tr("Medya değil","Not media") else if(uri==null)tr("Dosya bulunamadı","File not found") else "Hazır")
+                }else Resolved(null,type,if(status==DownloadManager.STATUS_FAILED)tr("İndirme başarısız","Download failed") else tr("İndiriliyor…","Downloading…"))
+            }?:Resolved(null,type,tr("Dosya bulunamadı","File not found"))
+        }.getOrDefault(Resolved(null,type,tr("Dosya bulunamadı","File not found")))
         val u=e.uri?.let{Uri.parse(it)}
-        return Resolved(u,type,if(u!=null&&type!=null)"Hazır" else "Dosya bulunamadı")
+        return Resolved(u,type,if(u!=null&&type!=null)"Hazır" else tr("Dosya bulunamadı","File not found"))
     }
     fun open(c:Context,id:String?=null){
         runCatching{
             c.startActivity(Intent(c,MediaActivity::class.java).putExtra("entry",id).addFlags(if(c is Activity)0 else Intent.FLAG_ACTIVITY_NEW_TASK))
-        }.onFailure{Toast.makeText(c,"Medya penceresi açılamadı.",Toast.LENGTH_SHORT).show()}
+        }.onFailure{Toast.makeText(c,tr("Medya penceresi açılamadı.","Could not open media window."),Toast.LENGTH_SHORT).show()}
     }
 }
 
@@ -155,7 +155,7 @@ class MediaActivity:Activity(){
     }
     private fun showList(){
         clearPlayer();listing=true;listSignature=""
-        header("Medya ve ekler"){finish()}
+        header(tr("Medya ve ekler","Media and attachments")){finish()}
         val filters=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
         val filterBar=HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false;addView(filters)}
         root.addView(filterBar,LinearLayout.LayoutParams(-1,-2))
@@ -168,13 +168,13 @@ class MediaActivity:Activity(){
             }
         }
         updateFilters()
-        root.addView(button("Dosyalardan aç"){
+        root.addView(button(tr("Dosyalardan aç","Open from files")){
             val intent=Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                 .putExtra(Intent.EXTRA_MIME_TYPES,arrayOf("image/*","audio/*","video/*"))
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            runCatching{startActivityForResult(intent,71)}.onFailure{Toast.makeText(this,"Dosya seçici açılamadı.",Toast.LENGTH_SHORT).show()}
+            runCatching{startActivityForResult(intent,71)}.onFailure{Toast.makeText(this,tr("Dosya seçici açılamadı.","Could not open file picker."),Toast.LENGTH_SHORT).show()}
         })
-        root.addView(label("Son indirilen medya",13f))
+        root.addView(label(tr("Son indirilen medya","Recently downloaded media"),13f))
         val column=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};rows=column
         val scroll=ScrollView(this).apply{addView(column)}
         root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));renderRows()
@@ -187,7 +187,7 @@ class MediaActivity:Activity(){
         if(signature==listSignature&&rows?.childCount!=0)return
         listSignature=signature
         val column=rows?:return;column.removeAllViews()
-        if(items.isEmpty())column.addView(label("Henüz medya kaydı yok. İndirdiğin dosyalar burada görünecek.",14f))
+        if(items.isEmpty())column.addView(label(tr("Henüz medya kaydı yok. İndirdiğin dosyalar burada görünecek.","No media yet. Downloaded files appear here."),14f))
         for((entry,r) in items){
             val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;background=rounded(0xFF1D2130.toInt());setPadding(dp(8),dp(6),dp(8),dp(6))}
             val icon=when{r.mime?.startsWith("image/")==true->"▧";r.mime?.startsWith("video/")==true->"▶";else->"♪"}
@@ -207,14 +207,14 @@ class MediaActivity:Activity(){
         if(uri.scheme!="content")return
         val name=runCatching{contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0)else null}}.getOrNull()?:"Medya"
         val mime=MediaType.resolve(name,contentResolver.getType(uri))
-        if(mime==null)Toast.makeText(this,"Bu medya türü desteklenmiyor.",Toast.LENGTH_LONG).show() else showMedia(name,uri,mime)
+        if(mime==null)Toast.makeText(this,tr("Bu medya türü desteklenmiyor.","This media type is unsupported."),Toast.LENGTH_LONG).show() else showMedia(name,uri,mime)
     }
     private fun showMedia(name:String,uri:Uri,mime:String){
         clearPlayer();listing=false;main.removeCallbacks(refresh)
         header(name){showList()}
         if(mime.startsWith("image/"))showImage(uri,mime)
         else if(mime.startsWith("video/")||mime.startsWith("audio/"))showPlayback(uri,mime)
-        else root.addView(label("Desteklenmeyen medya."))
+        else root.addView(label(tr("Desteklenmeyen medya.","Unsupported media.")))
     }
     private fun showPlayback(uri:Uri,mime:String){
         val v=VideoView(this);video=v
@@ -222,7 +222,7 @@ class MediaActivity:Activity(){
         controls.setAnchorView(v);v.setMediaController(controls)
         val frame=FrameLayout(this).apply{setBackgroundColor(Color.BLACK);addView(v,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER))}
         root.addView(frame,LinearLayout.LayoutParams(-1,0,1f))
-        if(mime.startsWith("audio/"))root.addView(label("♪ Ses dosyası",15f))
+        if(mime.startsWith("audio/"))root.addView(label(tr("♪ Ses dosyası","♪ Audio file"),15f))
         val toggle=button("Oynat / duraklat"){
             if(v.isPlaying)v.pause()else v.start();controls.show(5000)
         }
@@ -230,20 +230,20 @@ class MediaActivity:Activity(){
         v.setOnPreparedListener{
             if(video===v){playing=true;if(resumed)v.start();controls.show(5000)}
         }
-        v.setOnErrorListener{_,_,_->if(video===v){playing=false;Toast.makeText(this,"Medya açılamadı. Dosya veya cihaz codec'i desteklenmiyor.",Toast.LENGTH_LONG).show()};true}
-        runCatching{v.setVideoURI(uri)}.onFailure{Toast.makeText(this,"Dosya okunamadı.",Toast.LENGTH_LONG).show()}
+        v.setOnErrorListener{_,_,_->if(video===v){playing=false;Toast.makeText(this,tr("Medya açılamadı. Dosya veya cihaz codec'i desteklenmiyor.","Could not open media. File or device codec is unsupported."),Toast.LENGTH_LONG).show()};true}
+        runCatching{v.setVideoURI(uri)}.onFailure{Toast.makeText(this,tr("Dosya okunamadı.","Could not read file."),Toast.LENGTH_LONG).show()}
     }
     private fun showImage(uri:Uri,mime:String){
         val token=generation
-        val loading=label("Görsel açılıyor…");root.addView(loading)
+        val loading=label(tr("Görsel açılıyor…","Opening image…"));root.addView(loading)
         val target=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_CENTER}
         image=target
         val frame=ZoomMediaFrame(this);zoomFrame=frame
         frame.setContent(target,1,1)
         root.addView(frame,LinearLayout.LayoutParams(-1,0,1f))
         val controls=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
-        controls.addView(button("‹ Medya"){showList()},LinearLayout.LayoutParams(0,-2,1f))
-        controls.addView(label("İki parmakla büyüt",12f),LinearLayout.LayoutParams(0,-2,1.5f))
+        controls.addView(button(tr("‹ Medya","‹ Media")){showList()},LinearLayout.LayoutParams(0,-2,1f))
+        controls.addView(label(tr("İki parmakla büyüt","Pinch to zoom"),12f),LinearLayout.LayoutParams(0,-2,1.5f))
         controls.addView(button("1×"){frame.reset()},LinearLayout.LayoutParams(0,-2,.7f))
         root.addView(controls,LinearLayout.LayoutParams(-1,-2))
         worker.execute{
@@ -291,7 +291,7 @@ class MediaActivity:Activity(){
                             frame.setContent(gif,decoded.width(),decoded.height());if(resumed)gif.start()
                         }
                     }
-                }.onFailure{root.addView(label("Görsel okunamadı veya desteklenmiyor.",14f))}
+                }.onFailure{root.addView(label(tr("Görsel okunamadı veya desteklenmiyor.","Image cannot be read or is unsupported."),14f))}
             }
         }
     }
@@ -336,7 +336,7 @@ internal class ZoomMediaFrame(c:Context):FrameLayout(c){
     private var mediaWidth=1
     private var mediaHeight=1
     private var transform=MediaTransform()
-    init{clipChildren=true;clipToPadding=true;setBackgroundColor(Color.BLACK);isClickable=true;contentDescription="Görsel: iki parmakla yakınlaştır, çift dokunarak büyüt veya sıfırla"}
+    init{clipChildren=true;clipToPadding=true;setBackgroundColor(Color.BLACK);isClickable=true;contentDescription=tr("Görsel: iki parmakla yakınlaştır, çift dokunarak büyüt veya sıfırla","Image: pinch to zoom, double-tap to zoom or reset")}
     fun setContent(v:View,w:Int,h:Int){
         removeAllViews();target=v
         addView(v,LayoutParams(-1,-1,Gravity.CENTER))

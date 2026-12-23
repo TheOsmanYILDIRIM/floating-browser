@@ -47,7 +47,7 @@ object ExternalBrowser {
         if(candidates.isEmpty())return false
         val chosen=candidates.firstOrNull{it.`package`==preferred}
         val launch=chosen?:if(candidates.size==1)candidates[0]else
-            Intent.createChooser(candidates[0],"Tarayıcı seç")
+            Intent.createChooser(candidates[0],tr("Tarayıcı seç","Choose browser"))
                 .putExtra(Intent.EXTRA_INITIAL_INTENTS,candidates.drop(1).toTypedArray())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching{context.startActivity(launch);true}.getOrDefault(false)

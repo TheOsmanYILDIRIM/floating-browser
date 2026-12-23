@@ -62,19 +62,19 @@ data class CompletedReply(val url:String,val revision:Int,val text:String,val tr
 @Composable internal fun ReplyControls(c:Context){
     val p=ReplySettings.value
     Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp)){
-        Text("Yanıt tamamlandığında",fontWeight=FontWeight.Medium,fontSize=14.sp)
+        Text(tr("Yanıt tamamlandığında","When a reply finishes"),fontWeight=FontWeight.Medium,fontSize=14.sp)
         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            ReplyMode.entries.forEach{mode->FilterChip(selected=p.mode==mode,onClick={ReplySettings.save(c,ReplySettings.value.copy(mode=mode))},label={Text(mode.label)})}
+            ReplyMode.entries.forEach{mode->FilterChip(selected=p.mode==mode,onClick={ReplySettings.save(c,ReplySettings.value.copy(mode=mode))},label={Text(ui(mode.label))})}
         }
         var editing by remember{mutableStateOf(false)}
-        if(!editing)TextButton(onClick={editing=true}){Text("Hazır cevapları düzenle")}
+        if(!editing)TextButton(onClick={editing=true}){Text(tr("Hazır cevapları düzenle","Edit quick replies"))}
         else{
             var lines by remember{mutableStateOf(p.quick.joinToString("\n"))}
-            OutlinedTextField(value=lines,onValueChange={lines=it.take(1600)},label={Text("Her satıra bir hazır cevap")},modifier=Modifier.fillMaxWidth(),minLines=3,maxLines=6)
+            OutlinedTextField(value=lines,onValueChange={lines=it.take(1600)},label={Text(tr("Her satıra bir hazır cevap","One quick reply per line"))},modifier=Modifier.fillMaxWidth(),minLines=3,maxLines=6)
             Row{
-                TextButton(onClick={ReplySettings.save(c,ReplySettings.value.copy(quick=lines.lines()));editing=false}){Text("Kaydet")}
-                TextButton(onClick={editing=false}){Text("İptal")}
-                TextButton(onClick={lines=ReplyPreferences().quick.joinToString("\n")}){Text("Varsayılan")}
+                TextButton(onClick={ReplySettings.save(c,ReplySettings.value.copy(quick=lines.lines()));editing=false}){Text(tr("Kaydet","Save"))}
+                TextButton(onClick={editing=false}){Text(tr("İptal","Cancel"))}
+                TextButton(onClick={lines=ReplyPreferences().quick.joinToString("\n")}){Text(tr("Varsayılan","Default"))}
             }
         }
     }
@@ -145,18 +145,18 @@ internal class ReplyPopup(private val context:Context,private val wm:WindowManag
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)){
                         Text(miniTitle(title),fontWeight=FontWeight.SemiBold,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                        Text("Yanıt tamamlandı",color=Color(0xFF6DE1B5),fontSize=11.sp)
+                        Text(tr("Yanıt tamamlandı","Reply completed"),color=Color(0xFF6DE1B5),fontSize=11.sp)
                     }
-                    TextButton(onClick=onOpen,enabled=!busy){Text("Sohbet")}
+                    TextButton(onClick=onOpen,enabled=!busy){Text(tr("Sohbet","Chat"))}
                     TextButton(onClick=onClose){Text("×",fontSize=22.sp)}
                 }
                 HorizontalDivider()
                 SelectionContainer(Modifier.weight(1f)){
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical=10.dp)){
                         Text(reply.text,fontSize=13.sp,lineHeight=20.sp)
-                        if(reply.truncated)Text("Yanıtın devamı sohbet içinde.",color=Accent,fontSize=11.sp)
+                        if(reply.truncated)Text(tr("Yanıtın devamı sohbet içinde.","More of the reply is in the chat."),color=Accent,fontSize=11.sp)
                         if(reply.attachments.isNotEmpty()){
-                            Text("Medya ekleri",fontWeight=FontWeight.SemiBold,fontSize=12.sp,color=Accent)
+                            Text(tr("Medya ekleri","Media attachments"),fontWeight=FontWeight.SemiBold,fontSize=12.sp,color=Accent)
                             reply.attachments.forEachIndexed{i,name->
                                 TextButton(onClick={onAttachment(i)},enabled=!busy){Text("▶ "+name,maxLines=2,overflow=TextOverflow.Ellipsis)}
                             }
@@ -171,14 +171,14 @@ internal class ReplyPopup(private val context:Context,private val wm:WindowManag
                 if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
                 Row(verticalAlignment=Alignment.CenterVertically){
                     if(editing){
-                        OutlinedTextField(value=message,onValueChange={message=it.take(4000)},modifier=Modifier.weight(1f).focusRequester(requester),placeholder={Text("Yanıt yaz…")},maxLines=2,enabled=!busy)
-                        TextButton(onClick={keyboard?.hide();send(message)},enabled=!busy&&message.isNotBlank()){Text("Gönder")}
+                        OutlinedTextField(value=message,onValueChange={message=it.take(4000)},modifier=Modifier.weight(1f).focusRequester(requester),placeholder={Text(tr("Yanıt yaz…","Write a reply…"))},maxLines=2,enabled=!busy)
+                        TextButton(onClick={keyboard?.hide();send(message)},enabled=!busy&&message.isNotBlank()){Text(tr("Gönder","Send"))}
                     }else{
-                        OutlinedButton(onClick={editFocus();editing=true},enabled=!busy,modifier=Modifier.weight(1f)){Text("Yanıt yaz")}
-                        TextButton(onClick=onMedia,enabled=!busy){Text("Ekler")}
+                        OutlinedButton(onClick={editFocus();editing=true},enabled=!busy,modifier=Modifier.weight(1f)){Text(tr("Yanıt yaz","Write reply"))}
+                        TextButton(onClick=onMedia,enabled=!busy){Text(tr("Ekler","Attachments"))}
                         TextButton(onClick={
-                            (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Yanıt",reply.text))
-                        }){Text("Kopyala")}
+                            (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(tr("Yanıt","Reply"),reply.text))
+                        }){Text(tr("Kopyala","Copy"))}
                     }
                 }
             }
