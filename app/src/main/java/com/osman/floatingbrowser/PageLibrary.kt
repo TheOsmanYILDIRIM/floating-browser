@@ -162,6 +162,13 @@ object PageLibrary {
         }
     }
     fun clearHistory(c:Context){history.clear();persist(c,"history",history)}
+    fun exportArchive(c:Context,id:String){
+        val entry=archives.firstOrNull{it.id==id}?:return
+        val file=archiveFile(c,id)
+        if(file==null||!file.isFile){Toast.makeText(c,"Kayıtlı dosya bulunamadı.",Toast.LENGTH_SHORT).show();return}
+        Downloads.exportArchive(c.applicationContext,file,entry.title)
+        Toast.makeText(c,"Downloads'a aktarılıyor. Sonucu İndirmeler'den kontrol et.",Toast.LENGTH_SHORT).show()
+    }
     fun openArchive(c:Context,id:String){
         if(archives.none{it.id==id}||archiveFile(c,id)?.isFile!=true)return
         runCatching{c.startActivity(Intent(c,ArchiveActivity::class.java).putExtra("id",id).addFlags(if(c is Activity)0 else Intent.FLAG_ACTIVITY_NEW_TASK))}
@@ -193,6 +200,7 @@ object PageLibrary {
                             Text(e.url,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=11.sp,color=Color.Gray)
                             if(tab!="Favoriler")Text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(java.util.Date(e.time)),fontSize=10.sp,color=Color.Gray)
                         }
+                        if(tab=="Kayıtlı sayfalar")TextButton(onClick={PageLibrary.exportArchive(context,e.id)},contentPadding=PaddingValues(horizontal=6.dp)){Text("Dışa aktar",fontSize=11.sp)}
                         TextButton(onClick={PageLibrary.remove(context,tab,e)}){Text("Sil")}
                     }
                 }

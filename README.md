@@ -117,3 +117,6 @@ The new-tab chooser has a single horizontal shortcut row, IME Go instead of a se
 
 ## Shortcut labels and compact chrome
 New tab → Düzenle → tap a shortcut → Kaydet (or Sıfırla) renames built-in or favorite shortcuts locally. Custom labels remain independent from webpage-title updates. The expand/float control now precedes minimize in both expanded toolbar modes. The standalone chat gallery and its capture bridge are removed; normal downloads and Media / ekler remain available.
+
+## Offline export and Hy3D downloads
+Kayıtlı sayfalar → Dışa aktar copies the existing MHTML archive to Downloads with the native pending-file protocol and bounded streaming buffers. Original archive is retained; export uses no network. Hy3D (`https://hy3d.dev` exact origin only) now receives the existing main-frame, gesture-authorized Blob download bridge from document start. GLB MIME naming and HTML-error rejection are covered by regression tests. The actual site generation/download path still needs real-device validation; no private API or broad wildcard origin was added.

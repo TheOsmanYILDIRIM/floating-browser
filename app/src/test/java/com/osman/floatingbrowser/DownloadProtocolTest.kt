@@ -2,6 +2,22 @@ package com.osman.floatingbrowser
 import org.junit.Assert.*
 import org.junit.Test
 class DownloadProtocolTest {
+    @Test fun hy3dDownloadBridgeIsRestrictedToExactHttpsOrigin(){
+        assertTrue(DownloadProtocol.bridgeOrigin("https","hy3d.dev",-1))
+        assertTrue(DownloadProtocol.bridgeOrigin("https","hy3d.dev",443))
+        assertFalse(DownloadProtocol.bridgeOrigin("http","hy3d.dev",-1))
+        assertFalse(DownloadProtocol.bridgeOrigin("https","hy3d.dev.evil.test",-1))
+        assertFalse(DownloadProtocol.bridgeOrigin("https","hy3d.dev",444))
+        assertEquals("model.glb",DownloadProtocol.modelName("model.bin","model/gltf-binary"))
+        assertEquals("original.glb",DownloadProtocol.modelName("original.glb","application/octet-stream"))
+    }
+    @Test fun archiveExportNameKeepsExtensionAndCannotEscapeDirectory(){
+        assertEquals("Sayfa.mht",DownloadProtocol.archiveName("Sayfa.mhtml"))
+        assertEquals("sayfa.mht",DownloadProtocol.archiveName("..."))
+        assertFalse(DownloadProtocol.archiveName("../a/b").contains('/'))
+        assertTrue(DownloadProtocol.archiveName("x".repeat(300)).endsWith(".mht"))
+        assertTrue(DownloadProtocol.archiveName("x".repeat(300)).length<=104)
+    }
     @Test fun binaryFrameIsBoundedAndPreservesPayload(){
         val offset=3L*1024*1024*1024
         val payload=byteArrayOf(0,10,-1,127)

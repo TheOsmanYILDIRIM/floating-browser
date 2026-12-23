@@ -777,8 +777,7 @@ class BrowserService:Service() {
         private var compactEpoch=-1L
         private var compactUrl=""
         private var contextPasteId=""
-        private fun supportedBridge(uri:Uri):Boolean = uri.scheme=="https" && (uri.port==-1||uri.port==443) &&
-            (chatHost(uri.host)||uri.host=="colab.research.google.com")
+        private fun supportedBridge(uri:Uri):Boolean = uri.userInfo==null&&DownloadProtocol.bridgeOrigin(uri.scheme,uri.host,uri.port)
         private val downloads=Downloads(this@BrowserService,{DownloadCenter.notice(this@BrowserService,"İndirme",it)},{item->
             if(attached&&s.mode==Mode.MINI&&replyPopupId==s.id){closeReplyPopup();MediaHistory.open(this@BrowserService,item)}
         },{id->if(attached)web.evaluateJavascript("window.__floatingCancelDownload && window.__floatingCancelDownload("+JSONObject.quote(id)+")",null)})
@@ -1007,7 +1006,7 @@ class BrowserService:Service() {
                 })
             }
             applyDesktop(v)
-            val rules=setOf("https://chatgpt.com","https://chat.openai.com","https://colab.research.google.com")
+            val rules=DownloadProtocol.BRIDGE_ORIGINS
             if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
                 // Origin and main-frame are verified for every message. Never expose credentials to JS.
                 WebViewCompat.addWebMessageListener(v,"FloatingBridge",rules){view,message,origin,isMainFrame,reply->
@@ -1159,7 +1158,7 @@ class BrowserService:Service() {
                 val same=u.scheme=="https"&&u.host==origin.host&&u.port==origin.port
                 if(supportedBridge(origin)&&(same||u.scheme=="blob"||u.scheme=="data")&&WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
                     downloadAllowedUntil=SystemClock.elapsedRealtime()+15000L
-                    val name=URLUtil.guessFileName(if(u.scheme=="blob"||u.scheme=="data")"download" else url,disp,mime)
+                    val name=DownloadProtocol.modelName(URLUtil.guessFileName(if(u.scheme=="blob"||u.scheme=="data")"download" else url,disp,mime),mime)
                     v.evaluateJavascript("window.__floatingDownload && window.__floatingDownload("+JSONObject.quote(url)+","+JSONObject.quote(name)+")",null)
                 }else downloads.http(url,ua,disp,mime)
             }

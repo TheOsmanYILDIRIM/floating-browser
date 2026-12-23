@@ -121,10 +121,10 @@ test('large download protocol uses a bounded pipeline and reserves before header
  assert.match(source,/kind:"end",id,total:offset,expected/);
 });
 
-async function downloadFixture({size=5*1024*1024+137,breakAt=0,truncate=false,blob=false,rejectChunk=false,firstFails=false,noEtag=false,cancelAt=0,binary=false,stallFirst=false,html=false,allFail=false,captured=false,revoked=false,delayedName=""}={}){
+async function downloadFixture({size=5*1024*1024+137,breakAt=0,truncate=false,blob=false,rejectChunk=false,firstFails=false,noEtag=false,cancelAt=0,binary=false,stallFirst=false,html=false,allFail=false,captured=false,revoked=false,delayedName="",host="colab.research.google.com",fileName="test.zip",blobMime="application/zip"}={}){
  const data=Buffer.alloc(size);
  for(let i=0;i<data.length;i++)data[i]=(i*31+(i>>>8))&255;
- const loc={hostname:"colab.research.google.com",href:"https://colab.research.google.com/test",origin:"https://colab.research.google.com"};
+ const loc={hostname:host,href:"https://"+host+"/test",origin:"https://"+host};
  const records=[],output=[],ranges=[],reasons=[],metrics=[],names=[];let outstanding=0,maxOutstanding=0,received=0,resolveHeaders,rejectHeaders,fetchCount=0,binaryCount=0;
  const initialHeaders=new Promise((resolve,reject)=>{resolveHeaders=resolve;rejectHeaders=reject});
  const headers=(items)=>({get:key=>items[key.toLowerCase()]??null});
@@ -180,9 +180,9 @@ async function downloadFixture({size=5*1024*1024+137,breakAt=0,truncate=false,bl
      return Promise.resolve(response(start,false));
    }});
  let url=blob?"blob:"+loc.origin+"/id":loc.origin+"/file";
- if(captured){url=PageURL.createObjectURL(new Blob([data],{type:html?"text/html":"application/zip"}));if(revoked)PageURL.revokeObjectURL(url);}
+ if(captured){url=PageURL.createObjectURL(new Blob([data],{type:html?"text/html":blobMime}));if(revoked)PageURL.revokeObjectURL(url);}
  if(delayedName){const a=new Anchor();a.href=url;a.download=delayedName;a.click();}
- const promise=w.__floatingDownload(url,delayedName?"download.bin":"test.zip");
+ const promise=w.__floatingDownload(url,delayedName?"download.bin":fileName);
  assert.equal(records[0],"begin");
  if(!captured){if(firstFails||allFail)rejectHeaders(new TypeError("first request failed"));else if(!stallFirst)resolveHeaders(response(0,breakAt>0));}
  await promise;
@@ -327,4 +327,15 @@ test("manual history clock resumes through native wake without firing JS timers"
  w.__floatingHistoryWake(records.at(-1).ack,true);await wait;assert.equal(completed,true);
  const end=w.__floatingHistoryClock("end","ticket",loc.href);bridge.onmessage({data:records.at(-1).ack+"|1"});await end;
  assert.deepEqual(records.map(o=>o.kind),["history-begin","history-wait","history-end"]);
+});
+
+test("Hy3D revoked GLB blob keeps filename and exact bytes without fetching again",async()=>{
+ const f=await downloadFixture({host:"hy3d.dev",binary:true,captured:true,revoked:true,blobMime:"model/gltf-binary",delayedName:"hy3d-model.glb",size:2*1024*1024+13});
+ assert.deepEqual(f.output,f.data);assert.equal(f.fetchCount,0);assert.equal(f.names[0],"hy3d-model.glb");assert.equal(f.records.at(-1),"end");
+});
+test("GLB blob MIME restores missing default filename and HTML is rejected",async()=>{
+ const f=await downloadFixture({host:"hy3d.dev",binary:true,captured:true,revoked:true,blobMime:"model/gltf-binary",fileName:"download.bin",size:4096});
+ assert.equal(f.names[0],"model.glb");assert.deepEqual(f.output,f.data);
+ const bad=await downloadFixture({host:"hy3d.dev",binary:true,captured:true,revoked:true,html:true,fileName:"model.glb",size:256});
+ assert.deepEqual(bad.reasons,["unexpected response"]);assert.ok(!bad.records.includes("end"));
 });

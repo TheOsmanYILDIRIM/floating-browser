@@ -388,6 +388,7 @@
      const target=new URL(url,location.href);
      if(target.protocol!=="blob:"&&target.protocol!=="data:"&&target.origin!==location.origin)throw Error("cross-origin");
      const held=target.protocol==="blob:"?recentBlobs.get(target.href)?.blob:null;
+     if(held?.type?.split(";")[0].toLowerCase()==="model/gltf-binary"&&(!name||/^(?:download(?:\.bin)?)$/i.test(name)))name="model.glb";
      source=held?"blob-direct":target.protocol==="blob:"?"blob-url":target.protocol==="data:"?"data":"https";
      // Capture the original Blob synchronously. If it is unavailable, start the
      // normal fetch in the click stack before the page can revoke the URL.
@@ -400,7 +401,7 @@
      if(held){
        stage="body";
        const mime=held.type||"application/octet-stream",expected=held.size;
-       if(/\.(zip|7z|rar|mp4|webm|mov|mp3|wav|png|jpe?g|gif|webp|apk|pdf)$/i.test(name||"")&&
+       if(/\.(zip|7z|rar|mp4|webm|mov|mp3|wav|png|jpe?g|gif|webp|apk|pdf|glb|gltf|fbx|obj|stl)$/i.test(name||"")&&
           /^text\/html(?:;|$)/i.test(mime))throw Error("unexpected response");
        check();await send({kind:"meta",id,mime,expected});
        for(let at=0;at<expected;){
@@ -425,7 +426,7 @@
      if(!response.ok)throw Error("HTTP "+response.status);
      const mime=response.headers.get("content-type")||"application/octet-stream";
      // An authentication/error document must not be published as a ZIP or media file.
-     if(/\.(zip|7z|rar|mp4|webm|mov|mp3|wav|png|jpe?g|gif|webp|apk|pdf)$/i.test(name||"")&&
+     if(/\.(zip|7z|rar|mp4|webm|mov|mp3|wav|png|jpe?g|gif|webp|apk|pdf|glb|gltf|fbx|obj|stl)$/i.test(name||"")&&
         /^text\/html(?:;|$)/i.test(mime))throw Error("unexpected response");
       // A CORS-approved signed storage redirect is safe to stream. Fetch does not
      // forward same-origin credentials to the new origin.
