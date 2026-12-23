@@ -3,18 +3,32 @@ import org.junit.Assert.*
 import org.junit.Test
 class DockTest {
     @Test fun mostRecentFirst(){val a=Session();val b=Session();a.lastUsed=2;b.lastUsed=5;assertEquals(listOf(b,a),orderedSessions(listOf(a,b)))}
-    @Test fun dockTapRegions(){val d=DockGeometry.create(76,28,3,4,400,800);assertEquals(87,d.width);assertEquals(105,d.height);assertEquals(1,d.target(14f,10f));assertEquals(2,d.target(43f,10f));assertEquals(3,d.target(72f,10f));assertEquals(0,d.target(43f,60f))}
+    @Test fun satellitesFollowUpperArcAndUseTheirOwnTapRegions(){
+        val d=DockGeometry.create(76,28,3,4,400,800)
+        val a=d.icons[0];val left=d.icons[1];val top=d.icons[2];val right=d.icons[3]
+        assertEquals(76,d.main)
+        assertTrue(left.centerX<a.centerX&&right.centerX>a.centerX)
+        assertTrue(top.centerY<left.centerY&&top.centerY<right.centerY)
+        assertEquals(a.centerX,top.centerX,1f)
+        assertEquals(left.centerY,right.centerY,1f)
+        for((i,icon) in d.icons.withIndex())assertEquals(i,d.target(icon.centerX,icon.centerY))
+    }
     @Test fun largerIconsRemainWithinDockAndKeepSeparateTapRegions(){
-        for(main in listOf(52,76,120))for(count in 1..4){
-            val d=DockGeometry.create(main,28,3,count,400,800)
-            assertEquals(main,d.main)
+        for(main in listOf(52,76,120))for(count in 1..4)for((w,h) in listOf(400 to 800,96 to 100)){
+            val d=DockGeometry.create(main,28,3,count,w,h)
+            assertEquals(count,d.icons.size)
+            assertTrue(d.width<=w&&d.height<=h)
+            if(w==400)assertEquals(main,d.main)
             assertTrue(DockGeometry.MAIN_ICON_RATIO>.70f)
-            if(count==1){assertEquals(0,d.strip);assertEquals(main,d.height);continue}
-            assertTrue(d.slot>=kotlin.math.ceil(main*DockGeometry.SECONDARY_RATIO).toInt())
-            assertTrue(d.strip>=kotlin.math.ceil(main*DockGeometry.SECONDARY_RATIO).toInt())
-            val start=(d.width-(count-1)*d.slot)/2f
-            for(i in 1 until count)assertEquals(i,d.target(start+(i-.5f)*d.slot,d.strip-.5f))
-            assertEquals(0,d.target(d.width/2f,d.strip.toFloat()))
+            if(count==1){assertEquals(d.main,d.width);assertEquals(d.main,d.height)}
+            for((i,icon) in d.icons.withIndex()){
+                assertTrue(icon.left>=0&&icon.top>=0&&icon.left+icon.size<=d.width&&icon.top+icon.size<=d.height)
+                assertEquals(i,d.target(icon.centerX,icon.centerY))
+                for(other in d.icons.take(i)){
+                    val dx=icon.centerX-other.centerX;val dy=icon.centerY-other.centerY
+                    assertTrue(kotlin.math.sqrt(dx*dx+dy*dy)+2f>=(icon.size+other.size)/2f)
+                }
+            }
         }
     }
     @Test fun attentionOnlyOnRealPhaseTransitions(){

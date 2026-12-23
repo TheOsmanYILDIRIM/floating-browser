@@ -153,20 +153,43 @@ internal object DockAttention {
         return wave*wave*(1f-.30f*fraction)
     }
 }
-data class DockGeometry(val main:Int,val slot:Int,val strip:Int,val width:Int,val height:Int,val count:Int) {
+data class DockIconBounds(val left:Int,val top:Int,val size:Int){
+    val centerX:Float get()=left+size/2f
+    val centerY:Float get()=top+size/2f
+    fun contains(x:Float,y:Float):Boolean=x>=left&&x<left+size&&y>=top&&y<top+size
+}
+data class DockGeometry(val main:Int,val width:Int,val height:Int,val icons:List<DockIconBounds>) {
     fun target(x:Float,y:Float):Int {
-        if(count<=1||y>=strip)return 0
-        return (1+((x-(width-(count-1)*slot)/2f)/slot).toInt()).coerceIn(1,count-1)
+        // Draw and hit-test the very same layout. Main is also the drag fallback.
+        return icons.indexOfFirst{it.contains(x,y)}.coerceAtLeast(0)
     }
     companion object {
         const val MAIN_ICON_RATIO=.85f
         const val SECONDARY_RATIO=.34f
         fun create(main:Int,minSlot:Int,gap:Int,count:Int,maxWidth:Int,maxHeight:Int):DockGeometry {
-            val n=count.coerceAtLeast(1)
-            val m=main.coerceIn(1,minOf(maxWidth,maxHeight).coerceAtLeast(1))
-            val slot=maxOf(kotlin.math.ceil(m*SECONDARY_RATIO).toInt()+gap,minSlot).coerceAtMost((maxWidth/(n-1).coerceAtLeast(1)).coerceAtLeast(1))
-            val strip=if(n>1)minOf(slot,(maxHeight-m).coerceAtLeast(0))else 0
-            return DockGeometry(m,slot,strip,maxOf(m,(n-1)*slot).coerceAtMost(maxWidth),m+strip,n)
+            val n=count.coerceIn(1,MAX_LIVE_SESSIONS)
+            val w=maxWidth.coerceAtLeast(1);val h=maxHeight.coerceAtLeast(1)
+            val m=main.coerceIn(1,minOf(w,h)).toFloat()
+            val tiny=maxOf(kotlin.math.ceil(m*SECONDARY_RATIO), (minSlot-gap).coerceAtLeast(1).toFloat()).coerceAtMost(m)
+            val radius=(m+tiny)/2f+gap.coerceAtLeast(0)
+            val angles=when(n){2->listOf(0.0);3->listOf(-28.0,28.0);4->listOf(-54.0,0.0,54.0);else->emptyList()}
+            // Coordinates relative to main center, each satellite follows the upper arc.
+            val circles=mutableListOf(Triple(0f,0f,m))
+            for(a in angles){
+                val angle=a*Math.PI/180.0
+                circles.add(Triple((radius*kotlin.math.sin(angle)).toFloat(),(-radius*kotlin.math.cos(angle)).toFloat(),tiny))
+            }
+            val left=circles.minOf{it.first-it.third/2f};val top=circles.minOf{it.second-it.third/2f}
+            val right=circles.maxOf{it.first+it.third/2f};val bottom=circles.maxOf{it.second+it.third/2f}
+            val scale=minOf(1f,w/(right-left),h/(bottom-top))
+            val width=kotlin.math.ceil((right-left)*scale).toInt().coerceIn(1,w)
+            val height=kotlin.math.ceil((bottom-top)*scale).toInt().coerceIn(1,h)
+            val icons=circles.map{(x,y,diameter)->
+                val size=(diameter*scale).roundToInt().coerceIn(1,minOf(width,height))
+                DockIconBounds(((x-diameter/2f-left)*scale).roundToInt().coerceIn(0,width-size),
+                    ((y-diameter/2f-top)*scale).roundToInt().coerceIn(0,height-size),size)
+            }
+            return DockGeometry(icons.first().size,width,height,icons)
         }
     }
 }
@@ -191,6 +214,12 @@ object BrowserState {
     }
     fun saveWorkspace(c:Context){
         if(sessions.isNotEmpty())c.getSharedPreferences("sessions",0).edit().putString("savedWorkspace",encode(sessions.toList())).apply()
+    }
+    /** Explicit close: persist resume snapshot and clear live state atomically before disposal. */
+    internal fun saveAndClearWorkspace(c:Context):Boolean{
+        val edit=c.getSharedPreferences("sessions",0).edit()
+        if(sessions.isNotEmpty())edit.putString("savedWorkspace",encode(sessions.toList()))
+        return edit.putString("items","[]").putFloat("dockX",dockPosition.x).putFloat("dockY",dockPosition.y).commit()
     }
     fun restore(c:Context):List<Session> = decode(c.getSharedPreferences("sessions",0).getString("items","[]"))
     fun resumeCandidates(c:Context):List<Session> = orderedSessions(restore(c).ifEmpty{

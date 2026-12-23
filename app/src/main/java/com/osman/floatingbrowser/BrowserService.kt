@@ -246,11 +246,30 @@ class BrowserService:Service() {
             }
             "expand"->intent.getStringExtra("id")?.let(::selectWindow)
             "close"->windows[intent.getStringExtra("id")]?.let{remove(it)}
-            "stop"->{BrowserState.saveWorkspace(this);windows.values.toList().forEach{remove(it)};stopSelf()}
+            "stop"->{if(saveAndCloseApplication())return START_NOT_STICKY}
             else -> if(windows.isEmpty())restoreWindows()
         }
         if(windows.isEmpty())stopSelf() else notifyForeground()
         return if(windows.isEmpty()) START_NOT_STICKY else START_STICKY
+    }
+    private fun saveAndCloseApplication():Boolean{
+        if(shuttingDown)return true
+        if(!BrowserState.saveAndClearWorkspace(this)){
+            Toast.makeText(this,"Oturum kaydedilemedi; uygulama açık bırakıldı.",Toast.LENGTH_LONG).show()
+            return false
+        }
+        shuttingDown=true
+        closeSessionChooser();closeReplyPopup()
+        // Preserve the saved snapshot, not live renderer memory. No process kill.
+        BrowserState.sessions.clear()
+        downloadBar?.close();downloadBar=null
+        windows.values.toList().forEach{it.dispose()};windows.clear()
+        runCatching{CookieManager.getInstance().flush()}
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        // Remove only this application's tasks, including an already open dashboard.
+        runCatching{(getSystemService(ACTIVITY_SERVICE) as ActivityManager).appTasks.forEach{it.finishAndRemoveTask()}}
+        return true
     }
     private fun openLibraryLink(url:String){
         if(!LibraryPolicy.recordable(url))return
@@ -717,7 +736,7 @@ class BrowserService:Service() {
         private var miniFrameScheduled=false
         private var pendingDockId:String?=null
         private var tapSessionId:String?=null
-        private var dockGeometry=DockGeometry.create(1,1,0,1,1,1)
+        private var dockGeometry by mutableStateOf(DockGeometry.create(1,1,0,1,1,1))
         private var dockShown by mutableStateOf(false)
         private var lastWindow= intArrayOf()
         private val miniFrame=Runnable {miniFrameScheduled=false;flushMini()}
@@ -1537,29 +1556,25 @@ class BrowserService:Service() {
             if(!dockShown)return
             val sessions=recent()
             val current=sessions.firstOrNull()?:return
-            val appearance=AppearanceSettings.value
             val density=LocalDensity.current
+            val geometry=dockGeometry
             BoxWithConstraints(Modifier.fillMaxSize()){
-                val main=appearance.miniSize.dp.coerceAtMost(maxWidth).coerceAtMost(maxHeight)
-                val strip=(maxHeight-main).coerceAtLeast(0.dp)
-                val slot=if(sessions.size>1)maxWidth/(sessions.size-1) else 0.dp
-                val tiny=(main*DockGeometry.SECONDARY_RATIO).coerceAtMost(slot).coerceAtMost((strip-1.dp).coerceAtLeast(0.dp))
-                Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally){
-                    if(sessions.size>1)Row(Modifier.fillMaxWidth().height(strip).padding(bottom=1.dp),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.Bottom){
-                        val touch=with(density){dockGeometry.slot.toDp()}
-                        sessions.drop(1).forEach{other->
-                            key(other.id){
-                                val (otherColor,otherMotion)=dockMotion(other)
-                                Box(Modifier.width(touch).fillMaxHeight(),contentAlignment=Alignment.BottomCenter){
-                                    Box(Modifier.size(tiny),contentAlignment=Alignment.Center){
-                                        DockAura(other.phase,otherColor,otherMotion,Modifier.matchParentSize(),false)
-                                        if(other.siteIcon!=null)SiteMark(other,Modifier.fillMaxSize(.78f).graphicsLayer{
-                                            val pulse=DockAttention.pulse(other.phase,otherMotion.value)
-                                            scaleX=1f+.06f*pulse;scaleY=scaleX
-                                        })
-                                        else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(otherColor,CircleShape))
-                                    }
-                                }
+                val main=with(density){geometry.main.toDp()}
+                Box(Modifier.fillMaxSize()){
+                    sessions.drop(1).forEachIndexed{index,other->
+                        val position=geometry.icons.getOrNull(index+1)?:return@forEachIndexed
+                        key(other.id){
+                            val (otherColor,otherMotion)=dockMotion(other)
+                            val tiny=with(density){position.size.toDp()}
+                            Box(Modifier.absoluteOffset(x=with(density){position.left.toDp()},y=with(density){position.top.toDp()})
+                                .size(tiny).semantics{contentDescription=miniTitle(other.title)+" · "+miniPhaseText(other.phase)},
+                                contentAlignment=Alignment.Center){
+                                DockAura(other.phase,otherColor,otherMotion,Modifier.matchParentSize(),false)
+                                if(other.siteIcon!=null)SiteMark(other,Modifier.fillMaxSize(.78f).graphicsLayer{
+                                    val pulse=DockAttention.pulse(other.phase,otherMotion.value)
+                                    scaleX=1f+.06f*pulse;scaleY=scaleX
+                                })
+                                else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(otherColor,CircleShape))
                             }
                         }
                     }
@@ -1567,7 +1582,8 @@ class BrowserService:Service() {
                     val (color,motion)=key(current.id){dockMotion(current)}
                     val badge=(main*.28f).coerceIn(14.dp,32.dp)
                     val description=miniTitle(current.title)+" · "+miniPhaseText(phase)
-                    Box(Modifier.size(main).semantics{contentDescription=description}){
+                    val position=geometry.icons.first()
+                    Box(Modifier.absoluteOffset(x=with(density){position.left.toDp()},y=with(density){position.top.toDp()}).size(main).semantics{contentDescription=description}){
                         DockAura(phase,color,motion,Modifier.matchParentSize(),true)
                         SiteMark(current,Modifier.align(Alignment.Center).size(main*DockGeometry.MAIN_ICON_RATIO).graphicsLayer{
                             val pulse=DockAttention.pulse(phase,motion.value)
@@ -1677,6 +1693,7 @@ class BrowserService:Service() {
                                             DropdownMenuItem(text={Text("Diğer sayfa işlemleri",fontSize=13.sp)},trailingIcon={Text("›",color=Accent,fontSize=20.sp)},onClick={advanced=true})
                                             HorizontalDivider(color=Ink)
                                             DropdownMenuItem(text={Text("Pencereyi kapat",color=Color(0xFFFFA0A7),fontSize=13.sp)},onClick={menuOpen=false;remove(this@BrowserWindow)})
+                                            DropdownMenuItem(text={Column{Text("Uygulamayı kapat",color=Color(0xFFFFA0A7),fontSize=14.sp);Text("Tüm oturumları kaydet ve çık",color=Muted,fontSize=11.sp)}},onClick={menuOpen=false;saveAndCloseApplication()})
                                         }else{
                                             DropdownMenuItem(text={Text("‹  Ana menü",color=Accent,fontWeight=FontWeight.Medium)},onClick={advanced=false})
                                             HorizontalDivider(color=Ink)
