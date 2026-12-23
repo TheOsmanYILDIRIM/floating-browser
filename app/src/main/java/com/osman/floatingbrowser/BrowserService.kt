@@ -536,7 +536,7 @@ class BrowserService:Service() {
                 }
             }
         }
-        private var web=WebView(overlayContext)
+        private var web=WebView(android.view.ContextThemeWrapper(overlayContext,R.style.WebContentTheme))
         private val pageViewport=ZoomViewport(overlayContext)
         private var rendererUnresponsive by mutableStateOf(false)
         // Replace only this window's WebView, never kill a potentially shared renderer.
@@ -555,7 +555,7 @@ class BrowserService:Service() {
             s.progress=0;s.error=if(load)"" else "WebView kapandı; Yenile ile geri aç."
             pageViewport.removeView(old)
             old.destroy()
-            val replacement=WebView(overlayContext)
+            val replacement=WebView(android.view.ContextThemeWrapper(overlayContext,R.style.WebContentTheme))
             web=replacement
             configureWeb(replacement)
             pageViewport.addView(replacement,FrameLayout.LayoutParams(-1,-1))
@@ -1008,6 +1008,8 @@ class BrowserService:Service() {
                 useWideViewPort=true;loadWithOverviewMode=true;builtInZoomControls=true;displayZoomControls=false
                 textZoom=100;mediaPlaybackRequiresUserGesture=true
             }
+            if(WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING))
+                androidx.webkit.WebSettingsCompat.setAlgorithmicDarkeningAllowed(v.settings,true)
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(v,true)
             v.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT,false)

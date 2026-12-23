@@ -7,4 +7,9 @@
         <item name="android:windowLightNavigationBar">false</item>
     </style>
     <style name="PickerTheme" parent="AppTheme"><item name="android:windowIsTranslucent">true</item><item name="android:windowBackground">@android:color/transparent</item></style>
+    <!-- Dark browser chrome is independent of the service's unthemed window context. -->
+    <style name="WebContentTheme" parent="AppTheme">
+        <item name="android:isLightTheme">false</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
 </resources>
