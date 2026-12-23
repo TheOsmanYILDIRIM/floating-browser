@@ -278,9 +278,21 @@ internal class DownloadDiagnostics {
     }
 }
 object DownloadProtocol {
-    internal val BRIDGE_ORIGINS=setOf("https://chatgpt.com","https://chat.openai.com","https://colab.research.google.com","https://hy3d.dev")
+    // AndroidX's universal origin rule is only an injection mechanism. Native
+    // dispatch below accepts HTTPS main-frame origins matching the live page.
+    internal val BRIDGE_ORIGINS=setOf("*")
     internal fun bridgeOrigin(scheme:String?,host:String?,port:Int):Boolean =
-        scheme=="https"&&(port==-1||port==443)&&"https://$host" in BRIDGE_ORIGINS
+        scheme=="https"&&!host.isNullOrBlank()&&(port==-1||port in 1..65535)
+    internal fun sameBridgeOrigin(aHost:String?,aPort:Int,bHost:String?,bPort:Int):Boolean =
+        !aHost.isNullOrBlank()&&aHost.equals(bHost,ignoreCase=true)&&
+            (if(aPort==-1)443 else aPort)==(if(bPort==-1)443 else bPort)
+    internal fun legacyDownloadHost(host:String?):Boolean =
+        host in setOf("chatgpt.com","chat.openai.com","colab.research.google.com")
+    internal fun downloadKind(kind:String):Boolean =
+        kind in setOf("begin","meta","diag","restart","chunk","end","abort")
+    internal fun canBegin(legacy:Boolean,gesture:Long,grant:Long,now:Long):Boolean =
+        (gesture>0L&&now>=gesture&&now-gesture<=15000L)||
+            (legacy&&grant>0L&&now<=grant)
     internal fun archiveName(title:String):String =
         title.trim().replace(Regex("(?i)\\.(mht|mhtml)$"),"")
             .replace(Regex("[^\\p{L}\\p{N}._() -]"),"_").trim('.',' ').take(100).trimEnd('.',' ')

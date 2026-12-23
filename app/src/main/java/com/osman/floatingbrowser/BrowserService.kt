@@ -1011,7 +1011,7 @@ class BrowserService:Service() {
                 // Origin and main-frame are verified for every message. Never expose credentials to JS.
                 WebViewCompat.addWebMessageListener(v,"FloatingBridge",rules){view,message,origin,isMainFrame,reply->
                     val current=Uri.parse(view.url?:"")
-                    if(!isMainFrame||!supportedBridge(origin)||!supportedBridge(current)||origin.host!=current.host)return@addWebMessageListener
+                    if(!isMainFrame||!supportedBridge(origin)||!supportedBridge(current)||!DownloadProtocol.sameBridgeOrigin(origin.host,origin.port,current.host,current.port))return@addWebMessageListener
                     if(view!==web)return@addWebMessageListener
                     if(message.type==WebMessageCompat.TYPE_ARRAY_BUFFER){
                         if(!binaryDownloads||!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER))return@addWebMessageListener
@@ -1023,7 +1023,13 @@ class BrowserService:Service() {
                     val raw=message.data?:return@addWebMessageListener
                     if(raw.length>DownloadProtocol.MAX_BASE64+2048)return@addWebMessageListener
                     runCatching{val o=JSONObject(raw)
-                        if(o.optString("kind")=="phase"){
+                        val kind=o.optString("kind")
+                        if(!chatHost(origin.host)&&!DownloadProtocol.downloadKind(kind)){
+                            val ack=o.optString("ack")
+                            if(ack.isNotBlank())reply.postMessage(ack+"|0")
+                            return@addWebMessageListener
+                        }
+                        if(kind=="phase"){
                             // Status is consumed from a single ordered native snapshot path.
                             // A delayed bridge message must not overwrite a newer READY snapshot.
                         }else if(o.optString("kind") in setOf("history-begin","history-wait","history-end")){
@@ -1042,16 +1048,22 @@ class BrowserService:Service() {
                                 mediaError(code)
                         }else {
                             val now=SystemClock.elapsedRealtime()
-                            val requestedPreview=o.optString("kind")=="begin"&&previewTicket.isNotBlank()&&now<=previewUntil&&o.optString("previewTicket")==previewTicket
+                            val requestedPreview=chatHost(origin.host)&&kind=="begin"&&previewTicket.isNotBlank()&&now<=previewUntil&&o.optString("previewTicket")==previewTicket
                             if(requestedPreview)previewTicket=""
                             o.put("preview",requestedPreview)
-                            val authorized=requestedPreview||(lastGesture>0L&&now-lastGesture<=15000L)||(downloadAllowedUntil>0L&&now<=downloadAllowedUntil)
+                            val legacy=DownloadProtocol.legacyDownloadHost(origin.host)
+                            val authorized=requestedPreview||DownloadProtocol.canBegin(legacy,lastGesture,downloadAllowedUntil,now)
                             if(o.optString("kind")=="begin"&&!authorized){
                                 reply.postMessage(o.optString("ack")+"|0")
                                 DownloadCenter.notice(this@BrowserService,o.optString("name","İndirme"),"İndirmeyi tekrar dokunarak başlat")
-                            }else downloads.messageAsync(o){ok->
-                                val ack=o.optString("ack")
-                                if(ack.isNotBlank())reply.postMessage(ack+"|"+if(ok)"1" else "0")
+                            }else if(DownloadProtocol.downloadKind(kind)){
+                                // Ordinary sites get one bridge download per native touch;
+                                // a script cannot mint another permission via DownloadListener.
+                                if(kind=="begin"&&!legacy){lastGesture=0L;downloadAllowedUntil=0L}
+                                downloads.messageAsync(o){ok->
+                                    val ack=o.optString("ack")
+                                    if(ack.isNotBlank())reply.postMessage(ack+"|"+if(ok)"1" else "0")
+                                }
                             }
                         }
                     }.onFailure{s.error="Sayfa mesajı işlenemedi"}
@@ -1155,12 +1167,13 @@ class BrowserService:Service() {
             }
             v.setDownloadListener{url,ua,disp,mime,_->
                 val u=Uri.parse(url);val origin=Uri.parse(v.url?:"")
-                val same=u.scheme=="https"&&u.host==origin.host&&u.port==origin.port
+                val same=supportedBridge(u)&&DownloadProtocol.sameBridgeOrigin(u.host,u.port,origin.host,origin.port)
                 if(supportedBridge(origin)&&(same||u.scheme=="blob"||u.scheme=="data")&&WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
-                    downloadAllowedUntil=SystemClock.elapsedRealtime()+15000L
+                    if(DownloadProtocol.legacyDownloadHost(origin.host))downloadAllowedUntil=SystemClock.elapsedRealtime()+15000L
                     val name=DownloadProtocol.modelName(URLUtil.guessFileName(if(u.scheme=="blob"||u.scheme=="data")"download" else url,disp,mime),mime)
                     v.evaluateJavascript("window.__floatingDownload && window.__floatingDownload("+JSONObject.quote(url)+","+JSONObject.quote(name)+")",null)
-                }else downloads.http(url,ua,disp,mime)
+                }else if(u.scheme=="blob"||u.scheme=="data")DownloadCenter.notice(this@BrowserService,"İndirme","Bu WebView yerel dosya aktarımını desteklemiyor.")
+                else downloads.http(url,ua,disp,mime)
             }
             v.isLongClickable=true
             v.setOnLongClickListener{

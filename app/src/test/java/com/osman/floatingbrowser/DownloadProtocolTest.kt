@@ -2,12 +2,20 @@ package com.osman.floatingbrowser
 import org.junit.Assert.*
 import org.junit.Test
 class DownloadProtocolTest {
-    @Test fun hy3dDownloadBridgeIsRestrictedToExactHttpsOrigin(){
+    @Test fun generalDownloadBridgeRequiresMatchingHttpsOriginAndNativeGesture(){
         assertTrue(DownloadProtocol.bridgeOrigin("https","hy3d.dev",-1))
-        assertTrue(DownloadProtocol.bridgeOrigin("https","hy3d.dev",443))
+        assertTrue(DownloadProtocol.bridgeOrigin("https","another-site.example",8443))
         assertFalse(DownloadProtocol.bridgeOrigin("http","hy3d.dev",-1))
-        assertFalse(DownloadProtocol.bridgeOrigin("https","hy3d.dev.evil.test",-1))
-        assertFalse(DownloadProtocol.bridgeOrigin("https","hy3d.dev",444))
+        assertFalse(DownloadProtocol.bridgeOrigin("https",null,-1))
+        assertTrue(DownloadProtocol.sameBridgeOrigin("hy3d.dev",-1,"hy3d.dev",443))
+        assertFalse(DownloadProtocol.sameBridgeOrigin("hy3d.dev",443,"hy3d.dev.evil.test",443))
+        assertFalse(DownloadProtocol.sameBridgeOrigin("hy3d.dev",443,"hy3d.dev",8443))
+        assertFalse(DownloadProtocol.canBegin(false,0,20000,10000))
+        assertTrue(DownloadProtocol.canBegin(false,1000,0,10000))
+        assertFalse(DownloadProtocol.canBegin(false,1000,20000,16001))
+        assertTrue(DownloadProtocol.canBegin(true,0,20000,10000))
+        assertFalse(DownloadProtocol.downloadKind("context-begin"))
+        assertTrue(DownloadProtocol.downloadKind("chunk"))
         assertEquals("model.glb",DownloadProtocol.modelName("model.bin","model/gltf-binary"))
         assertEquals("original.glb",DownloadProtocol.modelName("original.glb","application/octet-stream"))
     }

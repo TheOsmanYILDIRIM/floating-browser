@@ -1,5 +1,5 @@
 (()=> {
- if(window!==window.top||window.__floatingBrowserInstalled)return;window.__floatingBrowserInstalled=true;
+ if(window!==window.top||!location.href.startsWith("https://")||window.__floatingBrowserInstalled)return;window.__floatingBrowserInstalled=true;
  const bridge=()=>window.FloatingBridge;
  const post=o=>{if(bridge())bridge().postMessage(JSON.stringify(o));};
  const isChat=location.hostname==="chatgpt.com"||location.hostname==="chat.openai.com";
@@ -523,7 +523,7 @@
    recentNames.delete(url);while(recentNames.size>=24)recentNames.delete(recentNames.keys().next().value);
    recentNames.set(url,{name:name.slice(0,240),at:Date.now()});
  }
- function handle(a){if(!a||!a.href)return false;const url=a.href;rememberName(a);
+ function handle(a){if(!bridge()||!a||!a.href)return false;const url=a.href;rememberName(a);
    if(url.startsWith("blob:")||url.startsWith("data:")||(a.hasAttribute("download")&&new URL(url,location.href).origin===location.origin)){
       transfer(url,a.download||"download.bin");return true;
    }return false;

@@ -339,3 +339,17 @@ test("GLB blob MIME restores missing default filename and HTML is rejected",asyn
  const bad=await downloadFixture({host:"hy3d.dev",binary:true,captured:true,revoked:true,html:true,fileName:"model.glb",size:256});
  assert.deepEqual(bad.reasons,["unexpected response"]);assert.ok(!bad.records.includes("end"));
 });
+
+test("unknown HTTPS sites support the same binary Blob transfer without chat tools",async()=>{
+ const f=await downloadFixture({host:"arbitrary.example",binary:true,captured:true,revoked:true,delayedName:"asset.glb",blobMime:"model/gltf-binary",size:786437});
+ assert.equal(f.names[0],"asset.glb");assert.equal(f.fetchCount,0);assert.deepEqual(f.output,f.data);
+});
+test("bridge script stays inactive on insecure documents and subframes",()=>{
+ class Anchor{click(){}}
+ for(const [href,main] of [["http://example.test/",true],["https://example.test/",false]]){
+   const w={};w.top=main?w:{};
+   vm.runInNewContext(source,{window:w,location:{href},HTMLAnchorElement:Anchor});
+   assert.equal(w.__floatingBrowserInstalled,undefined);
+   assert.equal(w.__floatingDownload,undefined);
+ }
+});
