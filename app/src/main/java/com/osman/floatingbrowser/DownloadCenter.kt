@@ -286,7 +286,7 @@ internal class DownloadBar(private val c:Context,private val wm:WindowManager,pr
         view.background=GradientDrawable().apply{setColor(color.toInt());cornerRadius=dp(16).toFloat()}
         val progress=if(r.phase==DownloadPhase.CANCELLING)tr("İptal…","Cancel…") else r.fraction?.let{"%${(it*100).toInt()}"}?:DownloadCenter.bytes(r.bytes)
         view.text=if(r.phase.active)"↓ ${if(active.size>1)"${active.size} · " else ""}$progress" else when(r.phase){
-            DownloadPhase.DONE->"✓ İndirildi · ${DownloadCenter.bytes(r.bytes)}"
+            DownloadPhase.DONE->tr("✓ İndirildi · ${DownloadCenter.bytes(r.bytes)}","✓ Downloaded · ${DownloadCenter.bytes(r.bytes)}")
             DownloadPhase.FAILED->tr("! İndirme başarısız","! Download failed")
             DownloadPhase.CANCELLED->tr("× İptal edildi","× Cancelled")
             else->r.phase.label

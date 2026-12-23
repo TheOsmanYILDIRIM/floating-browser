@@ -101,7 +101,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
         if(!DownloadCenter.begin(c,key(id),name,mime,null){cancelled.set(true)}){close();return}
         runCatching{io.execute{
             try{
-                if(cancelled.get()){state(id,DownloadPhase.CANCELLED,"İptal edildi");return@execute}
+                if(cancelled.get()){state(id,DownloadPhase.CANCELLED,ui("İptal edildi"));return@execute}
                 val expected=file.length()
                 require(file.isFile&&expected in 1..LibraryPolicy.MAX_ARCHIVE_BYTES){tr("Kayıtlı dosya geçersiz","Invalid archive file")}
                 file.inputStream().use{input->
@@ -110,14 +110,14 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                     val buffer=ByteArray(256*1024)
                     var offset=0L
                     while(true){
-                        if(cancelled.get()){finish(id,DownloadPhase.CANCELLED,"İptal edildi");return@execute}
+                        if(cancelled.get()){finish(id,DownloadPhase.CANCELLED,ui("İptal edildi"));return@execute}
                         val count=input.read(buffer);if(count<0)break
                         if(count==0)continue
                         val data=if(count==buffer.size)buffer else buffer.copyOf(count)
                         if(!message(JSONObject().put("kind","chunk").put("id",id).put("offset",offset),data))return@execute
                         offset+=count
                     }
-                    if(cancelled.get()){finish(id,DownloadPhase.CANCELLED,"İptal edildi");return@execute}
+                    if(cancelled.get()){finish(id,DownloadPhase.CANCELLED,ui("İptal edildi"));return@execute}
                     message(JSONObject().put("kind","end").put("id",id).put("total",offset).put("expected",expected).put("source","local-archive"),null)
                 }
             }catch(e:Exception){
@@ -221,7 +221,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                 "abort" -> {
                     active[id]?.let{observe(it,o)}
                     finish(id,if(o.optString("reason")=="cancelled")DownloadPhase.CANCELLED else DownloadPhase.FAILED,
-                        if(o.optString("reason")=="cancelled")"İptal edildi" else DownloadProtocol.errorLabel(o.optString("reason")))
+                        if(o.optString("reason")=="cancelled")ui("İptal edildi") else DownloadProtocol.errorLabel(o.optString("reason")))
                 }
                 else -> error(tr("Bilinmeyen aktarım","Unknown transfer"))
             }
@@ -262,16 +262,16 @@ internal class DownloadDiagnostics {
         val name=when(stage){
             "headers"->tr("HTTP yanıtı bekleniyor","Waiting for HTTP response");"response"->tr("HTTP yanıtı geldi","HTTP response received");"body"->tr("WebView veri okuyor","WebView reading data")
             "bridge"->tr("Köprü onayı bekleniyor","Waiting for bridge acknowledgment");"range"->tr("Kısmi yanıt bekleniyor","Waiting for partial response");"retry"->tr("Yeniden deneniyor","Retrying")
-            "finalizing"->tr("Dosya tamamlanıyor","Finalizing file");"done"->"Tamamlandı";"write"->tr("Dosya yazma hatası","File write error");else->tr("Bilinmiyor","Unknown")
+            "finalizing"->tr("Dosya tamamlanıyor","Finalizing file");"done"->ui("Tamamlandı");"write"->tr("Dosya yazma hatası","File write error");else->tr("Bilinmiyor","Unknown")
         }
         val route=when(source){
             "blob-direct"->tr("Yerel Blob (doğrudan)","Local Blob (direct)");"blob-url"->tr("Geçici Blob bağlantısı","Temporary Blob URL");"data"->"Data URL";"https"->"HTTPS";"local-snapshot"->tr("Yerel ekran pikselleri","Local screen pixels");"local-archive"->tr("Yerel sayfa arşivi","Local page archive");else->tr("Bilinmiyor","Unknown")
         }
-        return "$route · $name · ${seconds}s · İstek: $requests · HTTP: ${if(httpStatus==0)"—" else httpStatus}\n"+
-            "Ağ RX (uygulama UID, yaklaşık): ${DownloadCenter.bytes(uidRx)} · Cihaz toplam RX: ${DownloadCenter.bytes(deviceRx)}\n"+
-            "WebView okudu: ${DownloadCenter.bytes(webBytes)} · Köprüye gönderildi: ${DownloadCenter.bytes(sentBytes)}\n"+
-            "Dosyaya yazıldı (tampon dahil): ${DownloadCenter.bytes(written)} · Tüm denemeler: ${DownloadCenter.bytes(writtenTotal)}"+
-            if(previousFailure.isBlank())"" else "\nÖnceki deneme: ${DownloadProtocol.errorLabel(previousFailure)}"
+        return "$route · $name · ${seconds}s · ${tr("İstek","Requests")}: $requests · HTTP: ${if(httpStatus==0)"—" else httpStatus}\n"+
+            "${tr("Ağ RX (uygulama UID, yaklaşık)","Network RX (app UID, approximate)")}: ${DownloadCenter.bytes(uidRx)} · ${tr("Cihaz toplam RX","Device total RX")}: ${DownloadCenter.bytes(deviceRx)}\n"+
+            "${tr("WebView okudu","WebView read")}: ${DownloadCenter.bytes(webBytes)} · ${tr("Köprüye gönderildi","Sent to bridge")}: ${DownloadCenter.bytes(sentBytes)}\n"+
+            "${tr("Dosyaya yazıldı (tampon dahil)","Written (including buffer)")}: ${DownloadCenter.bytes(written)} · ${tr("Tüm denemeler","All attempts")}: ${DownloadCenter.bytes(writtenTotal)}"+
+            if(previousFailure.isBlank())"" else "\n${tr("Önceki deneme","Previous attempt")}: ${DownloadProtocol.errorLabel(previousFailure)}"
     }
     companion object{
         fun delta(start:Long,end:Long):Long=if(start<0||end<start)-1 else end-start

@@ -24,7 +24,7 @@ Open the latest successful **ARM64 release** workflow and download the `floating
 | Downloads | Stream binary and browser-generated Blob files with progress, diagnostics and media previews. |
 | Offline library | Favorites, local history, MHTML snapshots and Downloads export. |
 | Workspace | Save all sessions and exit; restore URLs and window settings later. |
-| Appearance | Page zoom, window size, opacity and native dark WebView theme. |
+| Appearance | Page zoom, window size, opacity, native dark WebView theme, Turkish and English UI selected from device language. |
 
 ## Privacy and limitations
 

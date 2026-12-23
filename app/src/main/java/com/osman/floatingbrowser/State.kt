@@ -109,7 +109,7 @@ object AppearanceSettings {
             .putFloat("floatX",value.floating.x).putFloat("floatY",value.floating.y).apply()
     }
 }
-fun miniTitle(title:String):String = title.trim().replace(Regex("(?i)\\s+[-–—|]\\s+ChatGPT$"),"").ifBlank{"Tarayıcı"}
+fun miniTitle(title:String):String = title.trim().replace(Regex("(?i)\\s+[-–—|]\\s+ChatGPT$"),"").ifBlank{ui("Tarayıcı")}
 const val MAX_LIVE_SESSIONS=4
 fun orderedSessions(sessions:List<Session>):List<Session> = sessions.sortedByDescending{it.lastUsed}
 fun phasePollDelay(phase:Phase,mode:Mode):Long = when {

@@ -285,7 +285,7 @@ class BrowserService:Service() {
         }}finally{switching=false;refreshDock();BrowserState.store(this)}
     }
     private fun add(s:Session,load:Boolean=true,restoring:Boolean=false):BrowserWindow? {
-        if(windows.size>=MAX_LIVE_SESSIONS&&!restoring){Toast.makeText(this,"En fazla $MAX_LIVE_SESSIONS canlı pencere",Toast.LENGTH_SHORT).show();return null}
+        if(windows.size>=MAX_LIVE_SESSIONS&&!restoring){Toast.makeText(this,tr("En fazla $MAX_LIVE_SESSIONS canlı pencere","At most $MAX_LIVE_SESSIONS live windows"),Toast.LENGTH_SHORT).show();return null}
         AppearanceSettings.value.applyTo(s)
         val w=BrowserWindow(s);windows[s.id]=w;BrowserState.sessions.add(s)
         return try{
@@ -1686,12 +1686,12 @@ class BrowserService:Service() {
                                             MenuHeading(tr("Sayfa","Page"))
                                             MenuPair(tr("Yenile","Refresh"),{if(rendererUnresponsive)confirmReopen=true else {menuOpen=false;reload()}},tr("İleri","Forward"),{menuOpen=false;if(web.canGoForward())web.goForward()},rightEnabled=web.canGoForward())
                                             DropdownMenuItem(text={Text(if(rendererUnresponsive)tr("WebView yanıt vermiyor · Yeniden aç","WebView not responding · Reopen") else tr("WebView'i yeniden aç","Reopen WebView"),color=if(rendererUnresponsive)Color(0xFFFF8189)else Color.White,fontSize=13.sp)},onClick={confirmReopen=true})
-                                            MenuPair(tr("Adres aç","Open address"),{menuOpen=false;address=s.url;editing=true},"Ana sayfa",{menuOpen=false;change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
+                                            MenuPair(tr("Adres aç","Open address"),{menuOpen=false;address=s.url;editing=true},ui("Ana sayfa"),{menuOpen=false;change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
                                             HorizontalDivider(color=Ink)
                                             MenuHeading(tr("Çalışma alanı","Workspace"))
                                             DropdownMenuItem(text={Text(tr("+ Yeni sekme","+ New tab"),fontSize=13.sp)},onClick={menuOpen=false;change(Mode.MINI);showSessionChooser(true)})
-                                            MenuPair("Oturumlar",{showManager(true,0)},"İndirmeler",{menuOpen=false;showDownloads()})
-                                            MenuPair("Ayarlar",{showManager(true,1)},tr("Medya / ekler","Media / attachments"),{menuOpen=false;change(Mode.MINI);MediaHistory.open(this@BrowserService)})
+                                            MenuPair(ui("Oturumlar"),{showManager(true,0)},ui("İndirmeler"),{menuOpen=false;showDownloads()})
+                                            MenuPair(ui("Ayarlar"),{showManager(true,1)},tr("Medya / ekler","Media / attachments"),{menuOpen=false;change(Mode.MINI);MediaHistory.open(this@BrowserService)})
                                             DropdownMenuItem(text={Text(tr("Diğer sayfa işlemleri","More page actions"),fontSize=13.sp)},trailingIcon={Text("›",color=Accent,fontSize=20.sp)},onClick={advanced=true})
                                             HorizontalDivider(color=Ink)
                                             DropdownMenuItem(text={Text(tr("Pencereyi kapat","Close window"),color=Color(0xFFFFA0A7),fontSize=13.sp)},onClick={menuOpen=false;remove(this@BrowserWindow)})
@@ -1762,7 +1762,7 @@ class BrowserService:Service() {
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
                             Text(tr("Çalışma alanı","Workspace"),fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-                            Text("${BrowserState.sessions.size} açık pencere",fontSize=11.sp,color=Color(0xFF9C9FA8))
+                            Text(tr("${BrowserState.sessions.size} açık pencere","${BrowserState.sessions.size} open windows"),fontSize=11.sp,color=Color(0xFF9C9FA8))
                         }
                     }
                     val tab=managerTab

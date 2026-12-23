@@ -186,7 +186,7 @@ object PageLibrary {
         }
         OutlinedTextField(value=query,onValueChange={query=it},singleLine=true,label={Text(tr("Ara","Search"))},modifier=Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            Text("${entries.size} kayıt",fontSize=12.sp,color=Color.Gray,modifier=Modifier.weight(1f))
+            Text(tr("${entries.size} kayıt","${entries.size} entries"),fontSize=12.sp,color=Color.Gray,modifier=Modifier.weight(1f))
             if(tab=="Geçmiş")TextButton(onClick={clear=true},enabled=entries.isNotEmpty()){Text(tr("Geçmişi temizle","Clear history"))}
         }
         LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -223,7 +223,7 @@ class ArchiveActivity:Activity(){
         val archiveUrl=Uri.fromFile(file).toString()
         val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
         root.addView(TextView(this).apply{
-            text="‹  ${e.title}  ·  Çevrimdışı";setPadding(24,24,24,24);setOnClickListener{finish()}
+            text="‹  ${e.title}  ·  "+tr("Çevrimdışı","Offline");setPadding(24,24,24,24);setOnClickListener{finish()}
         },LinearLayout.LayoutParams(-1,-2))
         val w=WebView(this);browser=w
         w.settings.apply{

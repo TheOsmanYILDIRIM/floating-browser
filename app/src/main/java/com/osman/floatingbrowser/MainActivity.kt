@@ -153,7 +153,7 @@ class MainActivity:ComponentActivity() {
                             LibraryPanel(ctx,Modifier.weight(1f),initial=page,fixedTab=true,onOpen={openLibrary(it)},onArchive={PageLibrary.openArchive(ctx,it)})
                         }
                         "Oturumlar"->LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-                            item{WorkspaceHeading("Oturumlar","${live.size} canlı pencere · ${if(live.isEmpty())stored.size else 0} geri yüklenebilir")}
+                            item{WorkspaceHeading("Oturumlar",tr("${live.size} canlı pencere · ${if(live.isEmpty())stored.size else 0} geri yüklenebilir","${live.size} live windows · ${if(live.isEmpty())stored.size else 0} restorable"))}
                             item{Button(onClick={resumeWorkspace()},enabled=recent.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text(tr("▶ Son oturumu aç","▶ Open last session"))}}
                             if(recent.isEmpty())item{Text(tr("Henüz kayıtlı oturum yok.","No saved sessions yet."),color=Muted)}
                             items(recent,key={it.id}){s->
@@ -276,16 +276,16 @@ class MainActivity:ComponentActivity() {
         var width by remember(a.width){mutableFloatStateOf(a.width)}
         var height by remember(a.height){mutableFloatStateOf(a.height)}
         var windowOpacity by remember(a.opacity){mutableFloatStateOf(a.opacity)}
-        Text("Sayfa ölçeği: ${zoom.toInt()}%",fontSize=12.sp)
+        Text(tr("Sayfa ölçeği: ${zoom.toInt()}%","Page zoom: ${zoom.toInt()}%"),fontSize=12.sp)
         Slider(value=zoom,onValueChange={zoom=it},valueRange=PageZoom.MIN.toFloat()..PageZoom.MAX.toFloat(),
             onValueChangeFinished={AppearanceSettings.save(context,AppearanceSettings.value.copy(zoom=zoom.toInt()))})
-        Text("Genişlik: ${(width*100).toInt()}%",fontSize=12.sp)
+        Text(tr("Genişlik: ${(width*100).toInt()}%","Width: ${(width*100).toInt()}%"),fontSize=12.sp)
         Slider(value=width,onValueChange={width=it},valueRange=.65f..1f,
             onValueChangeFinished={AppearanceSettings.save(context,AppearanceSettings.value.copy(width=width))})
-        Text("Yükseklik: ${(height*100).toInt()}%",fontSize=12.sp)
+        Text(tr("Yükseklik: ${(height*100).toInt()}%","Height: ${(height*100).toInt()}%"),fontSize=12.sp)
         Slider(value=height,onValueChange={height=it},valueRange=.35f.. .95f,
             onValueChangeFinished={AppearanceSettings.save(context,AppearanceSettings.value.copy(height=height))})
-        Text("Pencere opaklığı: ${(windowOpacity*100).toInt()}%",fontSize=12.sp)
+        Text(tr("Pencere opaklığı: ${(windowOpacity*100).toInt()}%","Window opacity: ${(windowOpacity*100).toInt()}%"),fontSize=12.sp)
         Slider(value=windowOpacity,onValueChange={windowOpacity=it},valueRange=.45f..1f,
             onValueChangeFinished={AppearanceSettings.save(context,AppearanceSettings.value.copy(opacity=windowOpacity))})
     }

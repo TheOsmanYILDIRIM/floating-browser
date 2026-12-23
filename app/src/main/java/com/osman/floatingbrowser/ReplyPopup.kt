@@ -36,7 +36,7 @@ import org.json.JSONArray
 import kotlin.math.roundToInt
 
 enum class ReplyMode(val label:String){POPUP("Yanıt popup"),EXPAND("Genişlet"),INDICATOR("Sadece renk")}
-data class ReplyPreferences(val mode:ReplyMode=ReplyMode.POPUP,val quick:List<String> = listOf("Devam et","Tamam, yap","Tekrar dene","Kontrol et","Düzelt"))
+data class ReplyPreferences(val mode:ReplyMode=ReplyMode.POPUP,val quick:List<String> = if(isTurkishUi())listOf("Devam et","Tamam, yap","Tekrar dene","Kontrol et","Düzelt") else listOf("Continue","Okay, do it","Try again","Check it","Fix it"))
 object ReplySettings{
     var value by mutableStateOf(ReplyPreferences())
         private set
