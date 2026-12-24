@@ -1023,13 +1023,14 @@ class BrowserService:Service() {
                 if(insets.isVisible(AndroidInsets.Type.ime())&&ime>0)
                     candidate=(b.bottom-(metrics.bounds.bottom-ime)).coerceIn(0,b.height())
                 else if(imeVisible()&&candidate==0){
-                    // Local insets can become zero once this window has moved above the keyboard.
-                    val local=root.rootWindowInsets?.getInsets(AndroidInsets.Type.ime())?.bottom?:0
-                    if(local>0){
-                        val loc=IntArray(2);root.getLocationOnScreen(loc)
-                        candidate=(b.bottom-(loc[1]+root.height-local)).coerceIn(0,b.height())
+                    // A clipped overlay can report a zero local inset even
+                    // while the IME is visible. Retain the last known overlap
+                    // instead of feeding its own resized geometry back in.
+                    candidate=maxOf(keyboard,pendingIme)
+                    if(candidate==0){
+                        val local=root.rootWindowInsets?.getInsets(AndroidInsets.Type.ime())?.bottom?:0
+                        candidate=local.coerceIn(0,b.height())
                     }
-                    if(candidate==0)candidate=maxOf(keyboard,pendingIme)
                 }
             }
             if(candidate!=pendingIme){
@@ -1249,12 +1250,12 @@ class BrowserService:Service() {
                 override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();SmartLoops.interrupt(s.id);pageEpoch++;quickSending=false;resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
-                        s.url=url;BrowserState.store(this@BrowserService)
+                        s.url=url;pageViewport.setBottomAnchor(chatHost(Uri.parse(url).host));BrowserState.store(this@BrowserService)
                         PageLibrary.visit(this@BrowserService,url,view.title.orEmpty())
                     }
                 }
                 override fun onPageFinished(view:WebView,url:String?){
-                    if(view===web&&url?.startsWith("https://")==true&&view.url==url&&!popupRouting){s.url=url;BrowserState.store(this@BrowserService)
+                    if(view===web&&url?.startsWith("https://")==true&&view.url==url&&!popupRouting){s.url=url;pageViewport.setBottomAnchor(chatHost(Uri.parse(url).host));BrowserState.store(this@BrowserService)
                         PageLibrary.visit(this@BrowserService,url,view.title.orEmpty())
                         resetSiteIcon(url)
                         if(s.siteIcon==null)receiveSiteIcon(view,view.favicon)
@@ -1397,6 +1398,11 @@ class BrowserService:Service() {
             val miniH=if(wasMode==Mode.FULL)h else baseH
             val cw=if(mode==Mode.MINI)miniW else ww
             val ch=if(mode==Mode.MINI)miniH else hh
+            // A keyboard or multiline native draft changes only the clip
+            // area. Real page layout changes only for window size/mode/zoom.
+            val nominalH=when(mode){Mode.MINI->miniH;Mode.FULL->h;Mode.FLOAT->baseH}
+            pageViewport.setLogicalHeight(StablePageViewport.nominalHeight(nominalH,dp(CompactToolbar.HEIGHT)+dp(2)))
+            pageViewport.setBottomAnchor(chatHost(Uri.parse(s.url).host))
             val cp=content.layoutParams
             if(cp.width!=cw||cp.height!=ch)content.layoutParams=FrameLayout.LayoutParams(cw,ch)
             // Retain the existing viewport and show a small live area behind the status badge.

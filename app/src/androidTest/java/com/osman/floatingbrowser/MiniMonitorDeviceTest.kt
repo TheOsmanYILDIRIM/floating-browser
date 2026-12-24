@@ -82,6 +82,27 @@ class MiniMonitorDeviceTest{
     }
     @Test fun realWebViewMiniBadgeTransitions(){
         val c=inst.targetContext
+        // Real Chromium child, with synthetic IME/toolbar clip sizes:
+        // exact page dimensions must survive every temporary resize and zoom.
+        main{
+            val viewport=ZoomViewport(c)
+            val child=android.webkit.WebView(c)
+            try{
+                viewport.addView(child)
+                viewport.setLogicalHeight(752)
+                viewport.setBottomAnchor(true)
+                viewport.setPageZoom(80)
+                fun clip(h:Int){
+                    viewport.measure(android.view.View.MeasureSpec.makeMeasureSpec(320,android.view.View.MeasureSpec.EXACTLY),
+                        android.view.View.MeasureSpec.makeMeasureSpec(h,android.view.View.MeasureSpec.EXACTLY))
+                    viewport.layout(0,0,320,h)
+                    assertEquals(400,child.width)
+                    assertEquals(940,child.height)
+                    assertEquals(h-752,child.top)
+                }
+                for(h in listOf(752,480,400,360,480,752))clip(h)
+            }finally{viewport.removeView(child);child.destroy()}
+        }
         main{ReplySettings.save(c,ReplyPreferences(mode=ReplyMode.INDICATOR))}
         inst.startActivitySync(Intent(Intent.ACTION_VIEW,Uri.parse(MonitorFixture.URL),c,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         await("fixture and native IDLE"){MonitorFixture.window!=null&&phase()==Phase.IDLE}

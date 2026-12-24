@@ -55,6 +55,17 @@ class AppearanceTest {
         assertFalse(CompactToolbar.actions(Mode.MINI,true,true,400).contains(ChromeAction.WRITE))
         assertFalse(CompactToolbar.actions(Mode.MINI,true,true,400).contains(ChromeAction.TASK))
     }
+    @Test fun keyboardClipDoesNotChangeLogicalPageHeight(){
+        val nominal=StablePageViewport.nominalHeight(800,48)
+        assertEquals(752,nominal)
+        assertEquals(0,StablePageViewport.offset(752,nominal,true))
+        assertEquals(-352,StablePageViewport.offset(400,nominal,true))
+        assertEquals(-392,StablePageViewport.offset(360,nominal,true))
+        assertEquals(0,StablePageViewport.offset(400,nominal,false))
+        assertEquals(0,StablePageViewport.offset(800,nominal,true))
+        assertEquals(1,StablePageViewport.nominalHeight(20,48))
+        assertEquals(940,PageZoom.viewportPixels(nominal,80))
+    }
     @Test fun toolbarTapDoesNotBecomeDrag(){
         val g=ToolbarDragGesture(100f,200f,8f)
         assertNull(g.move(103f,204f));assertNull(g.move(108f,200f));assertFalse(g.dragging)
