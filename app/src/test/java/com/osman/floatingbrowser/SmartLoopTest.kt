@@ -49,6 +49,17 @@ class SmartLoopTest{
         assertEquals(LoopStatus.DONE,loopDecision(sent,23000,Phase.READY,reply(2,"[FB_AGENT:"+k+":1:DONE]")).run.status)
         assertEquals(LoopStatus.PAUSED,loopDecision(sent,23000,Phase.ACTION,null).run.status)
     }
+    @Test fun agentBudgetDoesNotMisreportTaskCompletion(){
+        val k="0123456789abcdef0123456789abcdef"
+        val r=run().copy(agentKey=k,count=2,pending=true,sent=1,seen=1,deadline=120000)
+        val last=loopSent(r,1000,"")
+        assertEquals(3,last.count)
+        assertEquals(LoopStatus.RUNNING,last.status)
+        val wake=reply(2,"[FB_AGENT:"+k+":3:WAKE:10]")
+        assertEquals(LoopStatus.STOPPED,loopDecision(last,2000,Phase.READY,wake).run.status)
+        assertEquals(LoopStatus.DONE,loopDecision(last,2000,Phase.READY,reply(2,"[FB_AGENT:"+k+":3:DONE]")).run.status)
+        assertEquals(LoopStatus.STOPPED,loopDecision(last,120000,Phase.BUSY,null).run.status)
+    }
     @Test fun waitForConfirmedReplyAndDelay(){
         val r=run()
         assertFalse(loopDecision(r,9000,Phase.BUSY,null).send)

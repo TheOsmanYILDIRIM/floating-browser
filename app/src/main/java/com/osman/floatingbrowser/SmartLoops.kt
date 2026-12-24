@@ -108,7 +108,7 @@ WAKE: belirttiğin süre sonra doğrulanmış yanıt üzerinden yeniden çağrı
 internal data class LoopDecision(val run:LoopRun,val send:Boolean=false)
 internal fun loopDecision(run:LoopRun,now:Long,phase:Phase,reply:CompletedReply?):LoopDecision{
     if(run.status!=LoopStatus.RUNNING||run.pending)return LoopDecision(run)
-    if(now>=run.deadline)return LoopDecision(run.copy(status=LoopStatus.DONE,note="Time limit"))
+    if(now>=run.deadline)return LoopDecision(run.copy(status=if(run.agentKey.isNotEmpty())LoopStatus.STOPPED else LoopStatus.DONE,note="Time limit"))
     if(phase==Phase.ERROR||phase==Phase.ACTION)return LoopDecision(run.copy(status=LoopStatus.PAUSED,note=if(phase==Phase.ERROR)"Chat error" else "Approval required"))
     if(phase!=Phase.READY||reply==null||reply.url!=run.url||reply.revision<=run.sent)return LoopDecision(run)
     var next=run
@@ -120,8 +120,9 @@ internal fun loopDecision(run:LoopRun,now:Long,phase:Phase,reply:CompletedReply?
                 "DONE"->return LoopDecision(run.copy(seen=reply.revision,status=LoopStatus.DONE,note="Agent completed"))
                 "NEED_USER"->return LoopDecision(run.copy(seen=reply.revision,status=LoopStatus.PAUSED,note="Agent needs user"))
                 "WAKE"->{
+                    if(run.count>=run.spec.maxRuns)return LoopDecision(run.copy(status=LoopStatus.STOPPED,note="Send limit reached"))
                     val due=now+cmd.seconds*1000
-                    if(due>=run.deadline)return LoopDecision(run.copy(status=LoopStatus.DONE,note="Time limit"))
+                    if(due>=run.deadline)return LoopDecision(run.copy(status=LoopStatus.STOPPED,note="Time limit"))
                     next=run.copy(seen=reply.revision,due=due,agentWaiting=true,note="Agent wake scheduled")
                 }
                 else->return LoopDecision(run.copy(status=LoopStatus.PAUSED,note="Agent command missing or invalid"))
@@ -142,6 +143,9 @@ internal fun loopSent(run:LoopRun,now:Long,error:String):LoopRun{
     if(!run.pending)return run
     if(error.isNotEmpty())return run.copy(pending=false,status=if(run.status==LoopStatus.STOPPED)LoopStatus.STOPPED else LoopStatus.PAUSED,note=error)
     val count=run.count+1
+    if(run.agentKey.isNotEmpty())return run.copy(count=count,pending=false,agentWaiting=false,
+        status=if(run.status==LoopStatus.RUNNING&&now>=run.deadline)LoopStatus.STOPPED else run.status,
+        note=if(now>=run.deadline)"Time limit" else "Send confirmed")
     val finished=count>=run.spec.maxRuns||run.spec.trigger in setOf(LoopTrigger.once,LoopTrigger.at)||now>=run.deadline
     return run.copy(count=count,pending=false,due=now+run.spec.delay,
         status=if(run.status!=LoopStatus.RUNNING)run.status else if(finished)LoopStatus.DONE else LoopStatus.RUNNING,
@@ -217,7 +221,7 @@ internal object SmartLoops{
         if(run.status!=LoopStatus.RUNNING||run.pending)return
         if(url!=run.url){interrupt(id);return}
         if(run.agentKey.isNotEmpty()&&run.note=="Agent waiting for setup"){
-            if(SystemClock.elapsedRealtime()>=run.deadline){runs[id]=run.copy(status=LoopStatus.DONE,note="Time limit");return}
+            if(SystemClock.elapsedRealtime()>=run.deadline){runs[id]=run.copy(status=LoopStatus.STOPPED,note="Time limit");return}
             if(phase==Phase.ERROR||phase==Phase.ACTION){runs[id]=run.copy(status=LoopStatus.PAUSED,note="Approval required");return}
             if(phase!=Phase.READY||reply==null||reply.url!=run.url||reply.truncated)return
             if(reply.revision<=maxOf(run.sent,run.seen)||AgentLoopProtocol.parse(reply.text,run.agentKey,run.count)==null)return
