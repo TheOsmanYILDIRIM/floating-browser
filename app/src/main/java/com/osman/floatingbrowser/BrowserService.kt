@@ -114,6 +114,11 @@ class BrowserService:Service() {
                 val opened=recent().map{RecentChat(it.title,it.url)}
                 RecentChatSnapshot(recentChatRows(opened+localRecentChats(PageLibrary.history),""),source?.id)
             },
+            readChats={done->
+                val target=recent().firstNotNullOfOrNull{session->windows[session.id]?.takeIf{chatHost(Uri.parse(it.s.url).host)}}
+                if(target==null)done(emptyList())else target.captureRecentChats(done)
+            },
+            onWebHistory={openChatHistory()},
             onRecent={url->
                 if(recentChatKey(url)!=null){
                     val existing=windows.values.firstOrNull{recentChatKey(it.s.url)==recentChatKey(url)}
@@ -124,6 +129,12 @@ class BrowserService:Service() {
             canOpenRecent={url->windows.size<MAX_LIVE_SESSIONS||windows.values.any{recentChatKey(it.s.url)==recentChatKey(url)}})
         sessionChooser=chooser
         if(!chooser.show())closeSessionChooser() else downloadBar?.raise()
+    }
+    private fun openChatHistory(){
+        val target=recent().firstNotNullOfOrNull{session->windows[session.id]?.takeIf{chatHost(Uri.parse(it.s.url).host)}}
+        closeSessionChooser()
+        if(target!=null){selectWindow(target.s.id);target.openChatSearch()}
+        else add(Session(start="https://chatgpt.com/"))
     }
     private var replyPopup:ReplyPopup?=null
     private var replyPopupId:String?=null
@@ -243,6 +254,7 @@ class BrowserService:Service() {
                 val target=intent.getStringExtra("id")?.takeIf{windows.containsKey(it)}?:recent().firstOrNull()?.id
                 target?.let{selectWindow(it)}
             }
+            "history"->{if(windows.isEmpty())restoreWindows();openChatHistory()}
             "expand"->intent.getStringExtra("id")?.let(::selectWindow)
             "close"->windows[intent.getStringExtra("id")]?.let{remove(it)}
             "stop"->{if(saveAndCloseApplication())return START_NOT_STICKY}
@@ -299,7 +311,7 @@ class BrowserService:Service() {
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
-    override fun onDestroy(){shuttingDown=true;contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){shuttingDown=true;SmartLoops.stopAll();RecentChatCache.clear();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -452,6 +464,13 @@ class BrowserService:Service() {
             completedReply=null;readRevision=-1;readUrl=""
             if(replyPopupId==s.id)closeReplyPopup()
         }
+        private fun tickLoop(revision:Int,url:String){
+            val reply=completedReply?.takeIf{it.revision==revision&&it.url==url}
+            SmartLoops.tick(s.id,url,s.phase,reply){message,guard,done->
+                if(reply==null){done("No confirmed reply");return@tick}
+                sendQuickReply(reply,message,done,guard)
+            }
+        }
         private var previewTicket=""
         private var previewUntil=0L
         fun previewAttachment(reply:CompletedReply,index:Int){
@@ -478,13 +497,15 @@ class BrowserService:Service() {
                             (0 until minOf(a?.length()?:0,12)).map{a!!.optString(it).take(160)})
                     }
                 }.getOrNull()
-                if(reply==null||reply.text.isBlank())return@evaluateJavascript
+                if(reply==null||reply.text.isBlank()){if(SmartLoops.active(s.id))readRevision=-1;return@evaluateJavascript}
                 completedReply=reply
-                if(s.mode==Mode.MINI&&ReplySettings.value.mode==ReplyMode.POPUP)showReplyPopup(s.id,reply,true)
+                if(SmartLoops.active(s.id))tickLoop(revision,url)
+                else if(s.mode==Mode.MINI&&ReplySettings.value.mode==ReplyMode.POPUP)showReplyPopup(s.id,reply,true)
             }
         }
-        fun sendQuickReply(reply:CompletedReply,message:String,done:(String)->Unit){
-            if(!matchesReply(reply)||quickSending||message.isBlank()||message.length>4000){done(tr("Sohbet değişti veya başka gönderim sürüyor.","Chat changed or another message is being sent."));return}
+        fun sendQuickReply(reply:CompletedReply,message:String,done:(String)->Unit,loopGuard:(()->Boolean)?=null){
+            val eligible=if(loopGuard==null)matchesReply(reply) else attached&&s.phase==Phase.READY&&completedReply==reply&&web.url==reply.url&&loopGuard()
+            if(!eligible||quickSending||message.isBlank()||message.length>4000){done(tr("Sohbet değişti veya başka gönderim sürüyor.","Chat changed or another message is being sent."));return}
             val v=web;val epoch=pageEpoch
             quickSending=true
             val started=SystemClock.elapsedRealtime()
@@ -518,6 +539,7 @@ class BrowserService:Service() {
             }
             val commit=object:Runnable{
                 override fun run(){
+                    if(loopGuard!=null&&!loopGuard()){finish(tr("Görev duraklatıldı; taslağı kontrol et.","Task paused; check the draft."));return}
                     evaluate("window.__floatingQuickCommit()"){state->
                         when {
                             state=="WAIT"->root.postDelayed(confirm,300)
@@ -544,7 +566,7 @@ class BrowserService:Service() {
             val old=web
             val url=if(dead)s.url else recoveryPageUrl(old.url,s.url)
             closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest()
-            mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply()
+            mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();SmartLoops.interrupt(s.id)
             pageEpoch++;resetHistoryClock();contextPasteId="";pollPending=false;quickSending=false;archiveSaving=false
             downloads.cancelAll();downloadAllowedUntil=0L;lastGesture=0L;previewTicket=""
             popupSource=null;popupParentId=null;popupRouting=false
@@ -765,8 +787,9 @@ class BrowserService:Service() {
                                     if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService);PageLibrary.updateTitle(this@BrowserService,url.orEmpty(),s.title)}
                                     val phase=Phase.valueOf(o.getString("phase"))
                                     if(!quickSending)applyPhase(phase)
-                                    if(phase==Phase.READY&&!quickSending&&ReplySettings.value.mode==ReplyMode.POPUP)
+                                    if(phase==Phase.READY&&!quickSending&&(ReplySettings.value.mode==ReplyMode.POPUP||SmartLoops.active(s.id)))
                                         readCompletedReply(o.optInt("revision"),url.orEmpty())
+                                    if(!quickSending)tickLoop(o.optInt("revision"),url.orEmpty())
                                 }
                             }
                         }
@@ -905,7 +928,7 @@ class BrowserService:Service() {
             val target=AutomationSettings.value.completion(s.phase,p,s.mode,wasMode,pickerOpen||Picker.active)
             s.phase=p
             if(p!=Phase.READY&&completedReply!=null)clearCompletedReply()
-            if(target!=null&&attached&&ReplySettings.value.mode==ReplyMode.EXPAND)autoExpand(s.id)
+            if(target!=null&&attached&&!SmartLoops.active(s.id)&&ReplySettings.value.mode==ReplyMode.EXPAND)autoExpand(s.id)
         }
         private fun cancelMediaRequest(request:PermissionRequest?=null,canceledByWeb:Boolean=false){
             val active=mediaRequest?:return
@@ -1109,7 +1132,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();pageEpoch++;resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();SmartLoops.interrupt(s.id);pageEpoch++;resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         s.url=url;BrowserState.store(this@BrowserService)
@@ -1449,6 +1472,36 @@ class BrowserService:Service() {
             }
             call(args("begin").put("total",item.text.length)){result->if(result=="OK")next(0)else finish(result)}
         }
+        fun captureRecentChats(done:(List<RecentChat>)->Unit){
+            val v=web;val url=v.url.orEmpty();val epoch=pageEpoch
+            if(!attached||rendererUnresponsive||!chatHost(Uri.parse(url).host)){done(emptyList());return}
+            v.evaluateJavascript("window.__floatingChatTools ? window.__floatingChatTools.recentChats() : null"){raw->
+                if(!attached||web!==v||pageEpoch!=epoch||v.url!=url){done(emptyList());return@evaluateJavascript}
+                val rows=runCatching{
+                    val array=JSONArray(raw?:"[]")
+                    recentChatRows((0 until minOf(array.length(),30)).mapNotNull{i->
+                        val item=array.optJSONObject(i)?:return@mapNotNull null
+                        val title=item.optString("title").trim().take(180);val link=item.optString("url")
+                        if(title.isBlank()||recentChatKey(link)==null)null else RecentChat(title,link)
+                    },"")
+                }.getOrDefault(emptyList())
+                RecentChatCache.update(rows);done(rows)
+            }
+        }
+        fun openChatSearch(){
+            val v=web;val epoch=pageEpoch
+            if(!attached||rendererUnresponsive||!chatHost(Uri.parse(v.url.orEmpty()).host))return
+            v.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.openRecentSearch()"){raw->
+                if(!attached||v!==web||pageEpoch!=epoch)return@evaluateJavascript
+                if(raw!="true"){
+                    v.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.openRecentSidebar()",null)
+                    root.postDelayed({
+                        if(attached&&v===web&&pageEpoch==epoch&&s.mode!=Mode.MINI)
+                            v.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.openRecentSearch()",null)
+                    },400L)
+                }
+            }
+        }
         fun capturePreview():androidx.compose.ui.graphics.ImageBitmap? {
             val w=pageViewport.width;val h=pageViewport.height
             if(!attached||w<=0||h<=0||rendererUnresponsive)return null
@@ -1465,7 +1518,7 @@ class BrowserService:Service() {
                 if(varied)bitmap.asImageBitmap()else {bitmap.recycle();null}
             }.getOrNull()
         }
-        fun dispose(){resetHistoryClock();contextPasteId="";root.removeCallbacks(miniLongPress);closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
+        fun dispose(){SmartLoops.interrupt(s.id);resetHistoryClock();contextPasteId="";root.removeCallbacks(miniLongPress);closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
             chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();pageViewport.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
         @Composable private fun SiteMark(session:Session,modifier:Modifier){
             val icon=session.siteIcon
@@ -1648,6 +1701,9 @@ class BrowserService:Service() {
                                                 Surface(shape=RoundedCornerShape(14.dp),color=Ink,modifier=Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp)){
                                                     Column(Modifier.padding(vertical=2.dp)){
                                                         DropdownMenuItem(text={Column{Text("Compact",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text(tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;openChatCompact()})
+                                                        DropdownMenuItem(text={Text("Smart Loop",fontSize=14.sp)},onClick={menuOpen=false;change(Mode.MINI);SmartLoopActivity.open(this@BrowserService,s.id)})
+                                                        DropdownMenuItem(text={Text(tr("Son sohbetleri al","Capture recent chats"),fontSize=13.sp)},onClick={menuOpen=false;captureRecentChats{rows->Toast.makeText(this@BrowserService,if(rows.isEmpty())tr("Liste görünmüyor; ChatGPT aramasını aç.","List not visible; open ChatGPT search.")else tr("${rows.size} sohbet alındı","${rows.size} chats captured"),Toast.LENGTH_SHORT).show()}})
+                                                        DropdownMenuItem(text={Text(tr("Sohbet ara","Search chats"),fontSize=13.sp)},onClick={menuOpen=false;openChatSearch()})
                                                         if(contextTransfer.available(SystemClock.elapsedRealtime())!=null){
                                                             HorizontalDivider(color=Panel)
                                                             DropdownMenuItem(text={Column{Text(tr("Bağlamı yapıştır","Paste context"),fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text(tr("Hazır sohbeti mesaj alanına ekle","Insert prepared chat into composer"),fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;pasteChatContext()})

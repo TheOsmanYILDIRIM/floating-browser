@@ -1,0 +1,49 @@
+package com.osman.floatingbrowser
+import org.junit.Assert.*
+import org.junit.Test
+class SmartLoopTest{
+    private val url="https://chatgpt.com/c/abc"
+    private fun spec(trigger:LoopTrigger=LoopTrigger.after_reply,until:String="^DONE$")=LoopSpec("Task","Continue",trigger,5000,until,60000,3)
+    private fun run(spec:LoopSpec=spec())=LoopRun("token",spec,url,60000,5000)
+    private fun reply(rev:Int,text:String="Working",truncated:Boolean=false)=CompletedReply(url,rev,text,truncated)
+    @Test fun waitForConfirmedReplyAndDelay(){
+        val r=run()
+        assertFalse(loopDecision(r,9000,Phase.BUSY,null).send)
+        val ready=loopDecision(r,10000,Phase.READY,reply(1)).run
+        assertEquals(15000L,ready.due)
+        assertFalse(loopDecision(ready,14999,Phase.READY,reply(1)).send)
+        val send=loopDecision(ready,15000,Phase.READY,reply(1))
+        assertTrue(send.send);assertTrue(send.run.pending)
+        assertFalse(loopDecision(send.run,16000,Phase.READY,reply(1)).send)
+        val sent=loopSent(send.run,16000,"")
+        assertEquals(1,sent.count)
+        assertFalse(loopDecision(sent,30000,Phase.READY,reply(1)).send)
+        assertEquals(35000L,loopDecision(sent,30000,Phase.READY,reply(2)).run.due)
+    }
+    @Test fun conditionAndSafetyStops(){
+        assertEquals(LoopStatus.DONE,loopDecision(run(),1000,Phase.READY,reply(1,"work\nDONE")).run.status)
+        assertEquals(LoopStatus.PAUSED,loopDecision(run(),1000,Phase.READY,reply(1,"DONE",true)).run.status)
+        assertEquals(LoopStatus.PAUSED,loopDecision(run(),1000,Phase.ACTION,null).run.status)
+        assertEquals(LoopStatus.PAUSED,loopDecision(run(),1000,Phase.ERROR,null).run.status)
+        assertEquals(LoopStatus.DONE,loopDecision(run(),60000,Phase.BUSY,null).run.status)
+        assertEquals(LoopStatus.PAUSED,loopSent(run().copy(pending=true),1000,"uncertain").status)
+    }
+    @Test fun singleAndIntervalNeverCatchUpOrReuseReply(){
+        val once=loopDecision(run(spec(LoopTrigger.once)),9000,Phase.READY,reply(1)).run
+        assertEquals(LoopStatus.DONE,loopSent(once,10000,"").status)
+        val interval=loopDecision(run(spec(LoopTrigger.interval)),9000,Phase.READY,reply(1)).run
+        val sent=loopSent(interval,10000,"")
+        assertEquals(15000L,sent.due)
+        assertFalse(loopDecision(sent,90000,Phase.READY,reply(1)).send)
+        assertFalse(loopDecision(sent,20000,Phase.READY,reply(1)).send)
+        assertTrue(loopDecision(sent,20000,Phase.READY,reply(2)).send)
+    }
+    @Test fun schemaRoundTripAndStrictFields(){
+        val valid=spec().json().toString()
+        assertEquals(spec(),LoopSchema.parse(valid))
+        assertTrue(runCatching{LoopSchema.parse(spec().json().put("unexpected",true).toString())}.isFailure)
+        assertTrue(runCatching{LoopSchema.parse(spec().json().put("until","(?=DONE)").toString())}.isFailure)
+        assertTrue(runCatching{LoopSchema.parse(spec().json().put("max_runs",101).toString())}.isFailure)
+        assertTrue(runCatching{LoopSchema.parse(spec().json().put("delay","1s").toString())}.isFailure)
+    }
+}

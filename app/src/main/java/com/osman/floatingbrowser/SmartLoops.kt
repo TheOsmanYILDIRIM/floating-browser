@@ -1,0 +1,161 @@
+package com.osman.floatingbrowser
+
+import android.content.Context
+import android.os.SystemClock
+import androidx.compose.runtime.*
+import com.google.re2j.Pattern
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.OffsetDateTime
+import java.util.UUID
+
+internal enum class LoopTrigger { after_reply, interval, once, at }
+internal data class LoopSpec(val name:String,val message:String,val trigger:LoopTrigger,
+    val delay:Long,val until:String,val maxDuration:Long,val maxRuns:Int,val at:String=""){
+    val pattern:Pattern?=until.takeIf{it.isNotEmpty()}?.let{Pattern.compile(it,Pattern.MULTILINE)}
+    fun json()=JSONObject().put("version",1).put("name",name).put("message",message)
+        .put("trigger",trigger.name).put("delay",(delay/1000).toString()+"s").put("until",until)
+        .put("max_duration",(maxDuration/1000).toString()+"s").put("max_runs",maxRuns)
+        .apply{if(trigger==LoopTrigger.at)put("at",at)}
+}
+internal object LoopSchema{
+    private val keys=setOf("version","name","message","trigger","delay","until","max_duration","max_runs","at")
+    fun duration(value:String):Long{
+        val match=Regex("^([0-9]{1,6})(s|m|h)$").matchEntire(value.trim())?:error("Duration: 15s, 2m or 2h")
+        val unit=when(match.groupValues[2]){"s"->1000L;"m"->60000L;else->3600000L}
+        return match.groupValues[1].toLong()*unit
+    }
+    private fun string(o:JSONObject,key:String):String =
+        (o.opt(key) as? String)?:error("Invalid field: "+key)
+    private fun integer(o:JSONObject,key:String):Int {
+        val n=o.opt(key) as? Number?:error("Invalid integer: "+key)
+        val i=n.toInt()
+        require(n.toDouble()==i.toDouble()){ "Invalid integer: "+key }
+        return i
+    }
+    fun parse(text:String):LoopSpec{
+        require(text.length<=24000){"JSON too long"}
+        val o=JSONObject(text)
+        require(o.keys().asSequence().all{it in keys}){"Unknown field"}
+        require(integer(o,"version")==1){"Unsupported version"}
+        val name=string(o,"name").trim();val message=string(o,"message").trim()
+        val trigger=LoopTrigger.valueOf(string(o,"trigger"))
+        val delay=duration(string(o,"delay"));val until=string(o,"until")
+        val maxDuration=duration(string(o,"max_duration"));val maxRuns=integer(o,"max_runs")
+        val at=if(trigger==LoopTrigger.at)string(o,"at") else ""
+        require(name.length in 1..80&&message.length in 1..4000){"Name 1–80, message 1–4000 characters"}
+        require(delay in 5000L..3600000L){"Delay: 5s–1h"}
+        require(maxDuration in 5000L..86400000L&&maxRuns in 1..100){"Limits: 5s–24h, 1–100 sends"}
+        require(until.length<=256){"Regex: up to 256 characters"}
+        require(trigger==LoopTrigger.at||delay<=maxDuration){"Delay exceeds duration"}
+        if(trigger==LoopTrigger.at)OffsetDateTime.parse(at)
+        else require(!o.has("at")){"at is only allowed with trigger at"}
+        return LoopSpec(name,message,trigger,delay,until,maxDuration,maxRuns,at)
+    }
+    val aiPrompt="""Create a Floating Browser Smart Loop task from my request. Return one JSON object only, no Markdown. Schema:
+{"version":1,"name":"Continue task","message":"Continue from where you left off.","trigger":"after_reply","delay":"15s","until":"^\\[TASK_DONE\\]$","max_duration":"2h","max_runs":30}
+trigger: after_reply (wait after each completed reply), interval (minimum delay between confirmed sends), once (one delayed send), at (one send at an ISO-8601 timestamp with offset; add "at":"2026-12-25T14:30:00+03:00"). All modes require a confirmed completed reply in the selected existing chat before sending; no catch-up. delay: 5s–1h, duration: 5s–24h, max_runs: 1–100, name: 1–80 chars, message: 1–4000 chars. until: RE2 regex, max 256 chars, multiline, matched only against the latest completed assistant reply; empty string disables it. No backreferences or lookaround. Prefer a unique explicit completion marker, and instruct the assistant to emit it only when truly done. Do not ask it to bypass confirmations, limits or errors. Use exactly these fields; at only for trigger at. The user previews and explicitly starts the task; uncertain sends, drafts, approvals and errors pause it. No API access or automatic restart after app exit."""
+}
+internal enum class LoopStatus{ RUNNING, PAUSED, DONE, STOPPED }
+internal data class LoopRun(val token:String,val spec:LoopSpec,val url:String,val deadline:Long,val due:Long,
+    val status:LoopStatus=LoopStatus.RUNNING,val count:Int=0,val seen:Int=-1,val sent:Int=-1,
+    val pending:Boolean=false,val note:String="")
+internal data class LoopDecision(val run:LoopRun,val send:Boolean=false)
+internal fun loopDecision(run:LoopRun,now:Long,phase:Phase,reply:CompletedReply?):LoopDecision{
+    if(run.status!=LoopStatus.RUNNING||run.pending)return LoopDecision(run)
+    if(now>=run.deadline)return LoopDecision(run.copy(status=LoopStatus.DONE,note="Time limit"))
+    if(phase==Phase.ERROR||phase==Phase.ACTION)return LoopDecision(run.copy(status=LoopStatus.PAUSED,note=if(phase==Phase.ERROR)"Chat error" else "Approval required"))
+    if(phase!=Phase.READY||reply==null||reply.url!=run.url||reply.revision<=run.sent)return LoopDecision(run)
+    var next=run
+    if(reply.revision!=run.seen){
+        if(run.spec.pattern!=null&&reply.truncated)return LoopDecision(run.copy(status=LoopStatus.PAUSED,note="Reply too long to check condition safely"))
+        if(run.spec.pattern?.matcher(reply.text)?.find()==true)return LoopDecision(run.copy(status=LoopStatus.DONE,note="Stop condition matched"))
+        next=run.copy(seen=reply.revision,due=if(run.spec.trigger==LoopTrigger.after_reply)now+run.spec.delay else run.due)
+    }
+    if(now<next.due)return LoopDecision(next)
+    return LoopDecision(next.copy(pending=true,sent=reply.revision,note="Sending"),true)
+}
+internal fun loopSent(run:LoopRun,now:Long,error:String):LoopRun{
+    if(!run.pending)return run
+    if(error.isNotEmpty())return run.copy(pending=false,status=if(run.status==LoopStatus.STOPPED)LoopStatus.STOPPED else LoopStatus.PAUSED,note=error)
+    val count=run.count+1
+    val finished=count>=run.spec.maxRuns||run.spec.trigger in setOf(LoopTrigger.once,LoopTrigger.at)||now>=run.deadline
+    return run.copy(count=count,pending=false,due=now+run.spec.delay,
+        status=if(run.status!=LoopStatus.RUNNING)run.status else if(finished)LoopStatus.DONE else LoopStatus.RUNNING,
+        note=if(finished)"Send limit reached" else "Send confirmed")
+}
+internal data class LoopTemplate(val id:String,val spec:LoopSpec)
+internal object SmartLoops{
+    val templates=mutableStateListOf<LoopTemplate>()
+    val runs=mutableStateMapOf<String,LoopRun>()
+    private var loaded=false
+    private fun prefs(c:Context)=c.getSharedPreferences("smart_loop_templates",0)
+    fun load(c:Context){
+        if(loaded)return
+        loaded=true
+        runCatching{
+            val array=JSONArray(prefs(c).getString("items","[]"))
+            for(i in 0 until minOf(array.length(),50)){
+                runCatching{val item=array.getJSONObject(i);LoopTemplate(item.getString("id"),LoopSchema.parse(item.getJSONObject("spec").toString()))}
+                    .getOrNull()?.let{templates.add(it)}
+            }
+        }
+    }
+    private fun persist(c:Context,items:List<LoopTemplate>):Boolean{
+        val a=JSONArray();items.forEach{a.put(JSONObject().put("id",it.id).put("spec",it.spec.json()))}
+        if(!prefs(c).edit().putString("items",a.toString()).commit())return false
+        templates.clear();templates.addAll(items);return true
+    }
+    fun save(c:Context,id:String?,spec:LoopSpec):Boolean{
+        load(c)
+        val list=templates.toMutableList()
+        val i=list.indexOfFirst{it.id==id}
+        if(i>=0)list[i]=LoopTemplate(list[i].id,spec)
+        else{if(list.size>=50)return false;list.add(0,LoopTemplate(UUID.randomUUID().toString(),spec))}
+        return persist(c,list)
+    }
+    fun delete(c:Context,id:String)=persist(c,templates.filterNot{it.id==id})
+    fun active(id:String)=runs[id]?.status==LoopStatus.RUNNING
+    fun start(session:Session,spec:LoopSpec):Boolean{
+        if(recentChatKey(session.url)==null||runs[session.id]?.let{it.pending||it.status==LoopStatus.RUNNING}==true)return false
+        val now=SystemClock.elapsedRealtime()
+        val wait=if(spec.trigger==LoopTrigger.at){
+            val diff=OffsetDateTime.parse(spec.at).toInstant().toEpochMilli()-System.currentTimeMillis()
+            if(diff<0||diff>=spec.maxDuration)return false
+            diff
+        }else spec.delay
+        runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,session.url,now+spec.maxDuration,now+wait)
+        // Keep completed summaries bounded.
+        if(runs.size>12)runs.entries.firstOrNull{it.key!=session.id&&!it.value.pending&&it.value.status!=LoopStatus.RUNNING}?.let{runs.remove(it.key)}
+        return true
+    }
+    fun tick(id:String,url:String,phase:Phase,reply:CompletedReply?,send:(String,()->Boolean,(String)->Unit)->Unit){
+        val run=runs[id]?:return
+        if(run.status!=LoopStatus.RUNNING||run.pending)return
+        if(url!=run.url){interrupt(id);return}
+        val decision=loopDecision(run,SystemClock.elapsedRealtime(),phase,reply)
+        if(decision.run!=run)runs[id]=decision.run
+        if(!decision.send)return
+        val token=run.token
+        val guard={runs[id]?.let{it.token==token&&it.pending&&it.status==LoopStatus.RUNNING&&SystemClock.elapsedRealtime()<it.deadline}==true}
+        send(run.spec.message,guard){error->
+            val current=runs[id]
+            if(current!=null&&current.token==token)runs[id]=loopSent(current,SystemClock.elapsedRealtime(),error)
+        }
+    }
+    fun pause(id:String){runs[id]?.takeIf{it.status==LoopStatus.RUNNING}?.let{runs[id]=it.copy(status=LoopStatus.PAUSED,note="Paused by user")}}
+    fun resume(session:Session):Boolean{
+        val r=runs[session.id]?:return false
+        val now=SystemClock.elapsedRealtime()
+        if(r.status!=LoopStatus.PAUSED||r.pending||r.url!=session.url||now>=r.deadline)return false
+        runs[session.id]=r.copy(status=LoopStatus.RUNNING,due=now+r.spec.delay,seen=-1,note="Resumed")
+        return true
+    }
+    fun stop(id:String){runs[id]?.let{runs[id]=it.copy(status=LoopStatus.STOPPED,note="Stopped by user")}}
+    fun interrupt(id:String){
+        runs[id]?.takeIf{it.status==LoopStatus.RUNNING||it.pending}?.let{
+            runs[id]=it.copy(token=UUID.randomUUID().toString(),status=LoopStatus.PAUSED,pending=false,note="Page changed; verify chat before restarting")
+        }
+    }
+    fun stopAll(){runs.clear()}
+}

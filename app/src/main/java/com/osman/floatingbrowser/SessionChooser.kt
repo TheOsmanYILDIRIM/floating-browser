@@ -54,7 +54,28 @@ internal fun localRecentChats(history:List<LibraryEntry>):List<RecentChat> =
 internal fun recentChatRows(entries:List<RecentChat>,query:String):List<RecentChat> =
     entries.asSequence().filter{recentChatKey(it.url)!=null}
         .filter{query.isBlank()||it.title.contains(query.trim(),true)||it.url.contains(query.trim(),true)}
-        .distinctBy{recentChatKey(it.url)}.take(80).toList()
+        .distinctBy{recentChatKey(it.url)}.take(30).toList()
+internal object RecentChatCache {
+    var rows by mutableStateOf(emptyList<RecentChat>())
+        private set
+    fun update(items:List<RecentChat>){if(items.isNotEmpty())rows=recentChatRows(items,"")}
+    fun clear(){rows=emptyList()}
+}
+@Composable internal fun WorkspaceShortcuts(enabled:Boolean=true,editing:Boolean=false,selected:String?=null,onClick:(String,String)->Unit){
+    val defaults=listOf("ChatGPT" to "https://chatgpt.com/","Google" to "https://www.google.com/","GitHub" to "https://github.com/","Colab" to "https://colab.research.google.com/","Drive" to "https://drive.google.com/")
+    val links=(PageLibrary.favorites.map{it.title to it.url}+defaults).distinctBy{it.second}
+    LazyRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        items(links,key={it.second}){(title,url)->
+            val label=PageLibrary.shortcutName(url,title)
+            Surface(onClick={onClick(url,label)},enabled=enabled||editing,modifier=Modifier.width(100.dp),shape=RoundedCornerShape(12.dp),color=if(editing&&selected==url)Accent.copy(alpha=.22f) else Ink){
+                Column(Modifier.padding(horizontal=8.dp,vertical=9.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                    Text(if(editing)"✎" else label.take(1).uppercase(),color=Accent,fontSize=21.sp,fontWeight=FontWeight.Bold)
+                    Text(label,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=11.sp)
+                }
+            }
+        }
+    }
+}
 internal data class SessionCard(val session:Session,val preview:ImageBitmap?)
 private class ChooserOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistryOwner{
     private val life=LifecycleRegistry(this)
@@ -73,6 +94,8 @@ internal class SessionChooser(
     private val capture:(String)->ImageBitmap?,private val onDismiss:()->Unit,
     private val onSelect:(String)->Unit,private val onRemove:(String)->Unit,private val onNew:(String)->Unit,
     private val localChats:()->RecentChatSnapshot,
+    private val readChats:((List<RecentChat>)->Unit)->Unit,
+    private val onWebHistory:()->Unit,
     private val onRecent:(String)->Unit,private val canOpenRecent:(String)->Boolean
 ){
     private val owner=ChooserOwner()
@@ -91,23 +114,25 @@ internal class SessionChooser(
     private var chatsLoading by mutableStateOf(false)
     private var chatRequest=0
     private var chatsStarted=false
-    private var reader:RecentChatReader?=null
     private var visitedChats by mutableStateOf(emptyList<RecentChat>())
     private fun refreshChats(){
-        if(closed||!attached||chatsLoading)return
+        if(closed||!attached)return
         val request=++chatRequest
         val local=localChats()
         visitedChats=local.rows
+        recentChats=RecentChatSnapshot(RecentChatCache.rows,local.sourceId)
         chatsLoading=true;chatsStarted=true
-        reader?.close()
-        val fetch=RecentChatReader(context,root){rows->
+        readChats{rows->
             if(!closed&&request==chatRequest){
-                recentChats=RecentChatSnapshot(rows.orEmpty(),local.sourceId,rows!=null,rows==null)
-                chatsLoading=false;reader=null
+                recentChats=RecentChatSnapshot(RecentChatCache.rows,local.sourceId,rows.isNotEmpty(),rows.isEmpty())
+                chatsLoading=false
             }
         }
-        reader=fetch
-        fetch.start()
+        root.postDelayed({
+            if(!closed&&request==chatRequest&&chatsLoading){
+                chatRequest++;chatsLoading=false;recentChats=recentChats.copy(failure=true)
+            }
+        },2000L)
     }
     private val lp=WindowManager.LayoutParams(bounds.width().coerceAtLeast(1),bounds.height().coerceAtLeast(1),
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -126,7 +151,7 @@ internal class SessionChooser(
     fun close(){
         if(closed)return
         closed=true
-        chatRequest++;reader?.close();reader=null
+        chatRequest++
         if(attached)runCatching{wm.removeViewImmediate(root)}
         attached=false;view.disposeComposition();cards.clear();owner.close()
     }
@@ -159,19 +184,9 @@ internal class SessionChooser(
                         TextButton(onClick=onDismiss){Text(tr("Kapat","Close"))}
                     }
                     if(shortcuts){
-                        val defaults=listOf("ChatGPT" to "https://chatgpt.com/","Google" to "https://www.google.com/","GitHub" to "https://github.com/","Colab" to "https://colab.research.google.com/","Drive" to "https://drive.google.com/")
-                        val links=(PageLibrary.favorites.map{it.title to it.url}+defaults).distinctBy{it.second}
                         if(panelHeight>=280.dp||editingNames&&renameUrl==null){
-                            LazyRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                                items(links,key={it.second}){(title,url)->
-                                    val label=PageLibrary.shortcutName(url,title)
-                                    Surface(onClick={if(editingNames){renameUrl=url;renameText=label;renameError=false}else onNew(url)},enabled=editingNames||canAdd(),modifier=Modifier.width(100.dp),shape=RoundedCornerShape(12.dp),color=if(editingNames&&renameUrl==url)Accent.copy(alpha=.22f) else Ink){
-                                        Column(Modifier.padding(horizontal=8.dp,vertical=9.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                                            Text(if(editingNames)"✎" else label.take(1).uppercase(),color=Accent,fontSize=21.sp,fontWeight=FontWeight.Bold)
-                                            Text(label,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=11.sp)
-                                        }
-                                    }
-                                }
+                            WorkspaceShortcuts(canAdd(),editingNames,renameUrl){url,label->
+                                if(editingNames){renameUrl=url;renameText=label;renameError=false}else onNew(url)
                             }
                         }
                         if(editingNames){
@@ -201,11 +216,12 @@ internal class SessionChooser(
                         if(!editingNames)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                             FilterChip(selected=chatTab,onClick={chatTab=true},label={Text(tr("Son sohbetler","Recent chats"),maxLines=1)},modifier=Modifier.weight(1f))
                             FilterChip(selected=!chatTab,onClick={chatTab=false},label={Text(ui("Geçmiş"),maxLines=1)},modifier=Modifier.weight(1f))
+                            TextButton(onClick={onDismiss();SmartLoopActivity.open(context,null)}){Text(tr("Görevler","Tasks"),fontSize=12.sp)}
                         }
                         if(!canAdd()&&!editingNames)Text(tr("Pencere sınırı dolu; açık bir sohbeti seçebilirsin.","Window limit reached; choose an existing chat."),fontSize=11.sp,color=Muted)
                         if(editingNames){Spacer(Modifier.weight(1f))}else if(chatTab){
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                Text(if(chatsLoading)tr("ChatGPT geçmişi güncelleniyor…","Refreshing ChatGPT history…") else if(recentChats.failure)tr("Hesap listesi okunamadı","Account list unavailable") else "ChatGPT · "+recentChats.rows.size+tr(" sohbet"," chats"),fontSize=11.sp,color=Muted,modifier=Modifier.weight(1f))
+                                Text(if(chatsLoading)tr("Açık sayfa okunuyor…","Reading open page…") else if(recentChats.failure)tr("Hesap listesi okunamadı","Account list unavailable") else "ChatGPT · "+recentChats.rows.size+tr(" sohbet"," chats"),fontSize=11.sp,color=Muted,modifier=Modifier.weight(1f))
                                 TextButton(onClick={refreshChats()},enabled=!chatsLoading,contentPadding=PaddingValues(horizontal=8.dp)){Text(tr("Yenile","Refresh"),fontSize=12.sp)}
                             }
                             val chats=recentChatRows(recentChats.rows,address)
@@ -217,7 +233,7 @@ internal class SessionChooser(
                                     if(chats.isEmpty())item{
                                         Text(when{
                                             chatsLoading->tr("Hesap geçmişi yükleniyor. Cihazdaki son sohbetler aşağıda.","Loading account history. Recent local chats are below.")
-                                            recentChats.failure->tr("ChatGPT listesini okuyamadık. Yenile veya web geçmişini aç.","Could not read ChatGPT history. Refresh or open web history.")
+                                            recentChats.failure->tr("Hesap listesi görünmüyor. Aşağıdaki Sohbet ara seçeneğini kullan.","Account list is not visible. Use Search chats below.")
                                             recentChats.rows.isEmpty()->tr("Hesap geçmişinde sohbet bulunamadı.","No account chats found.")
                                             else->tr("Eşleşen sohbet yok.","No matching chats.")
                                         },fontSize=12.sp,color=Muted,modifier=Modifier.padding(6.dp))
@@ -242,8 +258,8 @@ internal class SessionChooser(
                                         }
                                     }
                                     item{
-                                        TextButton(onClick={val id=recentChats.sourceId;if(id!=null)onSelect(id)else onNew("https://chatgpt.com/")},enabled=recentChats.sourceId!=null||canAdd(),modifier=Modifier.fillMaxWidth()){Text(tr("ChatGPT web geçmişini aç","Open ChatGPT web history"))}
-                                        Text(tr("Hesap listesi normal web sayfasından okunur. Tüm sohbetler görünmeyebilir; web geçmişinde arayabilirsin.","Account history is read from the normal web page. Not all chats may appear; search in web history."),fontSize=11.sp,color=Muted,modifier=Modifier.padding(horizontal=6.dp))
+                                        TextButton(onClick=onWebHistory,enabled=recentChats.sourceId!=null||canAdd(),modifier=Modifier.fillMaxWidth()){Text(tr("ChatGPT sohbet ara","Search ChatGPT chats"))}
+                                        Text(tr("Aramayı aç; sonuçlar görünürken menüden Son sohbetleri al seçeneğini kullan. Liste yalnızca görünür web bağlantılarını içerir.","Open search; while results are visible choose Capture recent chats in the menu. Only visible web links are collected."),fontSize=11.sp,color=Muted,modifier=Modifier.padding(horizontal=6.dp))
                                     }
                                 }
                             }

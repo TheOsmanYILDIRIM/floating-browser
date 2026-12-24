@@ -26,9 +26,11 @@ Open the latest successful **ARM64 release** workflow and download the `floating
 | Workspace | Save all sessions and exit; restore URLs and window settings later. |
 | Appearance | Page zoom, window size, opacity, native dark WebView theme, Turkish and English UI selected from device language. |
 
-## Recent ChatGPT conversations
+## Recent conversations and Smart Loop
 
-The new-tab chooser opens one temporary, normal ChatGPT homepage using the existing WebView sign-in to read recently loaded account-history links. It does not reload live chats or call private APIs. Refresh repeats the bounded read on demand. Locally visited chats are shown separately when the account list is unavailable, and the normal web history remains accessible for searching older chats. The temporary WebView is destroyed on completion, timeout or closing the chooser. Actual site markup and account synchronization remain device-dependent.
+The home screen and new-tab chooser share shortcut labels and recent chats. The chooser reads up to 30 already-mounted conversation links from the existing ChatGPT WebView, with a two-second UI timeout and local browser history fallback. Use **Search ChatGPT chats** to open the site's own search, then **Capture recent chats** from the menu when results are visible. No temporary WebView or private endpoint is used. The account list is session-memory only.
+
+**Smart Loop** runs bounded, explicitly started message loops in an existing ChatGPT conversation. It waits for a confirmed completed reply, checks a RE2-compatible regex, and sends only through the existing verified composer path. Templates can be saved, edited, duplicated, imported/exported as JSON and generated using the copyable AI prompt. Tasks stop on app exit; they are not silently restarted after a crash. An uncertain send, action/error state or navigation pauses the task. Timing is best effort while the live WebView is running; no guarantee of background execution or exact alarm timing.
 
 ## Privacy and limitations
 

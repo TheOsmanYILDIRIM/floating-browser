@@ -1,5 +1,5 @@
 const test=require("node:test"),assert=require("node:assert/strict");
-const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete,compactViewport,recentChatLinks,openRecentSidebar}=require("../app/src/main/assets/chat-tools.js");
+const {words,raw,compact,estimate,collectTurns,mergeTurns,scanHistory,mergeCached,createTranscriptCache,conversationKey,exportName,compactAsync,runSlices,collectTurnWork,visibleMetadata,scanHistoryComplete,compactViewport,recentChatLinks,openRecentSidebar,openRecentSearch}=require("../app/src/main/assets/chat-tools.js");
 test("Turkish Unicode tokens and local estimate",()=>{assert.deepEqual(words("İSTANBUL, ışık ve şehir!"),["istanbul","ışık","şehir"]);assert.ok(estimate("şğü")>=1);});
 test("keeps user instructions, recent answers and technical facts exactly",()=>{
  const old=Array.from({length:32},(_,i)=>"Bu eski açıklama şehir görselleri ve taş yüzeylerin genel görünümüne odaklanır. "+["Görsel uyum renk dengesi sağlar.","Yüzey görünümü doğal kalır.","Yerleşim biçimleri farklılaşır."][i%3]).join("\n\n");
@@ -235,7 +235,7 @@ test("recent chats read only original sidebar links, dedupe and retain project r
 test("recent chat list stays bounded and preserves sidebar order",()=>{
  const links=Array.from({length:100},(_,i)=>new FakeElement({href:"/c/id-"+i},"Title "+i));
  const rows=recentChatLinks({querySelectorAll:()=>links},"https://chatgpt.com");
- assert.equal(rows.length,80);assert.equal(rows[0].title,"Title 0");assert.equal(rows[79].title,"Title 79");
+ assert.equal(rows.length,30);assert.equal(rows[0].title,"Title 0");assert.equal(rows[29].title,"Title 29");
 });
 
 test("history reader recognizes modern navigation roles and title attributes",()=>{
@@ -253,3 +253,5 @@ test("history reader opens only known sidebar controls and never toggles an expa
  assert.equal(clicks,1);
  assert.equal(openRecentSidebar({querySelector:()=>null}),false);
 });
+
+test("explicit history search clicks only recognized search control",()=>{let n=0;const b={disabled:false,getAttribute:()=>null,click:()=>n++};assert.equal(openRecentSearch({querySelector:s=>s==='button[data-testid="search-chats-button"]'?b:null}),true);assert.equal(n,1);assert.equal(openRecentSearch({querySelector:()=>null}),false);});

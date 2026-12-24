@@ -104,22 +104,28 @@ class MainActivity:ComponentActivity() {
                                 OutlinedTextField(address,{address=it},singleLine=true,placeholder={Text(tr("Adres gir veya ara","Enter address or search"))},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp),
                                     keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Go),
                                     keyboardActions=androidx.compose.foundation.text.KeyboardActions(onGo={open(normalizeUrl(address.ifBlank{"https://chatgpt.com/"}))}))
-                                Spacer(Modifier.height(8.dp))
-                                Button(onClick={open(normalizeUrl(address.ifBlank{"https://chatgpt.com/"}))},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp)){Text(tr("+ Yeni yüzen pencere","+ New floating window"))}
+
                             }
                             item{
                                 Row(verticalAlignment=Alignment.CenterVertically){Text(tr("Hızlı erişim","Quick access"),fontSize=19.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f));TextButton(onClick={page="Favoriler"}){Text(tr("Tümü ›","All ›"))}}
-                                val shortcuts=if(PageLibrary.favorites.isNotEmpty())PageLibrary.favorites.take(4).map{it.title to it.url}
-                                    else listOf("ChatGPT" to "https://chatgpt.com/","GitHub" to "https://github.com/","Colab" to "https://colab.research.google.com/","Drive" to "https://drive.google.com/")
-                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                                    shortcuts.forEach{(label,url)->
-                                        Surface(onClick={openLibrary(url)},modifier=Modifier.weight(1f),shape=RoundedCornerShape(15.dp),color=Panel){
-                                            Column(Modifier.padding(vertical=12.dp,horizontal=3.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                                                Text(label.take(1).uppercase(),color=Accent,fontWeight=FontWeight.Bold,fontSize=24.sp)
-                                                Text(label,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=11.sp)
-                                            }
-                                        }
-                                    }
+                                WorkspaceShortcuts{url,_->openLibrary(url)}
+                            }
+                            item{
+                                var listTab by remember{mutableStateOf(0)}
+                                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                    FilterChip(selected=listTab==0,onClick={listTab=0},label={Text(tr("Son sohbetler","Recent chats"))})
+                                    FilterChip(selected=listTab==1,onClick={listTab=1},label={Text(ui("Geçmiş"))})
+                                    FilterChip(selected=listTab==2,onClick={listTab=2},label={Text(tr("Görevler","Tasks"))})
+                                }
+                                if(listTab==0){
+                                    val items=recentChatRows(RecentChatCache.rows+localRecentChats(PageLibrary.history),address).take(30)
+                                    items.forEach{entry->TextButton(onClick={openLibrary(entry.url)},modifier=Modifier.fillMaxWidth()){Text(entry.title,maxLines=1,overflow=TextOverflow.Ellipsis)}}
+                                    TextButton(onClick={if(allowed){dispatch("history");moveTaskToBack(true)}else requestOverlay()}){Text(tr("ChatGPT sohbet ara","Search ChatGPT chats"))}
+                                }else if(listTab==1){
+                                    newTabHistory(PageLibrary.history,address,30).forEach{entry->TextButton(onClick={openLibrary(entry.url)},modifier=Modifier.fillMaxWidth()){Text(entry.title,maxLines=1,overflow=TextOverflow.Ellipsis)}}
+                                }else{
+                                    TextButton(onClick={SmartLoopActivity.open(ctx,null)}){Text("Smart Loop")}
+                                    Text(tr("${SmartLoops.runs.size} görev","${SmartLoops.runs.size} tasks"),color=Muted)
                                 }
                             }
                             item{
