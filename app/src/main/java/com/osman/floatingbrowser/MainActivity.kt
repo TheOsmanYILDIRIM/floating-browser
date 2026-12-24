@@ -177,6 +177,7 @@ class MainActivity:ComponentActivity() {
                                             Text(miniTitle(s.title),maxLines=2,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium)
                                             Text(s.url,color=Muted,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                                             Text(if(live.isEmpty())tr("Kayıtlı","Saved") else ui(s.phase.label),color=if(live.isEmpty())Accent else phaseColor(s.phase),fontSize=12.sp)
+                                            if(live.isNotEmpty())SmartLoops.visibleRun(s)?.let{task->Text(loopGlyph(task.status)+" Smart Loop · "+runStatus(task)+" "+task.count+"/"+task.spec.maxRuns,color=loopColor(task.status),fontSize=11.sp)}
                                         }
                                         TextButton(onClick={resumeWorkspace(s.id)}){Text(tr("Aç","Open"))}
                                         if(live.isNotEmpty())TextButton(onClick={dispatch("close",id=s.id)}){Text("×")}

@@ -137,6 +137,7 @@ internal object SmartLoops{
     }
     fun delete(c:Context,id:String)=persist(c,templates.filterNot{it.id==id})
     fun active(id:String)=runs[id]?.status==LoopStatus.RUNNING
+    fun visibleRun(session:Session):LoopRun?=runs[session.id]?.takeIf{it.url==session.url}
     fun start(session:Session,spec:LoopSpec):Boolean{
         if(recentChatKey(session.url)==null||runs[session.id]?.let{it.pending||it.status==LoopStatus.RUNNING}==true)return false
         val now=SystemClock.elapsedRealtime()

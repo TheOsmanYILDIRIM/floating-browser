@@ -6,6 +6,17 @@ class SmartLoopTest{
     private fun spec(trigger:LoopTrigger=LoopTrigger.after_reply,until:String="^DONE$")=LoopSpec("Task","Continue",trigger,5000,until,60000,3)
     private fun run(spec:LoopSpec=spec())=LoopRun("token",spec,url,60000,5000)
     private fun reply(rev:Int,text:String="Working",truncated:Boolean=false)=CompletedReply(url,rev,text,truncated)
+    @Test fun taskBadgeIsScopedToItsOwnConversation(){
+        val session=Session(start=url)
+        try{
+            SmartLoops.runs[session.id]=run()
+            assertEquals(LoopStatus.RUNNING,SmartLoops.visibleRun(session)?.status)
+            SmartLoops.runs[session.id]=run().copy(status=LoopStatus.DONE)
+            assertEquals(LoopStatus.DONE,SmartLoops.visibleRun(session)?.status)
+            session.url="https://chatgpt.com/c/other"
+            assertNull(SmartLoops.visibleRun(session))
+        }finally{SmartLoops.runs.remove(session.id)}
+    }
     @Test fun waitForConfirmedReplyAndDelay(){
         val r=run()
         assertFalse(loopDecision(r,9000,Phase.BUSY,null).send)

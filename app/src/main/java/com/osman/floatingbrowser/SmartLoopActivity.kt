@@ -71,11 +71,23 @@ private fun fieldValue(s:LoopSpec,key:String)=when(key){
     "max_duration"->humanDuration(s.maxDuration);"max_runs"->s.maxRuns.toString();"at"->s.at
     else->""
 }
-private fun runStatus(r:LoopRun)=when(r.status){
+internal fun runStatus(r:LoopRun)=when(r.status){
     LoopStatus.RUNNING->tr("Çalışıyor","Running")
     LoopStatus.PAUSED->tr("Duraklatıldı","Paused")
     LoopStatus.DONE->tr("Tamamlandı","Completed")
     LoopStatus.STOPPED->tr("Durduruldu","Stopped")
+}
+internal fun loopColor(status:LoopStatus)=when(status){
+    LoopStatus.RUNNING->Color(0xFFC4A5FF)
+    LoopStatus.PAUSED->Color(0xFFFFC477)
+    LoopStatus.DONE->Color(0xFF72E4CE)
+    LoopStatus.STOPPED->Color(0xFFB5BBC9)
+}
+internal fun loopGlyph(status:LoopStatus)=when(status){
+    LoopStatus.RUNNING->"▶"
+    LoopStatus.PAUSED->"Ⅱ"
+    LoopStatus.DONE->"✓"
+    LoopStatus.STOPPED->"■"
 }
 private fun runNote(note:String)=when(note){
     "Time limit"->tr("Süre doldu","Time limit reached")
@@ -145,7 +157,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     Surface(color=Panel,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
         Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
             Text(run.spec.name,fontWeight=FontWeight.SemiBold)
-            Text(runStatus(run)+" · "+run.count+"/"+run.spec.maxRuns+" · "+timing(run,session?.phase?:Phase.UNKNOWN,clock),fontSize=12.sp,color=Accent)
+            Text(loopGlyph(run.status)+" "+runStatus(run)+" · "+run.count+"/"+run.spec.maxRuns+" · "+timing(run,session?.phase?:Phase.UNKNOWN,clock),fontSize=12.sp,color=loopColor(run.status))
             if(run.note.isNotBlank())Text(runNote(run.note),fontSize=12.sp,color=Muted)
             Row(Modifier.horizontalScroll(rememberScrollState())){
                 if(run.status==LoopStatus.RUNNING)TextButton(onClick={SmartLoops.pause(id)}){Text(tr("Duraklat","Pause"))}

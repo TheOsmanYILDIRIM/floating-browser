@@ -1714,6 +1714,22 @@ class BrowserService:Service() {
                     1f to Color.Transparent,center=Offset(size.width*.38f,size.height*.36f),radius=d*.82f),cornerRadius=corner)
             }
         }
+        @Composable private fun LoopDockBadge(run:LoopRun,modifier:Modifier){
+            val ink=Color(0xFF10151D)
+            Box(modifier.background(loopColor(run.status),CircleShape).border(1.dp,ink,CircleShape),contentAlignment=Alignment.Center){
+                Canvas(Modifier.fillMaxSize(.55f)){
+                    val w=size.width;val h=size.height
+                    val stroke=(size.minDimension*.16f).coerceAtLeast(1f)
+                    fun line(x:Float,y:Float,x2:Float,y2:Float)=drawLine(ink,Offset(w*x,h*y),Offset(w*x2,h*y2),stroke,StrokeCap.Round)
+                    when(run.status){
+                        LoopStatus.RUNNING->{line(.2f,.1f,.85f,.5f);line(.85f,.5f,.2f,.9f);line(.2f,.9f,.2f,.1f)}
+                        LoopStatus.PAUSED->{line(.28f,.12f,.28f,.88f);line(.72f,.12f,.72f,.88f)}
+                        LoopStatus.DONE->{line(.1f,.5f,.4f,.8f);line(.4f,.8f,.9f,.2f)}
+                        LoopStatus.STOPPED->drawRect(ink,Offset(w*.2f,h*.2f),Size(w*.6f,h*.6f))
+                    }
+                }
+            }
+        }
         @Composable private fun Mini(){
             if(!dockShown)return
             val sessions=recent()
@@ -1728,8 +1744,10 @@ class BrowserService:Service() {
                         key(other.id){
                             val (otherColor,otherMotion)=dockMotion(other)
                             val tiny=with(density){position.size.toDp()}
+                            val task=SmartLoops.visibleRun(other)
+                            val description=miniTitle(other.title)+" · "+miniPhaseText(other.phase)+(task?.let{" · Smart Loop: "+runStatus(it)}?:"")
                             Box(Modifier.absoluteOffset(x=with(density){position.left.toDp()},y=with(density){position.top.toDp()})
-                                .size(tiny).semantics{contentDescription=miniTitle(other.title)+" · "+miniPhaseText(other.phase)},
+                                .size(tiny).semantics{contentDescription=description},
                                 contentAlignment=Alignment.Center){
                                 DockAura(other.phase,otherColor,otherMotion,Modifier.matchParentSize(),false)
                                 if(other.siteIcon!=null)SiteMark(other,Modifier.fillMaxSize(.78f).graphicsLayer{
@@ -1737,13 +1755,15 @@ class BrowserService:Service() {
                                     scaleX=1f+.06f*pulse;scaleY=scaleX
                                 })
                                 else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(otherColor,CircleShape))
+                                if(task!=null)LoopDockBadge(task,Modifier.align(Alignment.TopEnd).size((tiny*.35f).coerceAtLeast(6.dp)))
                             }
                         }
                     }
                     val phase=current.phase
                     val (color,motion)=key(current.id){dockMotion(current)}
                     val badge=(main*.28f).coerceIn(14.dp,32.dp)
-                    val description=miniTitle(current.title)+" · "+miniPhaseText(phase)
+                    val task=SmartLoops.visibleRun(current)
+                    val description=miniTitle(current.title)+" · "+miniPhaseText(phase)+(task?.let{" · Smart Loop: "+runStatus(it)}?:"")
                     val position=geometry.icons.first()
                     Box(Modifier.absoluteOffset(x=with(density){position.left.toDp()},y=with(density){position.top.toDp()}).size(main).semantics{contentDescription=description}){
                         DockAura(phase,color,motion,Modifier.matchParentSize(),true)
@@ -1751,6 +1771,9 @@ class BrowserService:Service() {
                             val pulse=DockAttention.pulse(phase,motion.value)
                             scaleX=1f+.065f*pulse;scaleY=scaleX
                         })
+                        // Two independent status signals: web phase at bottom right,
+                        // task status at top right. Both remain inside existing hit bounds.
+                        if(task!=null)LoopDockBadge(task,Modifier.align(Alignment.TopEnd).size(badge))
                         // No text labels; the corner badge is a static vector glyph.
                         if(phase!=Phase.IDLE)Box(Modifier.align(Alignment.BottomEnd).size(badge)
                             .background(color,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape),
@@ -1800,7 +1823,7 @@ class BrowserService:Service() {
                         if(s.progress in 1..99)LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxSize())
                         else HorizontalDivider(color=Accent.copy(alpha=.16f))
                     }
-                    val loop=SmartLoops.runs[s.id]?.takeIf{it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)}
+                    val loop=SmartLoops.visibleRun(s)
                     val writeAvailable=nativeEnabled&&NativeChatInput.allowed(s.url)
                     val actions=CompactToolbar.actions(s.mode,writeAvailable,loop!=null,toolbarWidthDp)
                     if(nativeOpen&&writeAvailable&&!managerOpen&&s.mode!=Mode.MINI){
@@ -1821,7 +1844,7 @@ class BrowserService:Service() {
                         for(action in actions){
                             if(action==ChromeAction.MENU){
                                 Box(Modifier.weight(1f),contentAlignment=Alignment.Center){
-                                    ChromeButton(action,Modifier.fillMaxWidth(),active=menuOpen,badge=if(loop!=null&&ChromeAction.TASK !in actions)loop.count.toString()+"/"+loop.spec.maxRuns else null){advanced=false;confirmReopen=false;menuOpen=true}
+                                    ChromeButton(action,Modifier.fillMaxWidth(),active=menuOpen,badge=if(loop!=null&&ChromeAction.TASK !in actions)loop.count.toString()+"/"+loop.spec.maxRuns else null,statusColor=if(loop!=null&&ChromeAction.TASK !in actions)loopColor(loop.status) else null){advanced=false;confirmReopen=false;menuOpen=true}
                                     DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false},modifier=Modifier.width(menuWidth).heightIn(max=500.dp).background(Panel)){
                                         if(confirmReopen){
                                             MenuHeading(tr("WebView'i yeniden aç","Reopen WebView"))
@@ -1834,7 +1857,7 @@ class BrowserService:Service() {
                                                     Column(Modifier.padding(vertical=2.dp)){
                                                         DropdownMenuItem(text={Column{Text("Compact",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text(tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;openChatCompact()})
                                                         DropdownMenuItem(text={Text(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),fontSize=13.sp)},onClick={menuOpen=false;nativeEnabled=!nativeEnabled;closeNativeComposer()})
-                                                        DropdownMenuItem(text={Text("Smart Loop"+(loop?.let{" · "+it.count+"/"+it.spec.maxRuns}?:""),fontSize=14.sp)},onClick={menuOpen=false;showManager(true,3)})
+                                                        DropdownMenuItem(text={Text("Smart Loop"+(loop?.let{" · "+loopGlyph(it.status)+" "+runStatus(it)+" "+it.count+"/"+it.spec.maxRuns}?:""),fontSize=13.sp,color=loop?.let{loopColor(it.status)}?:MaterialTheme.colorScheme.onSurface)},onClick={menuOpen=false;showManager(true,3)})
                                                         DropdownMenuItem(text={Text(tr("Son sohbetleri al","Capture recent chats"),fontSize=13.sp)},onClick={menuOpen=false;captureRecentChats{rows->Toast.makeText(this@BrowserService,if(rows.isEmpty())tr("Liste görünmüyor; ChatGPT aramasını aç.","List not visible; open ChatGPT search.")else tr("${rows.size} sohbet alındı","${rows.size} chats captured"),Toast.LENGTH_SHORT).show()}})
                                                         DropdownMenuItem(text={Text(tr("Sohbet ara","Search chats"),fontSize=13.sp)},onClick={menuOpen=false;openChatSearch()})
                                                         if(contextTransfer.available(SystemClock.elapsedRealtime())!=null){
@@ -1882,7 +1905,7 @@ class BrowserService:Service() {
                                         }
                                     }
                                 }
-                            }else ChromeButton(action,Modifier.weight(1f),active=action==ChromeAction.WRITE&&nativeDraft.text.isNotBlank(),badge=if(action==ChromeAction.TASK)loop?.let{it.count.toString()+"/"+it.spec.maxRuns} else null){
+                            }else ChromeButton(action,Modifier.weight(1f),active=action==ChromeAction.WRITE&&nativeDraft.text.isNotBlank(),badge=if(action==ChromeAction.TASK)loop?.let{it.count.toString()+"/"+it.spec.maxRuns} else null,statusColor=if(action==ChromeAction.TASK)loop?.let{loopColor(it.status)} else null,taskStatus=if(action==ChromeAction.TASK)loop?.status else null){
                                 when(action){
                                     ChromeAction.WRITE->{editing=false;openNativeComposer()}
                                     ChromeAction.TASK->showManager(true,3)
@@ -1907,19 +1930,24 @@ class BrowserService:Service() {
                 TextButton(onClick=onRight,enabled=rightEnabled,modifier=Modifier.weight(1f).heightIn(min=44.dp),contentPadding=PaddingValues(6.dp)){Text(ui(right),fontSize=13.sp,textAlign=TextAlign.Center)}
             }
         }
-        @Composable private fun ChromeButton(action:ChromeAction,modifier:Modifier,active:Boolean=false,badge:String?=null,onClick:()->Unit){
+        @Composable private fun ChromeButton(action:ChromeAction,modifier:Modifier,active:Boolean=false,badge:String?=null,statusColor:Color?=null,taskStatus:LoopStatus?=null,onClick:()->Unit){
             val shape=RoundedCornerShape(10.dp)
             val base=modifier.fillMaxHeight().padding(horizontal=1.dp,vertical=3.dp).background(if(active)PrimaryFill else Color.Transparent,shape)
             val touch=base.clickable(onClickLabel=ui(action.label),onClick=onClick)
             Column(touch,horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                val tint=if(active)Color.White else Accent
+                val tint=statusColor?:if(active)Color.White else Accent
                 Canvas(Modifier.size(17.dp)){
                     val k=size.minDimension/24f;val sw=1.9f*k
                     fun line(x1:Float,y1:Float,x2:Float,y2:Float)=drawLine(tint,Offset(x1*k,y1*k),Offset(x2*k,y2*k),sw,StrokeCap.Round)
                     fun box(x:Float,y:Float,w:Float,h:Float)=drawRect(tint,Offset(x*k,y*k),androidx.compose.ui.geometry.Size(w*k,h*k),style=Stroke(sw))
                     when(action){
                         ChromeAction.WRITE->{line(5f,19f,8f,12f);line(8f,12f,18f,2f);line(18f,2f,22f,6f);line(22f,6f,12f,16f);line(12f,16f,5f,19f);line(5f,22f,20f,22f)}
-                        ChromeAction.TASK->{line(7f,4f,19f,12f);line(19f,12f,7f,20f);line(7f,20f,7f,4f)}
+                        ChromeAction.TASK->when(taskStatus){
+                            LoopStatus.PAUSED->{line(8f,5f,8f,19f);line(16f,5f,16f,19f)}
+                            LoopStatus.DONE->{line(4f,12f,10f,18f);line(10f,18f,21f,5f)}
+                            LoopStatus.STOPPED->box(5f,5f,14f,14f)
+                            else->{line(7f,4f,19f,12f);line(19f,12f,7f,20f);line(7f,20f,7f,4f)}
+                        }
                         ChromeAction.BACK->{line(17f,5f,8f,12f);line(8f,12f,17f,19f)}
                         ChromeAction.MINIMIZE->line(5f,17f,19f,17f)
                         ChromeAction.EXPAND->{line(4f,10f,4f,4f);line(4f,4f,10f,4f);line(14f,4f,20f,4f);line(20f,4f,20f,10f);line(20f,14f,20f,20f);line(20f,20f,14f,20f);line(10f,20f,4f,20f);line(4f,20f,4f,14f)}
@@ -1928,7 +1956,7 @@ class BrowserService:Service() {
                         ChromeAction.MENU->{for(x in listOf(5f,12f,19f))drawCircle(tint,1.6f*k,Offset(x*k,12f*k))}
                     }
                 }
-                Text(badge?:ui(action.label),fontSize=10.sp,fontWeight=FontWeight.Medium,color=if(active)Color.White else Color(0xFFE8E5F0),maxLines=1,overflow=TextOverflow.Ellipsis)
+                Text(badge?:ui(action.label),fontSize=10.sp,fontWeight=FontWeight.Medium,color=statusColor?:if(active)Color.White else Color(0xFFE8E5F0),maxLines=1,overflow=TextOverflow.Ellipsis)
             }
         }
         @Composable private fun ManagerPanel(){
@@ -1960,6 +1988,7 @@ class BrowserService:Service() {
                                         Column(Modifier.weight(1f).clickable{selectWindow(session.id)}.padding(8.dp)){
                                             Text(miniTitle(session.title),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=13.sp)
                                             Text(ui(session.phase.label),color=phaseColor(session.phase),fontSize=11.sp)
+                                            SmartLoops.visibleRun(session)?.let{task->Text(loopGlyph(task.status)+" Smart Loop · "+runStatus(task)+" "+task.count+"/"+task.spec.maxRuns,color=loopColor(task.status),fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)}
                                         }
                                         if(session.id==s.id)Text(tr("Bu","This"),fontSize=10.sp,color=Accent)
                                         TextButton(onClick={windows[session.id]?.let{remove(it)}}){Text("×")}

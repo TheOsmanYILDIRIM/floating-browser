@@ -18,6 +18,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -326,6 +328,7 @@ internal class SessionChooser(
                     Box(Modifier.size(7.dp).background(color,RoundedCornerShape(4.dp)))
                     Spacer(Modifier.width(5.dp))
                     Text(miniPhaseText(session.phase),color=color,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
+                    SmartLoops.visibleRun(session)?.let{task->Text(loopGlyph(task.status)+" "+task.count+"/"+task.spec.maxRuns,color=loopColor(task.status),fontSize=10.sp,modifier=Modifier.padding(end=4.dp).semantics{contentDescription="Smart Loop: "+runStatus(task)})}
                     if(active)Text(tr("Son aktif","Last active"),fontSize=9.sp,color=Accent)
                 }
             }
