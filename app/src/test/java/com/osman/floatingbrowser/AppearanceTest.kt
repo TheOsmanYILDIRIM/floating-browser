@@ -44,8 +44,16 @@ class AppearanceTest {
         val full=CompactToolbar.actions(Mode.FULL)
         assertEquals(listOf("Geri","Büyüt","Küçült","Menü"),floating.map{it.label})
         assertEquals(listOf("Geri","Oturum","Yüzen","Küçült","Menü"),full.map{it.label})
-        assertEquals(50,CompactToolbar.HEIGHT)
+        assertEquals(46,CompactToolbar.HEIGHT)
         assertEquals(4,floating.distinct().size);assertEquals(5,full.distinct().size)
+    }
+    @Test fun chatWriteFitsExistingToolbarAndTaskFallsBackToMenuWhenNarrow(){
+        val normal=CompactToolbar.actions(Mode.FLOAT,true,false,240)
+        assertEquals(listOf("Geri","Büyüt","Küçült","Yaz","Menü"),normal.map{it.label})
+        assertFalse(CompactToolbar.actions(Mode.FLOAT,true,true,240).contains(ChromeAction.TASK))
+        assertTrue(CompactToolbar.actions(Mode.FLOAT,true,true,320).contains(ChromeAction.TASK))
+        assertFalse(CompactToolbar.actions(Mode.MINI,true,true,400).contains(ChromeAction.WRITE))
+        assertFalse(CompactToolbar.actions(Mode.MINI,true,true,400).contains(ChromeAction.TASK))
     }
     @Test fun toolbarTapDoesNotBecomeDrag(){
         val g=ToolbarDragGesture(100f,200f,8f)

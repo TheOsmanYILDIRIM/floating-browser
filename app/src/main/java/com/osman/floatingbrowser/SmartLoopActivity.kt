@@ -175,12 +175,13 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     fun importText(text:String){
         runCatching{readLoop(text)}.onSuccess{imported=it;manual=false;notice=""}.onFailure{manual=true;notice=tr("JSON okunamadı: ","Invalid JSON: ")+(it.message?:"")}
     }
-    Column(Modifier.fillMaxSize().background(Ink).padding(10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+    Column(Modifier.fillMaxSize().background(Ink).padding(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             if(selected!=null||pendingImport!=null||manual)TextButton(onClick={chosen=null;imported=null;manual=false;notice=""},contentPadding=PaddingValues(4.dp)){Text("‹",fontSize=22.sp)}
             Text(selected?.name?:tr("Smart Loop","Smart Loop"),color=Color.White,fontSize=17.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
             TextButton(onClick=onClose,contentPadding=PaddingValues(horizontal=6.dp)){Text(tr("Kapat","Close"))}
         }
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(5.dp)){
         if(fixedId==null){
             if(eligible.isEmpty())Text(tr("Önce bir ChatGPT sohbeti aç.","Open a ChatGPT conversation first."),color=Muted,fontSize=12.sp)
             else if(eligible.size>1)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
@@ -188,7 +189,6 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
             }
         }
         Text(tr("Hedef: ","Target: ")+(target?.let{miniTitle(it.title)}?:if(fixedId!=null)tr("Sohbet değişti; paneli yeniden aç.","Chat changed; reopen this panel.")else tr("Sohbet seç","Select chat")),color=Muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(7.dp)){
             if(selected!=null){
                 Text(tr("Başlangıç ayarları","Launch settings"),color=Accent,fontWeight=FontWeight.Medium)
                 if(selected.ask.isEmpty())Text(tr("Bu şablon ek ayar gerektirmiyor.","No additional settings needed."),color=Muted,fontSize=12.sp)
@@ -228,7 +228,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
                 TextButton(onClick={copyLoop(context,LoopSchema.aiPrompt)}){Text(tr("AI kurulum promptunu kopyala","Copy AI setup prompt"))}
             }
         }
-        if(notice.isNotBlank())Text(notice,color=Accent,fontSize=12.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
+        if(notice.isNotBlank())Text(notice,color=Accent,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
         if(selected!=null){
             val occupied=target?.let{SmartLoops.runs[it.id]}?.let{it.pending||it.status==LoopStatus.RUNNING}==true
             if(occupied)Text(tr("Önce çalışan görevi durdur.","Stop the running task first."),color=Muted,fontSize=12.sp)

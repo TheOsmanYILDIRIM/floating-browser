@@ -15,6 +15,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,7 +40,9 @@ fun phaseColor(p:Phase)=when(p) {
 }
 @Composable fun FloatTheme(content:@Composable ()->Unit) {
     MaterialTheme(colorScheme=darkColorScheme(primary=Accent,background=Ink,surface=Panel,onSurface=Color(0xFFF2F2F5),
-        onBackground=Color(0xFFF2F2F5),secondary=Muted,primaryContainer=PrimaryFill,onPrimaryContainer=Color.White,surfaceVariant=Color(0xFF292E40),onSurfaceVariant=Muted),content=content)
+        onBackground=Color(0xFFF2F2F5),secondary=Muted,primaryContainer=PrimaryFill,onPrimaryContainer=Color.White,surfaceVariant=Color(0xFF292E40),onSurfaceVariant=Muted)){
+        androidx.compose.runtime.CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface,content=content)
+    }
 }
 class MainActivity:ComponentActivity() {
     private var allowed by mutableStateOf(false)
@@ -71,10 +75,10 @@ class MainActivity:ComponentActivity() {
             }){insets->
                 Column(Modifier.fillMaxSize().padding(insets).imePadding().padding(horizontal=16.dp)){
                     when(page){
-                        "Ana sayfa"->LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(top=20.dp,bottom=16.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
+                        "Ana sayfa"->LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(top=12.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
                             item{
                                 Text("FLOATING BROWSER",color=Accent,fontSize=11.sp,letterSpacing=2.sp,fontWeight=FontWeight.SemiBold)
-                                Text(tr("Çalışma alanın","Your workspace"),fontSize=29.sp,fontWeight=FontWeight.SemiBold)
+                                Text(tr("Çalışma alanın","Your workspace"),fontSize=24.sp,fontWeight=FontWeight.SemiBold)
                                 Text(tr("Kaldığın yerden devam et.","Pick up where you left off."),color=Muted,fontSize=14.sp)
                             }
                             if(!allowed)item{
@@ -90,7 +94,7 @@ class MainActivity:ComponentActivity() {
                                     Column(Modifier.padding(16.dp)){
                                         Text(last?.let{miniTitle(it.title)}?:tr("Henüz oturum yok","No sessions yet"),fontSize=19.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
                                         Text(if(last==null)tr("İlk pencereni aç","Open your first window") else "${recent.size} pencere · "+(if(live.isNotEmpty())tr("Canlı oturum","Live session") else tr("Kayıtlı oturum","Saved session")),color=Muted,fontSize=13.sp)
-                                        Spacer(Modifier.height(12.dp))
+                                        Spacer(Modifier.height(6.dp))
                                         Button(onClick={if(last!=null)resumeWorkspace()else open("https://chatgpt.com/")},modifier=Modifier.fillMaxWidth(),
                                             colors=ButtonDefaults.buttonColors(containerColor=PrimaryFill,contentColor=Color.White),shape=RoundedCornerShape(14.dp)){
                                             Text(if(last!=null)tr("▶ Kaldığın yerden devam et","▶ Resume workspace") else tr("+ ChatGPT'yi aç","+ Open ChatGPT"))
@@ -112,17 +116,21 @@ class MainActivity:ComponentActivity() {
                             }
                             item{
                                 var listTab by remember{mutableStateOf(0)}
-                                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                var showAll by remember(listTab){mutableStateOf(false)}
+                                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
                                     FilterChip(selected=listTab==0,onClick={listTab=0},label={Text(tr("Son sohbetler","Recent chats"))})
                                     FilterChip(selected=listTab==1,onClick={listTab=1},label={Text(ui("Geçmiş"))})
                                     FilterChip(selected=listTab==2,onClick={listTab=2},label={Text(tr("Görevler","Tasks"))})
                                 }
                                 if(listTab==0){
                                     val items=recentChatRows(RecentChatCache.rows+localRecentChats(PageLibrary.history),address).take(30)
-                                    items.forEach{entry->TextButton(onClick={openLibrary(entry.url)},modifier=Modifier.fillMaxWidth()){Text(entry.title,maxLines=1,overflow=TextOverflow.Ellipsis)}}
+                                    items.take(if(showAll)30 else 5).forEach{entry->WorkspaceListRow(entry.title){openLibrary(entry.url)}}
+                                    if(items.size>5)TextButton(onClick={showAll=!showAll}){Text(if(showAll)tr("Daha az","Show less")else tr("Daha fazla","Show more"))}
                                     TextButton(onClick={if(allowed){dispatch("history");moveTaskToBack(true)}else requestOverlay()}){Text(tr("ChatGPT sohbet ara","Search ChatGPT chats"))}
                                 }else if(listTab==1){
-                                    newTabHistory(PageLibrary.history,address,30).forEach{entry->TextButton(onClick={openLibrary(entry.url)},modifier=Modifier.fillMaxWidth()){Text(entry.title,maxLines=1,overflow=TextOverflow.Ellipsis)}}
+                                    val history=newTabHistory(PageLibrary.history,address,30)
+                                    history.take(if(showAll)30 else 5).forEach{entry->WorkspaceListRow(entry.title){openLibrary(entry.url)}}
+                                    if(history.size>5)TextButton(onClick={showAll=!showAll}){Text(if(showAll)tr("Daha az","Show less")else tr("Daha fazla","Show more"))}
                                 }else{
                                     TextButton(onClick={SmartLoopActivity.open(ctx,null)}){Text("Smart Loop")}
                                     Text(tr("${SmartLoops.runs.size} görev","${SmartLoops.runs.size} tasks"),color=Muted)
@@ -294,5 +302,14 @@ class MainActivity:ComponentActivity() {
         Text(tr("Pencere opaklığı: ${(windowOpacity*100).toInt()}%","Window opacity: ${(windowOpacity*100).toInt()}%"),fontSize=12.sp)
         Slider(value=windowOpacity,onValueChange={windowOpacity=it},valueRange=.45f..1f,
             onValueChangeFinished={AppearanceSettings.save(context,AppearanceSettings.value.copy(opacity=windowOpacity))})
+    }
+}
+
+@Composable private fun WorkspaceListRow(title:String,onClick:()->Unit){
+    Surface(onClick=onClick,color=Panel,shape=RoundedCornerShape(8.dp),modifier=Modifier.fillMaxWidth().padding(vertical=2.dp)){
+        Row(Modifier.heightIn(min=42.dp).padding(horizontal=10.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+            Text(title,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=13.sp)
+            Text("›",color=Accent,fontSize=18.sp)
+        }
     }
 }

@@ -67,8 +67,8 @@ internal object RecentChatCache {
     LazyRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
         items(links,key={it.second}){(title,url)->
             val label=PageLibrary.shortcutName(url,title)
-            Surface(onClick={onClick(url,label)},enabled=enabled||editing,modifier=Modifier.width(100.dp),shape=RoundedCornerShape(12.dp),color=if(editing&&selected==url)Accent.copy(alpha=.22f) else Ink){
-                Column(Modifier.padding(horizontal=8.dp,vertical=9.dp),horizontalAlignment=Alignment.CenterHorizontally){
+            Surface(onClick={onClick(url,label)},enabled=enabled||editing,modifier=Modifier.width(82.dp),shape=RoundedCornerShape(10.dp),color=if(editing&&selected==url)Accent.copy(alpha=.22f) else Ink){
+                Column(Modifier.padding(horizontal=6.dp,vertical=6.dp),horizontalAlignment=Alignment.CenterHorizontally){
                     Text(if(editing)"✎" else label.take(1).uppercase(),color=Accent,fontSize=21.sp,fontWeight=FontWeight.Bold)
                     Text(label,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=11.sp)
                 }
@@ -180,11 +180,12 @@ internal class SessionChooser(
         }
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.48f)).imePadding()){
             Box(Modifier.fillMaxSize().clickable(onClickLabel=tr("Paneli kapat","Close panel"),onClick=onDismiss))
-            val panelHeight=(maxHeight-24.dp).coerceAtLeast(1.dp)
+            val inset=if(maxHeight<300.dp)4.dp else 10.dp
+            val panelHeight=(maxHeight-inset*2).coerceAtLeast(1.dp)
             Surface(modifier=Modifier.align(if(shortcuts)Alignment.BottomCenter else Alignment.Center)
-                .padding(12.dp).widthIn(max=440.dp).fillMaxWidth().then(if(shortcuts)Modifier.height(panelHeight) else Modifier.heightIn(max=panelHeight)),
+                .padding(inset).widthIn(max=440.dp).fillMaxWidth().then(if(shortcuts)Modifier.height(panelHeight) else Modifier.heightIn(max=panelHeight)),
                 color=Panel,shape=RoundedCornerShape(24.dp),tonalElevation=4.dp){
-                Column(Modifier.then(if(shortcuts)Modifier.fillMaxHeight() else Modifier.verticalScroll(rememberScrollState())).padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Column(Modifier.then(if(shortcuts)Modifier.fillMaxHeight() else Modifier.verticalScroll(rememberScrollState())).padding(if(panelHeight<280.dp)6.dp else 10.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
                     Row(verticalAlignment=Alignment.CenterVertically){
                         Text(if(shortcuts)tr("Yeni sekme","New tab") else tr("Açık pencereler","Open windows"),fontSize=19.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
                         if(shortcuts&&(panelHeight>=280.dp||editingNames))TextButton(onClick={editingNames=!editingNames;renameUrl=null;renameError=false},contentPadding=PaddingValues(horizontal=6.dp)){Text(if(editingNames)tr("Bitti","Done") else tr("Düzenle","Edit"),fontSize=12.sp)}

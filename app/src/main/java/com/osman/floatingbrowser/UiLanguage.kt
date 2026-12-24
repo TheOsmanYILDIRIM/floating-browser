@@ -39,6 +39,8 @@ private val uiLabels=mapOf(
     "Büyüt" to "Expand",
     "Yüzen" to "Float",
     "Menü" to "Menu",
+    "Yaz" to "Write",
+    "Görev" to "Task",
     "Hazır" to "Ready",
     "İndiriliyor" to "Downloading",
     "İptal ediliyor" to "Cancelling",

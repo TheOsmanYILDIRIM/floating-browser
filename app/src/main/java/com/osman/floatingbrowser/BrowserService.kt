@@ -353,7 +353,7 @@ class BrowserService:Service() {
                     toolbarGesture=null;toolbarCancelled=false
                     if(!focused)focus(this@BrowserWindow)
                     // Use screen coordinates: local coordinates move with the overlay.
-                    if(s.mode==Mode.FLOAT&&!toolbarEditing&&!managerOpen&&!menuOpen&&keyboard==0&&!imeVisible()){
+                    if(s.mode==Mode.FLOAT&&!toolbarEditing&&!nativeOpen&&!managerOpen&&!menuOpen&&keyboard==0&&!imeVisible()){
                         val pos=IntArray(2);chrome.getLocationOnScreen(pos)
                         if(event.rawX>=pos[0]&&event.rawX<pos[0]+chrome.width&&
                             event.rawY>=pos[1]&&event.rawY<pos[1]+chrome.height){
@@ -403,7 +403,7 @@ class BrowserService:Service() {
                 if(event.keyCode==KeyEvent.KEYCODE_BACK && event.action==KeyEvent.ACTION_UP && s.mode!=Mode.MINI && keyboard==0){
                     if(selectionMode!=null||linkMenu!=null)closeContextMenus()
                     else if(menuOpen)menuOpen=false
-                    else if(managerOpen)showManager(false)else if(web.canGoBack())web.goBack()else change(Mode.MINI)
+                    else if(nativeOpen)closeNativeComposer() else if(managerOpen)showManager(false)else if(web.canGoBack())web.goBack()else change(Mode.MINI)
                     return true
                 }
                 return super.dispatchKeyEvent(event)
@@ -463,7 +463,7 @@ class BrowserService:Service() {
         private var nativeNotice by mutableStateOf("")
         private var nativeEnabled by mutableStateOf(true)
         private var nativeSending by mutableStateOf(false)
-        private val nativeComposer=ComposeView(overlayContext)
+        private var nativeOpen by mutableStateOf(false)
         fun matchesReply(reply:CompletedReply):Boolean =
             attached&&s.mode==Mode.MINI&&s.phase==Phase.READY&&completedReply==reply&&web.url==reply.url&&chatHost(Uri.parse(reply.url).host)
         private fun clearCompletedReply(){
@@ -608,49 +608,66 @@ class BrowserService:Service() {
             sendPreparedMessage(url,message,null,{attached&&nativeSending&&!SmartLoops.active(s.id)}){error->
                 nativeSending=false
                 if(error.isEmpty()){
-                    nativeDraft=androidx.compose.ui.text.input.TextFieldValue("");nativeDraftUrl="";nativeNotice=""
-                }else nativeNotice=error
+                    nativeDraft=androidx.compose.ui.text.input.TextFieldValue("");nativeDraftUrl="";nativeNotice="";closeNativeComposer()
+                }else {nativeNotice=error;if(!nativeOpen&&attached)Toast.makeText(this@BrowserService,error,Toast.LENGTH_LONG).show()}
             }
         }
-        @Composable private fun NativeComposer(){
+        private fun openNativeComposer(){
             if(s.mode==Mode.MINI||managerOpen||!nativeEnabled||!NativeChatInput.allowed(s.url))return
+            menuOpen=false;closeContextMenus();web.clearFocus();nativeOpen=true
+        }
+        private fun closeNativeComposer(){
+            if(!nativeOpen)return
+            nativeOpen=false
+            if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+                .hideSoftInputFromWindow(root.windowToken,0)
+        }
+        @Composable private fun NativeComposer(){
             val mismatch=nativeDraft.text.isNotBlank()&&nativeDraftUrl!=s.url
             val loop=SmartLoops.active(s.id)
             val blocked=s.phase in setOf(Phase.BUSY,Phase.ACTION,Phase.ERROR)||quickSending||loop||rendererUnresponsive
-            Surface(color=Panel,modifier=Modifier.fillMaxWidth()){
-                Column(Modifier.padding(horizontal=6.dp,vertical=4.dp)){
-                    if(mismatch){
-                        Row(verticalAlignment=Alignment.CenterVertically){
-                            Text(tr("Taslak başka sohbete ait.","Draft belongs to another chat."),color=Muted,fontSize=11.sp,modifier=Modifier.weight(1f))
-                            TextButton(onClick={nativeDraft=androidx.compose.ui.text.input.TextFieldValue("");nativeDraftUrl="";nativeNotice=""},enabled=!nativeSending,contentPadding=PaddingValues(3.dp)){Text(tr("Sil","Discard"),fontSize=11.sp)}
+            val requester=remember{FocusRequester()}
+            val keyboardController=LocalSoftwareKeyboardController.current
+            Column(Modifier.fillMaxWidth().padding(horizontal=4.dp,vertical=2.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    Box(Modifier.size(40.dp,44.dp).clickable(onClickLabel=tr("Yazmayı kapat","Close composer")){closeNativeComposer()},contentAlignment=Alignment.Center){Text("‹",color=Accent,fontSize=26.sp)}
+                    BasicTextField(value=nativeDraft,onValueChange={value->
+                        if(!nativeSending&&!mismatch&&value.text.length<=NativeChatInput.MAX_TEXT){
+                            nativeDraft=value
+                            if(value.text.isEmpty())nativeDraftUrl="" else if(nativeDraftUrl.isEmpty())nativeDraftUrl=s.url
+                            nativeNotice=""
                         }
-                    }
-                    Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                        BasicTextField(value=nativeDraft,onValueChange={value->
-                            if(!nativeSending&&!mismatch&&value.text.length<=NativeChatInput.MAX_TEXT){
-                                nativeDraft=value
-                                if(value.text.isEmpty())nativeDraftUrl="" else if(nativeDraftUrl.isEmpty())nativeDraftUrl=s.url
-                                nativeNotice=""
+                    },enabled=!nativeSending&&!mismatch,modifier=Modifier.weight(1f).heightIn(min=40.dp,max=80.dp).focusRequester(requester).background(Ink,RoundedCornerShape(10.dp)).padding(horizontal=9.dp,vertical=9.dp),
+                        textStyle=MaterialTheme.typography.bodyMedium.copy(color=Color.White),cursorBrush=SolidColor(Accent),maxLines=3,
+                        decorationBox={inner->
+                            Box(Modifier.fillMaxWidth()){
+                                if(nativeDraft.text.isEmpty())Text(tr("Mesaj yaz…","Write a message…"),color=Muted,fontSize=13.sp)
+                                inner()
                             }
-                        },enabled=!nativeSending&&!mismatch,modifier=Modifier.weight(1f).heightIn(min=42.dp,max=110.dp).background(Ink,RoundedCornerShape(12.dp)).padding(9.dp),
-                            textStyle=MaterialTheme.typography.bodyMedium.copy(color=Color.White),cursorBrush=SolidColor(Accent),maxLines=4,
-                            decorationBox={inner->
-                                Box(Modifier.fillMaxWidth()){
-                                    if(nativeDraft.text.isEmpty())Text(tr("Mesaj yaz…","Write a message…"),color=Muted,fontSize=13.sp)
-                                    inner()
-                                }
-                            })
-                        Button(onClick={sendNative()},enabled=!blocked&&!mismatch&&!nativeSending&&nativeDraft.text.isNotBlank(),contentPadding=PaddingValues(horizontal=10.dp),modifier=Modifier.height(42.dp)){
-                            Text(if(nativeSending)"…" else "↑",fontSize=20.sp,modifier=Modifier.semantics{contentDescription=tr("Mesaj gönder","Send message")})
-                        }
+                        })
+                    Button(onClick={sendNative()},enabled=!blocked&&!mismatch&&!nativeSending&&nativeDraft.text.isNotBlank(),contentPadding=PaddingValues(0.dp),modifier=Modifier.size(44.dp)){
+                        Text(if(nativeSending)"…" else "↑",fontSize=20.sp,modifier=Modifier.semantics{contentDescription=tr("Mesaj gönder","Send message")})
                     }
+                }
+                if(mismatch){
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Text(tr("Taslak başka sohbete ait.","Draft belongs to another chat."),color=Muted,fontSize=11.sp,modifier=Modifier.weight(1f))
+                        TextButton(onClick={nativeDraft=androidx.compose.ui.text.input.TextFieldValue("");nativeDraftUrl="";nativeNotice=""},enabled=!nativeSending,contentPadding=PaddingValues(4.dp)){Text(tr("Sil","Discard"),fontSize=11.sp)}
+                    }
+                }else{
                     val hint=when{
                         nativeNotice.isNotEmpty()->nativeNotice
                         nativeSending->tr("Gönderiliyor…","Sending…")
-                        loop->tr("Smart Loop çalışıyor; göndermek için duraklat.","Pause Smart Loop to send manually.")
+                        loop->tr("Smart Loop'u duraklat.","Pause Smart Loop.")
+                        s.phase==Phase.BUSY->tr("Yanıt bekleniyor","Waiting for reply")
                         else->""
                     }
-                    if(hint.isNotBlank())Text(hint,color=Muted,fontSize=11.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
+                    if(hint.isNotBlank())Text(hint,color=Muted,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(horizontal=6.dp))
+                }
+            }
+            LaunchedEffect(Unit){
+                if(!mismatch&&!nativeSending){
+                    requester.requestFocus();keyboardController?.show()
                 }
             }
         }
@@ -944,10 +961,8 @@ class BrowserService:Service() {
             pageViewport.addView(web,FrameLayout.LayoutParams(-1,-1))
             pageViewport.setPageZoom(s.zoom)
             content.addView(pageViewport,LinearLayout.LayoutParams(-1,0,1f))
-            nativeComposer.setContent{FloatTheme{NativeComposer()}}
-            content.addView(nativeComposer,LinearLayout.LayoutParams(-1,-2))
             root.addView(content,FrameLayout.LayoutParams(1,1))
-            manager.setContent{FloatTheme{ManagerPanel()}}
+            manager.setContent{FloatTheme{if(managerOpen&&s.mode!=Mode.MINI)ManagerPanel()}}
             manager.visibility=View.GONE
             root.addView(manager,FrameLayout.LayoutParams(-1,-1))
             root.addView(bubble,FrameLayout.LayoutParams(-1,-1))
@@ -986,7 +1001,7 @@ class BrowserService:Service() {
             if(show)managerTab=tab
             managerOpen=show
             manager.visibility=if(show&&s.mode!=Mode.MINI)View.VISIBLE else View.GONE
-            if(show){closeContextMenus();menuOpen=false;web.clearFocus()}
+            if(show){closeNativeComposer();closeContextMenus();menuOpen=false;web.clearFocus()}
         }
         private fun imeVisible():Boolean = Build.VERSION.SDK_INT>=30&&root.rootWindowInsets?.isVisible(AndroidInsets.Type.ime())==true
         private fun scheduleIme(){
@@ -1341,6 +1356,7 @@ class BrowserService:Service() {
             focused=next
             lp.flags=if(focused)lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv() else lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             if(!focused){
+                nativeOpen=false
                 root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit)
                 imeScheduled=false;pendingIme=0;keyboard=0;web.clearFocus()
             }
@@ -1352,7 +1368,7 @@ class BrowserService:Service() {
             if(mode==Mode.MINI){closeContextMenus();cancelFilePicker();cancelMediaRequest()}
             root.removeCallbacks(miniFrame);root.removeCallbacks(miniLongPress)
             miniFrameScheduled=false;miniActive=false;pendingDockId=null
-            if(mode==Mode.MINI){menuOpen=false;showManager(false);wasMode=s.mode;s.restoreMode=wasMode; if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
+            if(mode==Mode.MINI){closeNativeComposer();menuOpen=false;showManager(false);wasMode=s.mode;s.restoreMode=wasMode; if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)}
             s.mode=mode
             if(chatHost(Uri.parse(web.url?:s.url).host))web.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.setMini("+(mode==Mode.MINI)+")",null)
             if(mode==Mode.MINI||!requestFocus)setFocus(false)else focus(this)
@@ -1622,7 +1638,7 @@ class BrowserService:Service() {
             }.getOrNull()
         }
         fun dispose(){SmartLoops.interrupt(s.id);resetHistoryClock();contextPasteId="";root.removeCallbacks(miniLongPress);closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
-            nativeComposer.disposeComposition();chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();pageViewport.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
+            chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();pageViewport.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
         @Composable private fun SiteMark(session:Session,modifier:Modifier){
             val icon=session.siteIcon
             val plate=if(icon?.lightPlate==true)Color(0xFFF0F2F5)else Color.Transparent
@@ -1756,12 +1772,13 @@ class BrowserService:Service() {
         @Composable private fun Toolbar(){
             var address by remember{mutableStateOf("")}
             var editing by remember{mutableStateOf(false)}
-            SideEffect{toolbarEditing=editing}
+            SideEffect{toolbarEditing=editing||nativeOpen}
             var advanced by remember{mutableStateOf(false)}
             var confirmReopen by remember{mutableStateOf(false)}
             val requester=remember{FocusRequester()}
             val keyboardController=LocalSoftwareKeyboardController.current
             LaunchedEffect(s.mode){if(s.mode==Mode.MINI)editing=false}
+            LaunchedEffect(s.url,nativeEnabled){if(!nativeEnabled||!NativeChatInput.allowed(s.url))closeNativeComposer()}
             val go={
                 if(address.isNotBlank()){
                     editing=false;keyboardController?.hide()
@@ -1776,11 +1793,12 @@ class BrowserService:Service() {
                         if(s.progress in 1..99)LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxSize())
                         else HorizontalDivider(color=Accent.copy(alpha=.16f))
                     }
-                    val loop=SmartLoops.runs[s.id]
-                    if(s.mode!=Mode.MINI&&!managerOpen&&loop!=null&&loop.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)){
-                        LoopToolbarStatus(loop,s.phase){showManager(true,3)}
-                    }
-                    if(editing){
+                    val loop=SmartLoops.runs[s.id]?.takeIf{it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)}
+                    val writeAvailable=nativeEnabled&&NativeChatInput.allowed(s.url)
+                    val actions=CompactToolbar.actions(s.mode,writeAvailable,loop!=null,maxWidth.value.toInt())
+                    if(nativeOpen&&writeAvailable&&!managerOpen&&s.mode!=Mode.MINI){
+                        NativeComposer()
+                    }else if(editing){
                         // Address is only visible on explicit request, never in normal chrome.
                         Row(Modifier.fillMaxWidth().height(CompactToolbar.HEIGHT.dp).padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
                             BasicTextField(value=address,onValueChange={address=it},singleLine=true,
@@ -1793,10 +1811,10 @@ class BrowserService:Service() {
                         }
                         LaunchedEffect(Unit){requester.requestFocus();keyboardController?.show()}
                     }else Row(Modifier.fillMaxWidth().height(CompactToolbar.HEIGHT.dp),verticalAlignment=Alignment.CenterVertically){
-                        for(action in CompactToolbar.actions(s.mode)){
+                        for(action in actions){
                             if(action==ChromeAction.MENU){
                                 Box(Modifier.weight(1f),contentAlignment=Alignment.Center){
-                                    ChromeButton(action,Modifier.fillMaxWidth(),active=menuOpen){advanced=false;confirmReopen=false;menuOpen=true}
+                                    ChromeButton(action,Modifier.fillMaxWidth(),active=menuOpen,badge=if(loop!=null&&ChromeAction.TASK !in actions)loop.count.toString()+"/"+loop.spec.maxRuns else null){advanced=false;confirmReopen=false;menuOpen=true}
                                     DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false},modifier=Modifier.width(menuWidth).heightIn(max=500.dp).background(Panel)){
                                         if(confirmReopen){
                                             MenuHeading(tr("WebView'i yeniden aç","Reopen WebView"))
@@ -1808,8 +1826,8 @@ class BrowserService:Service() {
                                                 Surface(shape=RoundedCornerShape(14.dp),color=Ink,modifier=Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp)){
                                                     Column(Modifier.padding(vertical=2.dp)){
                                                         DropdownMenuItem(text={Column{Text("Compact",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text(tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;openChatCompact()})
-                                                        DropdownMenuItem(text={Text(if(nativeEnabled)tr("Native mesaj alanını gizle","Hide native composer")else tr("Native mesaj alanını göster","Show native composer"),fontSize=13.sp)},onClick={menuOpen=false;nativeEnabled=!nativeEnabled})
-                                                        DropdownMenuItem(text={Text("Smart Loop",fontSize=14.sp)},onClick={menuOpen=false;showManager(true,3)})
+                                                        DropdownMenuItem(text={Text(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),fontSize=13.sp)},onClick={menuOpen=false;nativeEnabled=!nativeEnabled;closeNativeComposer()})
+                                                        DropdownMenuItem(text={Text("Smart Loop"+(loop?.let{" · "+it.count+"/"+it.spec.maxRuns}?:""),fontSize=14.sp)},onClick={menuOpen=false;showManager(true,3)})
                                                         DropdownMenuItem(text={Text(tr("Son sohbetleri al","Capture recent chats"),fontSize=13.sp)},onClick={menuOpen=false;captureRecentChats{rows->Toast.makeText(this@BrowserService,if(rows.isEmpty())tr("Liste görünmüyor; ChatGPT aramasını aç.","List not visible; open ChatGPT search.")else tr("${rows.size} sohbet alındı","${rows.size} chats captured"),Toast.LENGTH_SHORT).show()}})
                                                         DropdownMenuItem(text={Text(tr("Sohbet ara","Search chats"),fontSize=13.sp)},onClick={menuOpen=false;openChatSearch()})
                                                         if(contextTransfer.available(SystemClock.elapsedRealtime())!=null){
@@ -1857,8 +1875,10 @@ class BrowserService:Service() {
                                         }
                                     }
                                 }
-                            }else ChromeButton(action,Modifier.weight(1f)){
+                            }else ChromeButton(action,Modifier.weight(1f),active=action==ChromeAction.WRITE&&nativeDraft.text.isNotBlank(),badge=if(action==ChromeAction.TASK)loop?.let{it.count.toString()+"/"+it.spec.maxRuns} else null){
                                 when(action){
+                                    ChromeAction.WRITE->{editing=false;openNativeComposer()}
+                                    ChromeAction.TASK->showManager(true,3)
                                     ChromeAction.BACK->if(web.canGoBack())web.goBack()
                                     ChromeAction.SESSIONS->showManager(true,0)
                                     ChromeAction.MINIMIZE->change(Mode.MINI)
@@ -1880,7 +1900,7 @@ class BrowserService:Service() {
                 TextButton(onClick=onRight,enabled=rightEnabled,modifier=Modifier.weight(1f).heightIn(min=44.dp),contentPadding=PaddingValues(6.dp)){Text(ui(right),fontSize=13.sp,textAlign=TextAlign.Center)}
             }
         }
-        @Composable private fun ChromeButton(action:ChromeAction,modifier:Modifier,active:Boolean=false,onClick:()->Unit){
+        @Composable private fun ChromeButton(action:ChromeAction,modifier:Modifier,active:Boolean=false,badge:String?=null,onClick:()->Unit){
             val shape=RoundedCornerShape(10.dp)
             val base=modifier.fillMaxHeight().padding(horizontal=1.dp,vertical=3.dp).background(if(active)PrimaryFill else Color.Transparent,shape)
             val touch=base.clickable(onClickLabel=ui(action.label),onClick=onClick)
@@ -1891,6 +1911,8 @@ class BrowserService:Service() {
                     fun line(x1:Float,y1:Float,x2:Float,y2:Float)=drawLine(tint,Offset(x1*k,y1*k),Offset(x2*k,y2*k),sw,StrokeCap.Round)
                     fun box(x:Float,y:Float,w:Float,h:Float)=drawRect(tint,Offset(x*k,y*k),androidx.compose.ui.geometry.Size(w*k,h*k),style=Stroke(sw))
                     when(action){
+                        ChromeAction.WRITE->{line(5f,19f,8f,12f);line(8f,12f,18f,2f);line(18f,2f,22f,6f);line(22f,6f,12f,16f);line(12f,16f,5f,19f);line(5f,22f,20f,22f)}
+                        ChromeAction.TASK->{line(7f,4f,19f,12f);line(19f,12f,7f,20f);line(7f,20f,7f,4f)}
                         ChromeAction.BACK->{line(17f,5f,8f,12f);line(8f,12f,17f,19f)}
                         ChromeAction.MINIMIZE->line(5f,17f,19f,17f)
                         ChromeAction.EXPAND->{line(4f,10f,4f,4f);line(4f,4f,10f,4f);line(14f,4f,20f,4f);line(20f,4f,20f,10f);line(20f,14f,20f,20f);line(20f,20f,14f,20f);line(10f,20f,4f,20f);line(4f,20f,4f,14f)}
@@ -1899,7 +1921,7 @@ class BrowserService:Service() {
                         ChromeAction.MENU->{for(x in listOf(5f,12f,19f))drawCircle(tint,1.6f*k,Offset(x*k,12f*k))}
                     }
                 }
-                Text(ui(action.label),fontSize=10.sp,fontWeight=FontWeight.Medium,color=if(active)Color.White else Color(0xFFE8E5F0),maxLines=1,overflow=TextOverflow.Ellipsis)
+                Text(badge?:ui(action.label),fontSize=10.sp,fontWeight=FontWeight.Medium,color=if(active)Color.White else Color(0xFFE8E5F0),maxLines=1,overflow=TextOverflow.Ellipsis)
             }
         }
         @Composable private fun ManagerPanel(){
@@ -1914,8 +1936,9 @@ class BrowserService:Service() {
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
                             Text(tr("Çalışma alanı","Workspace"),fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-                            Text(tr("${BrowserState.sessions.size} açık pencere","${BrowserState.sessions.size} open windows"),fontSize=11.sp,color=Color(0xFF9C9FA8))
+                            Text(tr("${BrowserState.sessions.size} açık pencere","${BrowserState.sessions.size} open windows"),fontSize=11.sp,color=Muted)
                         }
+                        TextButton(onClick={showManager(false)},contentPadding=PaddingValues(horizontal=6.dp)){Text(tr("Kapat","Close"))}
                     }
                     val tab=managerTab
                     if(tab==2)LibraryPanel(this@BrowserService,Modifier.weight(1f),
@@ -1931,7 +1954,7 @@ class BrowserService:Service() {
                                             Text(miniTitle(session.title),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=13.sp)
                                             Text(ui(session.phase.label),color=phaseColor(session.phase),fontSize=11.sp)
                                         }
-                                        if(session.id==s.id)Text("Bu",fontSize=10.sp,color=Accent)
+                                        if(session.id==s.id)Text(tr("Bu","This"),fontSize=10.sp,color=Accent)
                                         TextButton(onClick={windows[session.id]?.let{remove(it)}}){Text("×")}
                                     }
                                 }
@@ -1966,7 +1989,6 @@ class BrowserService:Service() {
                             FilterChip(selected=tab==1,onClick={managerTab=1},label={Text(ui("Ayarlar"))})
                             FilterChip(selected=tab==2,onClick={managerTab=2},label={Text(tr("Kitaplık","Library"))})
                         }
-                        TextButton(onClick={showManager(false)}){Text(tr("Bitti","Done"))}
                     }
                 }
             }
@@ -1976,15 +1998,19 @@ class BrowserService:Service() {
 }
 
 internal enum class ChromeAction(val label:String){
-    BACK("Geri"),SESSIONS("Oturum"),MINIMIZE("Küçült"),EXPAND("Büyüt"),FLOAT("Yüzen"),MENU("Menü")
+    BACK("Geri"),SESSIONS("Oturum"),MINIMIZE("Küçült"),EXPAND("Büyüt"),FLOAT("Yüzen"),WRITE("Yaz"),TASK("Görev"),MENU("Menü")
 }
 internal object CompactToolbar{
-    const val HEIGHT=50
-    fun actions(mode:Mode):List<ChromeAction> = buildList{
+    const val HEIGHT=46
+    fun actions(mode:Mode,write:Boolean=false,task:Boolean=false,widthDp:Int=400):List<ChromeAction> = buildList{
         add(ChromeAction.BACK)
         if(mode==Mode.FULL)add(ChromeAction.SESSIONS)
         add(if(mode==Mode.FULL)ChromeAction.FLOAT else ChromeAction.EXPAND)
         add(ChromeAction.MINIMIZE)
+        if(write&&mode!=Mode.MINI)add(ChromeAction.WRITE)
+        // Leave at least 44dp for each action; at narrow widths the task is
+        // accessible from Menu, whose label shows the run counter instead.
+        if(task&&mode!=Mode.MINI&&widthDp>=44*(size+2))add(ChromeAction.TASK)
         add(ChromeAction.MENU)
     }
 }
