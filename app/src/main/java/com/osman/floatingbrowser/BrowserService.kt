@@ -457,7 +457,13 @@ class BrowserService:Service() {
             private set
         private var readRevision=-1
         private var readUrl=""
-        private var quickSending=false
+        private var quickSending by mutableStateOf(false)
+        private var nativeDraft by mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
+        private var nativeDraftUrl by mutableStateOf("")
+        private var nativeNotice by mutableStateOf("")
+        private var nativeEnabled by mutableStateOf(true)
+        private var nativeSending by mutableStateOf(false)
+        private val nativeComposer=ComposeView(overlayContext)
         fun matchesReply(reply:CompletedReply):Boolean =
             attached&&s.mode==Mode.MINI&&s.phase==Phase.READY&&completedReply==reply&&web.url==reply.url&&chatHost(Uri.parse(reply.url).host)
         private fun clearCompletedReply(){
@@ -465,6 +471,7 @@ class BrowserService:Service() {
             if(replyPopupId==s.id)closeReplyPopup()
         }
         private fun tickLoop(revision:Int,url:String){
+            if(nativeSending||nativeDraft.text.isNotBlank())return
             val reply=completedReply?.takeIf{it.revision==revision&&it.url==url}
             SmartLoops.tick(s.id,url,s.phase,reply){message,guard,done->
                 if(reply==null){done("No confirmed reply");return@tick}
@@ -506,12 +513,20 @@ class BrowserService:Service() {
         fun sendQuickReply(reply:CompletedReply,message:String,done:(String)->Unit,loopGuard:(()->Boolean)?=null){
             val eligible=if(loopGuard==null)matchesReply(reply) else attached&&s.phase==Phase.READY&&completedReply==reply&&web.url==reply.url&&loopGuard()
             if(!eligible||quickSending||message.isBlank()||message.length>4000){done(tr("Sohbet değişti veya başka gönderim sürüyor.","Chat changed or another message is being sent."));return}
+            sendPreparedMessage(reply.url,message,reply.revision,loopGuard,done)
+        }
+        private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,done:(String)->Unit){
             val v=web;val epoch=pageEpoch
             quickSending=true
             val started=SystemClock.elapsedRealtime()
-            fun current()=attached&&v===web&&pageEpoch==epoch&&v.url==reply.url
+            var clicked=false
+            var finished=false
+            fun current()=attached&&v===web&&pageEpoch==epoch&&
+                (v.url==url||(revision==null&&clicked&&NativeChatInput.destination(url,v.url.orEmpty())))
             fun finish(error:String){
-                if(v===web)quickSending=false
+                if(finished)return
+                finished=true
+                if(v===web&&pageEpoch==epoch)quickSending=false
                 if(error.isEmpty()){
                     if(current()){
                         s.phase=Phase.BUSY;completedReply=null
@@ -523,8 +538,11 @@ class BrowserService:Service() {
             }
             fun status(raw:String?)=runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull().orEmpty()
             fun evaluate(code:String,callback:(String)->Unit){
+                if(finished)return
                 if(!current()){finish(tr("Sohbet değişti. Mesajı sohbetten kontrol et.","Chat changed. Check the message in the chat."));return}
-                v.evaluateJavascript(code){raw->if(current())callback(status(raw))else finish(tr("Sohbet değişti. Mesajı sohbetten kontrol et.","Chat changed. Check the message in the chat."))}
+                runCatching{v.evaluateJavascript(code){raw->
+                    if(!finished){if(current())callback(status(raw))else finish(tr("Sohbet değişti. Mesajı sohbetten kontrol et.","Chat changed. Check the message in the chat."))}
+                }}.onFailure{finish(tr("Gönderim doğrulanamadı. Sohbeti kontrol et.","Send not confirmed. Check the chat."))}
             }
             val confirm=object:Runnable{
                 override fun run(){
@@ -539,7 +557,11 @@ class BrowserService:Service() {
             }
             val commit=object:Runnable{
                 override fun run(){
-                    if(loopGuard!=null&&!loopGuard()){finish(tr("Görev duraklatıldı; taslağı kontrol et.","Task paused; check the draft."));return}
+                    if(finished)return
+                    if(guard!=null&&!guard()){finish(tr("Gönderim durduruldu; web taslağını kontrol et.","Send stopped; check the web draft."));return}
+                    if(v.url!=url){finish(tr("Sohbet değişti.","Chat changed."));return}
+                    // The JS commit checks the exact URL immediately before clicking.
+                    clicked=true
                     evaluate("window.__floatingQuickCommit()"){state->
                         when {
                             state=="WAIT"->root.postDelayed(confirm,300)
@@ -549,11 +571,72 @@ class BrowserService:Service() {
                     }
                 }
             }
-            evaluate("typeof window.__floatingQuickPrepare==='function'?window.__floatingQuickPrepare("+JSONObject.quote(reply.url)+","+reply.revision+","+JSONObject.quote(message)+"):'STALE'"){state->
+            val prepare=if(revision==null)
+                "typeof window.__floatingNativePrepare==='function'?window.__floatingNativePrepare("+JSONObject.quote(url)+","+JSONObject.quote(message)+"):'STALE'"
+            else "typeof window.__floatingQuickPrepare==='function'?window.__floatingQuickPrepare("+JSONObject.quote(url)+","+revision+","+JSONObject.quote(message)+"):'STALE'"
+            // Bounded even if the renderer stops returning evaluateJavascript callbacks.
+            root.postDelayed({if(!finished)finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))},12000L)
+            evaluate(prepare){state->
                 when(state){
                     "PREPARED"->root.postDelayed(commit,160)
                     "DRAFT_EXISTS"->finish(tr("Sohbette mevcut taslak veya ek var. Önce sohbeti aç.","A draft or attachment exists. Open the chat first."))
                     else->finish(tr("Mesaj hazırlanamadı. Sohbeti açarak kontrol et.","Could not prepare message. Open the chat to check."))
+                }
+            }
+        }
+        private fun sendNative(){
+            val url=web.url.orEmpty()
+            val message=nativeDraft.text.trim()
+            if(!attached||rendererUnresponsive||nativeSending||quickSending||SmartLoops.active(s.id)||
+                !NativeChatInput.allowed(url)||nativeDraftUrl!=url||message.isBlank()||message.length>NativeChatInput.MAX_TEXT)return
+            nativeSending=true;nativeNotice=""
+            (overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)
+            sendPreparedMessage(url,message,null,{attached&&nativeSending&&!SmartLoops.active(s.id)}){error->
+                nativeSending=false
+                if(error.isEmpty()){
+                    nativeDraft=androidx.compose.ui.text.input.TextFieldValue("");nativeDraftUrl="";nativeNotice=""
+                }else nativeNotice=error
+            }
+        }
+        @Composable private fun NativeComposer(){
+            if(s.mode==Mode.MINI||managerOpen||!nativeEnabled||!NativeChatInput.allowed(s.url))return
+            val mismatch=nativeDraft.text.isNotBlank()&&nativeDraftUrl!=s.url
+            val loop=SmartLoops.active(s.id)
+            val blocked=s.phase in setOf(Phase.BUSY,Phase.ACTION,Phase.ERROR)||quickSending||loop||rendererUnresponsive
+            Surface(color=Panel,modifier=Modifier.fillMaxWidth()){
+                Column(Modifier.padding(horizontal=6.dp,vertical=4.dp)){
+                    if(mismatch){
+                        Row(verticalAlignment=Alignment.CenterVertically){
+                            Text(tr("Taslak başka sohbete ait.","Draft belongs to another chat."),color=Muted,fontSize=11.sp,modifier=Modifier.weight(1f))
+                            TextButton(onClick={nativeDraft=androidx.compose.ui.text.input.TextFieldValue("");nativeDraftUrl="";nativeNotice=""},enabled=!nativeSending,contentPadding=PaddingValues(3.dp)){Text(tr("Sil","Discard"),fontSize=11.sp)}
+                        }
+                    }
+                    Row(verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                        BasicTextField(value=nativeDraft,onValueChange={value->
+                            if(!nativeSending&&!mismatch&&value.text.length<=NativeChatInput.MAX_TEXT){
+                                nativeDraft=value
+                                if(value.text.isEmpty())nativeDraftUrl="" else if(nativeDraftUrl.isEmpty())nativeDraftUrl=s.url
+                                nativeNotice=""
+                            }
+                        },enabled=!nativeSending&&!mismatch,modifier=Modifier.weight(1f).heightIn(min=42.dp,max=110.dp).background(Ink,RoundedCornerShape(12.dp)).padding(9.dp),
+                            textStyle=MaterialTheme.typography.bodyMedium.copy(color=Color.White),cursorBrush=SolidColor(Accent),maxLines=4,
+                            decorationBox={inner->
+                                Box(Modifier.fillMaxWidth()){
+                                    if(nativeDraft.text.isEmpty())Text(tr("Mesaj yaz…","Write a message…"),color=Muted,fontSize=13.sp)
+                                    inner()
+                                }
+                            })
+                        Button(onClick={sendNative()},enabled=!blocked&&!mismatch&&!nativeSending&&nativeDraft.text.isNotBlank(),contentPadding=PaddingValues(horizontal=10.dp),modifier=Modifier.height(42.dp)){
+                            Text(if(nativeSending)"…" else "↑",fontSize=20.sp,modifier=Modifier.semantics{contentDescription=tr("Mesaj gönder","Send message")})
+                        }
+                    }
+                    val hint=when{
+                        nativeNotice.isNotEmpty()->nativeNotice
+                        nativeSending->tr("Gönderiliyor…","Sending…")
+                        loop->tr("Smart Loop çalışıyor; göndermek için duraklat.","Pause Smart Loop to send manually.")
+                        else->""
+                    }
+                    if(hint.isNotBlank())Text(hint,color=Muted,fontSize=11.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
                 }
             }
         }
@@ -847,6 +930,8 @@ class BrowserService:Service() {
             pageViewport.addView(web,FrameLayout.LayoutParams(-1,-1))
             pageViewport.setPageZoom(s.zoom)
             content.addView(pageViewport,LinearLayout.LayoutParams(-1,0,1f))
+            nativeComposer.setContent{FloatTheme{NativeComposer()}}
+            content.addView(nativeComposer,LinearLayout.LayoutParams(-1,-2))
             root.addView(content,FrameLayout.LayoutParams(1,1))
             manager.setContent{FloatTheme{ManagerPanel()}}
             manager.visibility=View.GONE
@@ -1132,7 +1217,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();SmartLoops.interrupt(s.id);pageEpoch++;resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();SmartLoops.interrupt(s.id);pageEpoch++;quickSending=false;resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         s.url=url;BrowserState.store(this@BrowserService)
@@ -1523,7 +1608,7 @@ class BrowserService:Service() {
             }.getOrNull()
         }
         fun dispose(){SmartLoops.interrupt(s.id);resetHistoryClock();contextPasteId="";root.removeCallbacks(miniLongPress);closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
-            chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();pageViewport.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
+            nativeComposer.disposeComposition();chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();pageViewport.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
         @Composable private fun SiteMark(session:Session,modifier:Modifier){
             val icon=session.siteIcon
             val plate=if(icon?.lightPlate==true)Color(0xFFF0F2F5)else Color.Transparent
@@ -1709,6 +1794,7 @@ class BrowserService:Service() {
                                                 Surface(shape=RoundedCornerShape(14.dp),color=Ink,modifier=Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp)){
                                                     Column(Modifier.padding(vertical=2.dp)){
                                                         DropdownMenuItem(text={Column{Text("Compact",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text(tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;openChatCompact()})
+                                                        DropdownMenuItem(text={Text(if(nativeEnabled)tr("Native mesaj alanını gizle","Hide native composer")else tr("Native mesaj alanını göster","Show native composer"),fontSize=13.sp)},onClick={menuOpen=false;nativeEnabled=!nativeEnabled})
                                                         DropdownMenuItem(text={Text("Smart Loop",fontSize=14.sp)},onClick={menuOpen=false;showManager(true,3)})
                                                         DropdownMenuItem(text={Text(tr("Son sohbetleri al","Capture recent chats"),fontSize=13.sp)},onClick={menuOpen=false;captureRecentChats{rows->Toast.makeText(this@BrowserService,if(rows.isEmpty())tr("Liste görünmüyor; ChatGPT aramasını aç.","List not visible; open ChatGPT search.")else tr("${rows.size} sohbet alındı","${rows.size} chats captured"),Toast.LENGTH_SHORT).show()}})
                                                         DropdownMenuItem(text={Text(tr("Sohbet ara","Search chats"),fontSize=13.sp)},onClick={menuOpen=false;openChatSearch()})

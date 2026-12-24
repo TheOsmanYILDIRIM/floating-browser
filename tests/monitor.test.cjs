@@ -72,10 +72,10 @@ test('new message-role transcript produces a completed reply once',()=>{
  f.loc.href='https://chatgpt.com/c/2';f.tick();assert.equal(f.readReply(),null);
 });
 
-function sendFixture(){
+function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  let state="idle",time=0,id=0,clicks=0,insertions=0;
  const timers=new Map();
- const loc={hostname:"chatgpt.com",href:"https://chatgpt.com/c/1",origin:"https://chatgpt.com"};
+ const loc={hostname:"chatgpt.com",href:initialUrl,origin:"https://chatgpt.com"};
  const attrs=(obj)=>k=>obj[k]??null;
  const visible=()=>[{}];
  const reply={id:"a1",getClientRects:visible,getAttribute:attrs({"data-message-role":"assistant"}),innerText:"Yeni cevap",textContent:"Yeni cevap"};
@@ -95,7 +95,7 @@ function sendFixture(){
  vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,HTMLAnchorElement:Anchor,
    MutationObserver:class{observe(){}},setInterval(){return 1},setTimeout(fn,ms){timers.set(++id,{fn,at:time+ms});return id},clearTimeout(i){timers.delete(i)}});
  function advance(ms){const end=time+ms;while(true){const hit=[...timers.entries()].filter(([,x])=>x.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!hit)break;timers.delete(hit[0]);time=hit[1].at;hit[1].fn()}time=end}
- state="busy";w.__floatingPhase();state="reply";w.__floatingPhase();advance(1800);
+ if(initial==="ready"){state="busy";w.__floatingPhase();state="reply";w.__floatingPhase();advance(1800);}else{state=initial;w.__floatingPhase();}
  const r=w.__floatingReadReply();
  return {r,w,editor,loc,setAttachment(v){attachment=v},setButton(v){buttonEnabled=v},counts:()=>({clicks,insertions}),prepare:(msg)=>w.__floatingQuickPrepare(loc.href,r.revision,msg)};
 }
@@ -352,4 +352,38 @@ test("bridge script stays inactive on insecure documents and subframes",()=>{
    assert.equal(w.__floatingBrowserInstalled,undefined);
    assert.equal(w.__floatingDownload,undefined);
  }
+});
+
+test("native input sends first message once and confirms new chat route",()=>{
+ const f=sendFixture("idle","https://chatgpt.com/");
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,"First message\nTürkçe"),"PREPARED");
+ assert.deepEqual(f.counts(),{clicks:0,insertions:1});
+ assert.equal(f.w.__floatingQuickCommit(),"WAIT");
+ f.loc.href="https://chatgpt.com/c/first";
+ assert.equal(f.w.__floatingQuickStatus(),"SENT");
+ assert.equal(f.w.__floatingQuickCommit(),"STALE");
+ assert.deepEqual(f.counts(),{clicks:1,insertions:1});
+});
+test("native input refuses busy state, existing draft, attachment and changed route",()=>{
+ const busy=sendFixture("busy");
+ assert.equal(busy.w.__floatingNativePrepare(busy.loc.href,"Test"),"STALE");
+ const f=sendFixture("idle");f.editor.innerText="Web draft";
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,"Test"),"DRAFT_EXISTS");
+ f.editor.innerText="";f.setAttachment(true);
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,"Test"),"DRAFT_EXISTS");
+ f.setAttachment(false);
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,"Test"),"PREPARED");
+ f.loc.href="https://chatgpt.com/c/other";
+ assert.equal(f.w.__floatingQuickCommit(),"STALE");assert.equal(f.counts().clicks,0);
+});
+test("manual native messages accept long text without weakening quick reply limits",()=>{
+ const f=sendFixture();const message="x".repeat(16000);
+ assert.equal(f.prepare(message),"STALE");
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,message),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit(),"WAIT");assert.equal(f.w.__floatingQuickStatus(),"SENT");
+});
+test("manual send never confirms another existing conversation",()=>{
+ const f=sendFixture("idle");assert.equal(f.w.__floatingNativePrepare(f.loc.href,"Test"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit(),"WAIT");f.loc.href="https://chatgpt.com/c/other";
+ assert.equal(f.w.__floatingQuickStatus(),"UNCERTAIN");
 });

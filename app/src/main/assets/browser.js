@@ -161,10 +161,35 @@
      return location.href===expectedUrl&&revision===expectedRevision&&last==="READY"&&
        !!completedSignature&&responseEvidence().signature===completedSignature&&observed().state==="IDLE";
    }
-   // Called only by an explicit native send action. No API calls, no retries after click.
-   window.__floatingQuickPrepare=(expectedUrl,expectedRevision,text)=>{
+   function manualRoute(url){
+     return /^https:\/\/(?:chatgpt\.com|chat\.openai\.com)(?=\/|$)/.test(url)&&
+       /^\/(?:g\/[A-Za-z0-9_-]+(?:\/project)?(?:\/c\/[A-Za-z0-9_-]+)?|c\/[A-Za-z0-9_-]+)?$/.test(route(url));
+   }
+   function manualDestination(from,to){
+     if(from===to)return true;
+     if(!manualRoute(from)||!manualRoute(to)||from.split("/")[2]!==to.split("/")[2])return false;
+     const a=route(from),b=route(to);
+     if(a==="/")return /^\/c\/[A-Za-z0-9_-]+$/.test(b);
+     return /^\/g\/[A-Za-z0-9_-]+(?:\/project)?$/.test(a)&&b.startsWith(a.replace(/\/project$/,"")+"/c/");
+   }
+   function latestUser(){
+     for(const selector of ['[data-message-author-role]','[data-message-role]','[data-testid="user-message"]','article[data-turn],section[data-turn]','[data-chatgpt-search-unit-key]']){
+       const messages=all(selector).filter(e=>role(e)==="user");
+       if(messages.length)return messages[messages.length-1];
+     }
+     return null;
+   }
+   const userText=e=>{const b=messageBody(e);return (b?.innerText||b?.textContent||"").trim();};
+   const userId=e=>e?.getAttribute?.("data-message-id")||e?.id||"";
+   function manualReady(expectedUrl){
+     return location.href===expectedUrl&&manualRoute(expectedUrl)&&observed().state==="IDLE"&&!busySeen;
+   }
+   // Same verified insertion and send-button path. Manual sends may start a fresh chat;
+   // automated replies still require the original confirmed completion revision.
+   function prepareMessage(expectedUrl,expectedRevision,text,manual){
      scan();
-     if(typeof text!=="string"||!text.trim()||text.length>4000||!sameReply(expectedUrl,expectedRevision))return "STALE";
+     if(typeof text!=="string"||!text.trim()||text.length>(manual?32000:4000)||
+         !(manual?manualReady(expectedUrl):sameReply(expectedUrl,expectedRevision)))return "STALE";
      if(quick&&quick.state==="WAIT")return "PENDING";
      const e=composer();
      if(!e)return "NO_COMPOSER";
@@ -182,9 +207,12 @@
        }
      }catch(_){return "INSERT_FAILED";}
      if(draft(e)!==msg)return "INSERT_FAILED";
-     quick={url:expectedUrl,revision:expectedRevision,text:msg,state:"PREPARED",before:latestMessage()};
+     const beforeUser=latestUser();
+     quick={url:expectedUrl,revision:expectedRevision,text:msg,state:"PREPARED",before:latestMessage(),manual,beforeUser,beforeUserId:userId(beforeUser),beforeUserText:userText(beforeUser)};
      return "PREPARED";
-   };
+   }
+   window.__floatingQuickPrepare=(url,revision,text)=>prepareMessage(url,revision,text,false);
+   window.__floatingNativePrepare=(url,text)=>prepareMessage(url,0,text,true);
    // Draft-only context transfer. No call to sendButton or quick commit.
    let contextPaste=null;
    function clearContextPaste(){if(contextPaste?.timer)clearTimeout(contextPaste.timer);contextPaste=null;}
@@ -230,7 +258,9 @@
      if(!quick||quick.state!=="PREPARED")return "STALE";
      scan();
      const e=composer();
-     if(!sameReply(quick.url,quick.revision)||!e||draft(e)!==quick.text){quick.state="FAILED";return "STALE";}
+     const currentUser=quick.manual?latestUser():null;
+     const unchanged=!quick.manual||(userId(currentUser)===quick.beforeUserId&&userText(currentUser)===quick.beforeUserText);
+     if(!(quick.manual?manualReady(quick.url):sameReply(quick.url,quick.revision))||!unchanged||!e||draft(e)!==quick.text){quick.state="FAILED";return "STALE";}
      const button=sendButton(e);
      if(!button)return "WAIT_BUTTON";
      quick.state="WAIT";
@@ -239,6 +269,13 @@
    };
    window.__floatingQuickStatus=()=>{
      if(!quick||quick.state!=="WAIT")return quick?.state||"STALE";
+     if(quick.manual){
+       if(!manualDestination(quick.url,location.href))return "UNCERTAIN";
+       const u=latestUser(),id=userId(u);
+       const changed=!!u&&(id? id!==quick.beforeUserId : u!==quick.beforeUser&&userText(u)!==quick.beforeUserText);
+       if(changed&&userText(u)===quick.text){quick.state="SENT";return "SENT";}
+       return "WAIT";
+     }
      if(location.href!==quick.url)return "UNCERTAIN";
      const e=composer(),m=latestMessage();
      const body=messageBody(m);

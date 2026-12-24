@@ -20,7 +20,7 @@ Open the latest successful **ARM64 release** workflow and download the `floating
 | --- | --- |
 | Floating windows | Move, resize, expand and minimize up to four live WebView sessions. |
 | Mini dock | Site icons, color-coded ChatGPT status and arc-shaped secondary tabs. |
-| AI chat tools | Quick replies, recent chats, manual history scan, raw/compact TXT export and context transfer. |
+| AI chat tools | Native message composer, quick replies, recent chats, manual history scan, raw/compact TXT export and context transfer. |
 | Downloads | Stream binary and browser-generated Blob files with progress, diagnostics and media previews. |
 | Offline library | Favorites, local history, MHTML snapshots and Downloads export. |
 | Workspace | Save all sessions and exit; restore URLs and window settings later. |
@@ -58,3 +58,5 @@ Include Android, WebView and app versions, exact reproduction steps and relevant
 Android floating browser · overlay browser · mini browser · ChatGPT multitasking · WebView · offline web pages · Kotlin · Jetpack Compose
 
 Not affiliated with OpenAI or Google.
+
+The ChatGPT native composer keeps typing in Android Compose, not the WebView. On Send it inserts the text once into an empty web composer and clicks the verified send control. The existing web composer remains available for attachments or site-specific actions. Drafts stay in memory per window and are not sent to a changed conversation; uncertain sends retain the text. Native manual sends accept up to 32,000 characters, while Smart Loop retains its original 4,000-character limit. Pause an active loop before manually sending.
