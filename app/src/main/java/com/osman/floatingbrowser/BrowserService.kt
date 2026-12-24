@@ -601,11 +601,11 @@ class BrowserService:Service() {
         private fun sendNative(){
             val url=web.url.orEmpty()
             val message=nativeDraft.text.trim()
-            if(!attached||rendererUnresponsive||nativeSending||quickSending||SmartLoops.active(s.id)||
+            if(!attached||rendererUnresponsive||nativeSending||quickSending||SmartLoops.blocksManual(s.id)||
                 !NativeChatInput.allowed(url)||nativeDraftUrl!=url||message.isBlank()||message.length>NativeChatInput.MAX_TEXT)return
             nativeSending=true;nativeNotice=""
             (overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)
-            sendPreparedMessage(url,message,null,{attached&&nativeSending&&!SmartLoops.active(s.id)}){error->
+            sendPreparedMessage(url,message,null,{attached&&nativeSending&&!SmartLoops.blocksManual(s.id)}){error->
                 nativeSending=false
                 if(error.isEmpty()){
                     nativeDraft=androidx.compose.ui.text.input.TextFieldValue("");nativeDraftUrl="";nativeNotice="";closeNativeComposer()
@@ -624,7 +624,7 @@ class BrowserService:Service() {
         }
         @Composable private fun NativeComposer(){
             val mismatch=nativeDraft.text.isNotBlank()&&nativeDraftUrl!=s.url
-            val loop=SmartLoops.active(s.id)
+            val loop=SmartLoops.blocksManual(s.id)
             val blocked=s.phase in setOf(Phase.BUSY,Phase.ACTION,Phase.ERROR)||quickSending||loop||rendererUnresponsive
             val requester=remember{FocusRequester()}
             val keyboardController=LocalSoftwareKeyboardController.current

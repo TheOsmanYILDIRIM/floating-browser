@@ -17,6 +17,36 @@ class SmartLoopTest{
             assertNull(SmartLoops.visibleRun(session))
         }finally{SmartLoops.runs.remove(session.id)}
     }
+    @Test fun agentProtocolRequiresExactKeyStepAndFinalLine(){
+        val k="0123456789abcdef0123456789abcdef"
+        val cmd="[FB_AGENT:"+k+":0:WAKE:45]"
+        assertEquals(45L,AgentLoopProtocol.parse("Build queued\n"+cmd,k,0)?.seconds)
+        assertNull(AgentLoopProtocol.parse(cmd,k,1))
+        assertNull(AgentLoopProtocol.parse(cmd,"ffffffffffffffffffffffffffffffff",0))
+        assertNull(AgentLoopProtocol.parse(cmd+"\nextra",k,0))
+        assertNull(AgentLoopProtocol.parse(">"+cmd,k,0))
+        assertNull(AgentLoopProtocol.parse("\u0060\u0060\u0060\n"+cmd,k,0))
+        assertNull(AgentLoopProtocol.parse(cmd+"\n"+cmd,k,0))
+        assertNull(AgentLoopProtocol.parse(cmd.replace("45]","1]"),k,0))
+        assertNull(AgentLoopProtocol.parse(cmd.replace("45]","3601]"),k,0))
+    }
+    @Test fun agentWakeSchedulesOnceAndStopsOnMissingOrUserCommand(){
+        val k="0123456789abcdef0123456789abcdef"
+        val r=run().copy(agentKey=k,deadline=120000)
+        val wake=reply(1,"[FB_AGENT:"+k+":0:WAKE:10]")
+        val scheduled=loopDecision(r,1000,Phase.READY,wake)
+        assertFalse(scheduled.send);assertEquals(11000L,scheduled.run.due)
+        assertFalse(loopDecision(scheduled.run,10999,Phase.READY,wake).send)
+        val send=loopDecision(scheduled.run,11000,Phase.READY,wake)
+        assertTrue(send.send)
+        assertFalse(loopDecision(send.run,12000,Phase.READY,wake).send)
+        val sent=loopSent(send.run,12000,"")
+        assertFalse(loopDecision(sent,22000,Phase.READY,wake).send)
+        assertEquals(LoopStatus.PAUSED,loopDecision(sent,23000,Phase.READY,reply(2,"No control line")).run.status)
+        assertEquals(LoopStatus.PAUSED,loopDecision(sent,23000,Phase.READY,reply(2,"[FB_AGENT:"+k+":1:NEED_USER]")).run.status)
+        assertEquals(LoopStatus.DONE,loopDecision(sent,23000,Phase.READY,reply(2,"[FB_AGENT:"+k+":1:DONE]")).run.status)
+        assertEquals(LoopStatus.PAUSED,loopDecision(sent,23000,Phase.ACTION,null).run.status)
+    }
     @Test fun waitForConfirmedReplyAndDelay(){
         val r=run()
         assertFalse(loopDecision(r,9000,Phase.BUSY,null).send)

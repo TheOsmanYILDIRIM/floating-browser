@@ -91,6 +91,12 @@ internal fun loopGlyph(status:LoopStatus)=when(status){
 }
 private fun runNote(note:String)=when(note){
     "Time limit"->tr("Süre doldu","Time limit reached")
+    "Agent waiting for setup"->tr("AI kurulum mesajı ve yanıtı bekleniyor","Waiting for AI setup message and reply")
+    "Agent wake scheduled"->tr("AI uyanma planlandı","AI wake scheduled")
+    "Agent command missing or invalid"->tr("AI komutu eksik veya geçersiz","AI command missing or invalid")
+    "Agent needs user"->tr("AI kullanıcı bilgisi/onayı bekliyor","AI needs user input or approval")
+    "Agent completed"->tr("AI görevi tamamladı","AI completed task")
+    "Agent reply truncated"->tr("AI yanıtı güvenle okunamadı","AI reply could not be read safely")
     "Chat error"->tr("Sohbet hatası","Chat error")
     "Approval required"->tr("Onay gerekiyor","Approval required")
     "Reply too long to check condition safely"->tr("Yanıt koşulu güvenle kontrol etmek için çok uzun","Reply too long to check safely")
@@ -107,6 +113,7 @@ private fun runNote(note:String)=when(note){
 private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     r.status!=LoopStatus.RUNNING->runStatus(r)
     r.pending->tr("Gönderiliyor…","Sending…")
+    r.note=="Agent waiting for setup"->tr("Kurulum bekleniyor","Waiting for setup")
     now>=r.deadline->tr("Süre doluyor","Time limit")
     phase!=Phase.READY||r.seen<0||r.seen<=r.sent->tr("Yanıt bekleniyor","Waiting for reply")
     else->tr("Sonraki: ","Next: ")+((r.due-now).coerceAtLeast(0)+999)/1000+"s"
@@ -181,6 +188,9 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     var json by remember{mutableStateOf("")}
     var notice by remember{mutableStateOf("")}
     var details by remember{mutableStateOf(false)}
+    var agentSetup by remember{mutableStateOf(false)}
+    var agentRuns by remember{mutableStateOf("30")}
+    var agentMinutes by remember{mutableStateOf("120")}
     val selected=chosen
     val pendingImport=imported
     fun choose(spec:LoopSpec){chosen=spec;values=spec.ask.associateWith{fieldValue(spec,it)};notice="";details=false}
@@ -189,7 +199,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     }
     Column(Modifier.fillMaxSize().background(Ink).padding(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            if(selected!=null||pendingImport!=null||manual)TextButton(onClick={chosen=null;imported=null;manual=false;notice=""},contentPadding=PaddingValues(4.dp)){Text("‹",fontSize=22.sp)}
+            if(selected!=null||pendingImport!=null||manual||agentSetup)TextButton(onClick={chosen=null;imported=null;manual=false;agentSetup=false;notice=""},contentPadding=PaddingValues(4.dp)){Text("‹",fontSize=22.sp)}
             Text(selected?.name?:tr("Smart Loop","Smart Loop"),color=Color.White,fontSize=17.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
             TextButton(onClick=onClose,contentPadding=PaddingValues(horizontal=6.dp)){Text(tr("Kapat","Close"))}
         }
@@ -201,7 +211,12 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
             }
         }
         Text(tr("Hedef: ","Target: ")+(target?.let{miniTitle(it.title)}?:if(fixedId!=null)tr("Sohbet değişti; paneli yeniden aç.","Chat changed; reopen this panel.")else tr("Sohbet seç","Select chat")),color=Muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-            if(selected!=null){
+            if(agentSetup){
+                Text(tr("AI yönetimli görev","AI-managed task"),fontWeight=FontWeight.SemiBold,color=Accent)
+                Text(tr("AI her yanıtında bekleme süresini seçer. Kurulum promptunu görev metninle birlikte yalnızca bu sohbete gönder. Gerçek onay gerektiğinde durur.","AI chooses each wait time. Send the setup prompt with your task in this chat only. Required approvals pause it."),fontSize=12.sp,color=Muted)
+                LoopTextField(tr("En fazla uyanma (1–100)","Max wake-ups (1–100)"),agentRuns,{agentRuns=it.filter{ch->ch.isDigit()}.take(3)})
+                LoopTextField(tr("Toplam dakika (1–1440)","Total minutes (1–1440)"),agentMinutes,{agentMinutes=it.filter{ch->ch.isDigit()}.take(4)})
+            }else if(selected!=null){
                 Text(tr("Başlangıç ayarları","Launch settings"),color=Accent,fontWeight=FontWeight.Medium)
                 if(selected.ask.isEmpty())Text(tr("Bu şablon ek ayar gerektirmiyor.","No additional settings needed."),color=Muted,fontSize=12.sp)
                 for(field in selected.ask)key(field){ValueField(field,values[field].orEmpty()){values=values+(field to it)}}
@@ -222,6 +237,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
                 Button(onClick={importText(json)}){Text(tr("Önizle","Preview"))}
             }else{
                 target?.let{session->SmartLoops.runs[session.id]?.let{RunCard(session,it,session.id){notice=it}}}
+                Button(onClick={agentSetup=true;notice=""},enabled=target!=null&&SmartLoops.runs[target.id]?.let{it.pending||it.status==LoopStatus.RUNNING}!=true,modifier=Modifier.fillMaxWidth()){Text(tr("✦ AI yönetimli görev","✦ AI-managed task"))}
                 Text(tr("Şablon seç","Choose template"),color=Accent,fontWeight=FontWeight.Medium)
                 if(SmartLoops.templates.isEmpty())Text(tr("Henüz şablon yok. AI'dan aldığın JSON'u aktar.","No templates yet. Import JSON from AI."),color=Muted,fontSize=12.sp)
                 for(template in SmartLoops.templates){
@@ -241,7 +257,14 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
             }
         }
         if(notice.isNotBlank())Text(notice,color=Accent,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-        if(selected!=null){
+        if(agentSetup){
+            Button(enabled=target!=null,onClick={
+                val runs=agentRuns.toIntOrNull();val minutes=agentMinutes.toIntOrNull()
+                val prompt=if(target!=null&&target.url==selectedUrl&&runs!=null&&minutes!=null)SmartLoops.startAgent(target,runs,minutes)else null
+                if(prompt==null)notice=tr("Sınırları ve hedef sohbeti kontrol et.","Check limits and target chat.")
+                else{copyLoop(context,prompt);Toast.makeText(context,tr("Promptu görev metninle birlikte sohbete gönder.","Send the copied prompt with your task."),Toast.LENGTH_LONG).show();onClose()}
+            },modifier=Modifier.fillMaxWidth()){Text(tr("Etkinleştir ve promptu kopyala","Enable and copy prompt"))}
+        }else if(selected!=null){
             val occupied=target?.let{SmartLoops.runs[it.id]}?.let{it.pending||it.status==LoopStatus.RUNNING}==true
             if(occupied)Text(tr("Önce çalışan görevi durdur.","Stop the running task first."),color=Muted,fontSize=12.sp)
             Button(enabled=target!=null&&!occupied,onClick={
