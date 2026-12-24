@@ -1700,7 +1700,7 @@ class BrowserService:Service() {
                     // Remove elapsed time clockwise from 12 o’clock. A thin edge arc
                     // keeps the remaining fraction legible even on secondary icons.
                     val tint=loopColor(task.status)
-                    val fraction=task.haloRemaining(phase,maxOf(clock?.value?:0L,task.waitStarted?:0L))
+                    val fraction=task.haloRemaining(phase,maxOf(clock?.value?:0L,SystemClock.elapsedRealtime()))
                     val remaining=fraction?:1f
                     val sweepAngle=360f*remaining
                     val startAngle=-90f+360f*(1f-remaining)
