@@ -46,6 +46,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -1678,7 +1681,7 @@ class BrowserService:Service() {
             }
             return color to motion.asState()
         }
-        @Composable private fun DockAura(phase:Phase,color:Color,motion:androidx.compose.runtime.State<Float>,modifier:Modifier,rounded:Boolean){
+        @Composable private fun DockAura(phase:Phase,color:Color,motion:androidx.compose.runtime.State<Float>,modifier:Modifier,rounded:Boolean,task:LoopRun?=null,clock:androidx.compose.runtime.State<Long>?=null){
             // Two inexpensive radial gradients, behind the site mark. No blur layer,
             // shadow, infinite animation or change to the measured input bounds.
             Canvas(modifier){
@@ -1692,6 +1695,35 @@ class BrowserService:Service() {
                 val radius=d*(.70f+.16f*flow+.04f*pulse)
                 val corner=CornerRadius(d*(if(rounded).40f else .5f))
                 drawRoundRect(Color(0xFF10151C).copy(alpha=.93f),cornerRadius=corner)
+                if(task!=null){
+                    // Task color uses the original halo area, with no extra badge or layout.
+                    // Remove elapsed time clockwise from 12 o’clock. A thin edge arc
+                    // keeps the remaining fraction legible even on secondary icons.
+                    val tint=loopColor(task.status)
+                    val fraction=task.haloRemaining(phase,maxOf(clock?.value?:0L,task.waitStarted?:0L))
+                    val remaining=fraction?:1f
+                    val sweepAngle=360f*remaining
+                    val startAngle=-90f+360f*(1f-remaining)
+                    val stroke=(d*.075f).coerceAtLeast(1f)
+                    val inset=stroke/2f+1f
+                    val ringSize=Size((size.width-2f*inset).coerceAtLeast(1f),(size.height-2f*inset).coerceAtLeast(1f))
+                    drawOval(tint.copy(alpha=.13f),topLeft=Offset(inset,inset),size=ringSize,style=Stroke(stroke))
+                    if(remaining>0f){
+                        val halo=Brush.radialGradient(0f to tint.copy(alpha=.92f),.5f to tint.copy(alpha=.83f),.76f to tint.copy(alpha=.51f),1f to tint.copy(alpha=0f),center=center,radius=d*.73f)
+                        if(remaining>=1f)drawRoundRect(halo,cornerRadius=corner)
+                        else{
+                            val reach=size.width+size.height
+                            val sector=Path().apply{
+                                moveTo(center.x,center.y)
+                                arcTo(ComposeRect(center.x-reach,center.y-reach,center.x+reach,center.y+reach),startAngle,sweepAngle,false)
+                                close()
+                            }
+                            clipPath(sector){drawRoundRect(halo,cornerRadius=corner)}
+                        }
+                        drawArc(tint,startAngle,sweepAngle,false,topLeft=Offset(inset,inset),size=ringSize,style=Stroke(stroke))
+                    }
+                    return@Canvas
+                }
                 drawRoundRect(
                     brush=Brush.radialGradient(
                         0f to color.copy(alpha=.96f*strength),
@@ -1714,26 +1746,21 @@ class BrowserService:Service() {
                     1f to Color.Transparent,center=Offset(size.width*.38f,size.height*.36f),radius=d*.82f),cornerRadius=corner)
             }
         }
-        @Composable private fun LoopDockBadge(run:LoopRun,modifier:Modifier){
-            val ink=Color(0xFF10151D)
-            Box(modifier.background(loopColor(run.status),CircleShape).border(1.dp,ink,CircleShape),contentAlignment=Alignment.Center){
-                Canvas(Modifier.fillMaxSize(.55f)){
-                    val w=size.width;val h=size.height
-                    val stroke=(size.minDimension*.16f).coerceAtLeast(1f)
-                    fun line(x:Float,y:Float,x2:Float,y2:Float)=drawLine(ink,Offset(w*x,h*y),Offset(w*x2,h*y2),stroke,StrokeCap.Round)
-                    when(run.status){
-                        LoopStatus.RUNNING->{line(.2f,.1f,.85f,.5f);line(.85f,.5f,.2f,.9f);line(.2f,.9f,.2f,.1f)}
-                        LoopStatus.PAUSED->{line(.28f,.12f,.28f,.88f);line(.72f,.12f,.72f,.88f)}
-                        LoopStatus.DONE->{line(.1f,.5f,.4f,.8f);line(.4f,.8f,.9f,.2f)}
-                        LoopStatus.STOPPED->drawRect(ink,Offset(w*.2f,h*.2f),Size(w*.6f,h*.6f))
-                    }
-                }
-            }
-        }
         @Composable private fun Mini(){
             if(!dockShown)return
             val sessions=recent()
             val current=sessions.firstOrNull()?:return
+            // One shared, low-frequency native drawing clock; never poll WebView for this.
+            val clock=remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
+            val counting=sessions.any{session->SmartLoops.visibleRun(session)?.haloRemaining(session.phase,SystemClock.elapsedRealtime())?.let{it>0f}==true}
+            val waitKey=sessions.map{session->SmartLoops.visibleRun(session)?.let{Triple(it.token,it.due,it.waitStarted)}}
+            LaunchedEffect(counting,waitKey){
+                if(counting)while(true){
+                    val now=SystemClock.elapsedRealtime();clock.longValue=now
+                    if(recent().none{session->SmartLoops.visibleRun(session)?.haloRemaining(session.phase,now)?.let{it>0f}==true})break
+                    kotlinx.coroutines.delay(250L)
+                }
+            }
             val density=LocalDensity.current
             val geometry=dockGeometry
             BoxWithConstraints(Modifier.fillMaxSize()){
@@ -1749,13 +1776,13 @@ class BrowserService:Service() {
                             Box(Modifier.absoluteOffset(x=with(density){position.left.toDp()},y=with(density){position.top.toDp()})
                                 .size(tiny).semantics{contentDescription=description},
                                 contentAlignment=Alignment.Center){
-                                DockAura(other.phase,otherColor,otherMotion,Modifier.matchParentSize(),false)
+                                DockAura(other.phase,otherColor,otherMotion,Modifier.matchParentSize(),false,task,clock)
                                 if(other.siteIcon!=null)SiteMark(other,Modifier.fillMaxSize(.78f).graphicsLayer{
                                     val pulse=DockAttention.pulse(other.phase,otherMotion.value)
                                     scaleX=1f+.06f*pulse;scaleY=scaleX
                                 })
                                 else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(otherColor,CircleShape))
-                                if(task!=null)LoopDockBadge(task,Modifier.align(Alignment.TopEnd).size((tiny*.35f).coerceAtLeast(6.dp)))
+                                if(task!=null&&other.phase in setOf(Phase.ACTION,Phase.ERROR))Box(Modifier.align(Alignment.BottomEnd).size((tiny*.25f).coerceAtLeast(5.dp)).background(otherColor,CircleShape))
                             }
                         }
                     }
@@ -1766,14 +1793,12 @@ class BrowserService:Service() {
                     val description=miniTitle(current.title)+" · "+miniPhaseText(phase)+(task?.let{" · Smart Loop: "+runStatus(it)}?:"")
                     val position=geometry.icons.first()
                     Box(Modifier.absoluteOffset(x=with(density){position.left.toDp()},y=with(density){position.top.toDp()}).size(main).semantics{contentDescription=description}){
-                        DockAura(phase,color,motion,Modifier.matchParentSize(),true)
+                        DockAura(phase,color,motion,Modifier.matchParentSize(),true,task,clock)
                         SiteMark(current,Modifier.align(Alignment.Center).size(main*DockGeometry.MAIN_ICON_RATIO).graphicsLayer{
                             val pulse=DockAttention.pulse(phase,motion.value)
                             scaleX=1f+.065f*pulse;scaleY=scaleX
                         })
-                        // Two independent status signals: web phase at bottom right,
-                        // task status at top right. Both remain inside existing hit bounds.
-                        if(task!=null)LoopDockBadge(task,Modifier.align(Alignment.TopEnd).size(badge))
+                        // The task occupies the existing halo; the page phase stays in the corner.
                         // No text labels; the corner badge is a static vector glyph.
                         if(phase!=Phase.IDLE)Box(Modifier.align(Alignment.BottomEnd).size(badge)
                             .background(color,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape),

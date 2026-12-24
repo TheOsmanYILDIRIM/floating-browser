@@ -60,6 +60,30 @@ class SmartLoopTest{
         assertEquals(LoopStatus.DONE,loopDecision(last,2000,Phase.READY,reply(2,"[FB_AGENT:"+k+":3:DONE]")).run.status)
         assertEquals(LoopStatus.STOPPED,loopDecision(last,120000,Phase.BUSY,null).run.status)
     }
+    @Test fun haloTracksEachActualWakeInterval(){
+        val k="0123456789abcdef0123456789abcdef"
+        val agent=run().copy(agentKey=k,deadline=120000)
+        val waiting=loopDecision(agent,1000,Phase.READY,reply(1,"[FB_AGENT:"+k+":0:WAKE:60]")).run
+        assertEquals(1f,waiting.haloRemaining(Phase.READY,1000)!!,0.001f)
+        assertEquals(.5f,waiting.haloRemaining(Phase.READY,31000)!!,0.001f)
+        assertEquals(0f,waiting.haloRemaining(Phase.READY,61000)!!,0.001f)
+        assertNull(waiting.haloRemaining(Phase.BUSY,31000))
+        assertNull(waiting.copy(status=LoopStatus.PAUSED).haloRemaining(Phase.READY,31000))
+        assertNull(waiting.copy(pending=true).haloRemaining(Phase.READY,31000))
+        val manual=loopDecision(run(),10000,Phase.READY,reply(1)).run
+        assertEquals(.5f,manual.haloRemaining(Phase.READY,12500)!!,0.001f)
+        val sent=loopSent(loopDecision(manual,15000,Phase.READY,reply(1)).run,16000,"")
+        assertNull(sent.haloRemaining(Phase.READY,17000))
+        val next=loopDecision(sent,20000,Phase.READY,reply(2)).run
+        assertEquals(1f,next.haloRemaining(Phase.READY,20000)!!,0.001f)
+    }
+    @Test fun haloUsesScheduledStartForIntervalAndAt(){
+        for(trigger in listOf(LoopTrigger.interval,LoopTrigger.at,LoopTrigger.once)){
+            val r=run(spec(trigger)).copy(waitStarted=0L,due=5000L)
+            val waiting=loopDecision(r,1000,Phase.READY,reply(1)).run
+            assertEquals(.5f,waiting.haloRemaining(Phase.READY,2500)!!,0.001f)
+        }
+    }
     @Test fun waitForConfirmedReplyAndDelay(){
         val r=run()
         assertFalse(loopDecision(r,9000,Phase.BUSY,null).send)

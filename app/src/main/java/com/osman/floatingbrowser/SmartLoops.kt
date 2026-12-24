@@ -74,7 +74,17 @@ trigger: after_reply (wait after each completed reply), interval (minimum delay 
 internal enum class LoopStatus{ RUNNING, PAUSED, DONE, STOPPED }
 internal data class LoopRun(val token:String,val spec:LoopSpec,val url:String,val deadline:Long,val due:Long,
     val status:LoopStatus=LoopStatus.RUNNING,val count:Int=0,val seen:Int=-1,val sent:Int=-1,
-    val pending:Boolean=false,val note:String="",val agentKey:String="",val agentWaiting:Boolean=false)
+    val pending:Boolean=false,val note:String="",val agentKey:String="",val agentWaiting:Boolean=false,val waitStarted:Long?=null)
+
+/** UI only: fraction of the current verified wait, not of the whole task. */
+internal fun LoopRun.haloRemaining(phase:Phase,now:Long):Float?{
+    if(status!=LoopStatus.RUNNING||pending||phase!=Phase.READY||seen<0||seen<=sent)return null
+    if(agentKey.isNotEmpty()&&!agentWaiting)return null
+    val start=waitStarted?:return null
+    val span=due-start
+    if(span<=0)return 0f
+    return ((due-now).toDouble()/span.toDouble()).coerceIn(0.0,1.0).toFloat()
+}
 internal object AgentLoopProtocol {
     const val MIN_SECONDS=10L
     const val MAX_SECONDS=3600L
@@ -123,7 +133,7 @@ internal fun loopDecision(run:LoopRun,now:Long,phase:Phase,reply:CompletedReply?
                     if(run.count>=run.spec.maxRuns)return LoopDecision(run.copy(status=LoopStatus.STOPPED,note="Send limit reached"))
                     val due=now+cmd.seconds*1000
                     if(due>=run.deadline)return LoopDecision(run.copy(status=LoopStatus.STOPPED,note="Time limit"))
-                    next=run.copy(seen=reply.revision,due=due,agentWaiting=true,note="Agent wake scheduled")
+                    next=run.copy(seen=reply.revision,due=due,agentWaiting=true,note="Agent wake scheduled",waitStarted=now)
                 }
                 else->return LoopDecision(run.copy(status=LoopStatus.PAUSED,note="Agent command missing or invalid"))
             }
@@ -134,7 +144,8 @@ internal fun loopDecision(run:LoopRun,now:Long,phase:Phase,reply:CompletedReply?
     if(reply.revision!=run.seen){
         if(run.spec.pattern!=null&&reply.truncated)return LoopDecision(run.copy(status=LoopStatus.PAUSED,note="Reply too long to check condition safely"))
         if(run.spec.pattern?.matcher(reply.text)?.find()==true)return LoopDecision(run.copy(status=LoopStatus.DONE,note="Stop condition matched"))
-        next=run.copy(seen=reply.revision,due=if(run.spec.trigger==LoopTrigger.after_reply)now+run.spec.delay else run.due)
+        next=run.copy(seen=reply.revision,due=if(run.spec.trigger==LoopTrigger.after_reply)now+run.spec.delay else run.due,
+            waitStarted=if(run.spec.trigger==LoopTrigger.after_reply)now else run.waitStarted)
     }
     if(now<next.due)return LoopDecision(next)
     return LoopDecision(next.copy(pending=true,sent=reply.revision,note="Sending"),true)
@@ -147,7 +158,7 @@ internal fun loopSent(run:LoopRun,now:Long,error:String):LoopRun{
         status=if(run.status==LoopStatus.RUNNING&&now>=run.deadline)LoopStatus.STOPPED else run.status,
         note=if(now>=run.deadline)"Time limit" else "Send confirmed")
     val finished=count>=run.spec.maxRuns||run.spec.trigger in setOf(LoopTrigger.once,LoopTrigger.at)||now>=run.deadline
-    return run.copy(count=count,pending=false,due=now+run.spec.delay,
+    return run.copy(count=count,pending=false,due=now+run.spec.delay,waitStarted=now,
         status=if(run.status!=LoopStatus.RUNNING)run.status else if(finished)LoopStatus.DONE else LoopStatus.RUNNING,
         note=if(finished)"Send limit reached" else "Send confirmed")
 }
@@ -211,7 +222,7 @@ internal object SmartLoops{
             if(diff<0||diff>=spec.maxDuration)return false
             diff
         }else spec.delay
-        runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,session.url,now+spec.maxDuration,now+wait)
+        runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,session.url,now+spec.maxDuration,now+wait,waitStarted=now)
         // Keep completed summaries bounded.
         if(runs.size>12)runs.entries.firstOrNull{it.key!=session.id&&!it.value.pending&&it.value.status!=LoopStatus.RUNNING}?.let{runs.remove(it.key)}
         return true
@@ -251,7 +262,7 @@ internal object SmartLoops{
         if(r.status!=LoopStatus.PAUSED||r.pending||r.url!=session.url||now>=r.deadline)return false
         if(r.agentKey.isNotEmpty()&&(r.note=="Page changed; verify chat before restarting"||r.count>=r.spec.maxRuns))return false
         runs[session.id]=if(r.agentKey.isNotEmpty())r.copy(status=LoopStatus.RUNNING,due=now,agentKey=UUID.randomUUID().toString().replace("-",""),agentWaiting=false,note="Agent waiting for setup")
-            else r.copy(status=LoopStatus.RUNNING,due=now+r.spec.delay,seen=-1,note="Resumed")
+            else r.copy(status=LoopStatus.RUNNING,due=now+r.spec.delay,seen=-1,note="Resumed",waitStarted=now)
         return true
     }
     fun stop(id:String){runs[id]?.let{runs[id]=it.copy(status=LoopStatus.STOPPED,note="Stopped by user")}}
