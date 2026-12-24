@@ -163,6 +163,7 @@ internal class SessionChooser(
     }
     @Composable private fun Content(){
         var shortcuts by remember{mutableStateOf(startShortcuts)}
+        var tasks by remember{mutableStateOf(false)}
         var address by remember{mutableStateOf("")}
         var historyLimit by remember{mutableIntStateOf(30)}
         var chatTab by remember{mutableStateOf(true)}
@@ -171,6 +172,12 @@ internal class SessionChooser(
         var renameText by remember{mutableStateOf("")}
         var renameError by remember{mutableStateOf(false)}
         LaunchedEffect(shortcuts,chatTab){if(shortcuts&&chatTab&&!chatsStarted){root.post{refreshChats()}}}
+        if(tasks){
+            Surface(color=Ink,modifier=Modifier.fillMaxSize().imePadding()){
+                LoopQuickPanel(context,cards.map{it.session}.filter{recentChatKey(it.url)!=null},null,onClose={tasks=false})
+            }
+            return
+        }
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.48f)).imePadding()){
             Box(Modifier.fillMaxSize().clickable(onClickLabel=tr("Paneli kapat","Close panel"),onClick=onDismiss))
             val panelHeight=(maxHeight-24.dp).coerceAtLeast(1.dp)
@@ -216,7 +223,7 @@ internal class SessionChooser(
                         if(!editingNames)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                             FilterChip(selected=chatTab,onClick={chatTab=true},label={Text(tr("Son sohbetler","Recent chats"),maxLines=1)},modifier=Modifier.weight(1f))
                             FilterChip(selected=!chatTab,onClick={chatTab=false},label={Text(ui("Geçmiş"),maxLines=1)},modifier=Modifier.weight(1f))
-                            TextButton(onClick={onDismiss();SmartLoopActivity.open(context,null)}){Text(tr("Görevler","Tasks"),fontSize=12.sp)}
+                            TextButton(onClick={tasks=true}){Text(tr("Görevler","Tasks"),fontSize=12.sp)}
                         }
                         if(!canAdd()&&!editingNames)Text(tr("Pencere sınırı dolu; açık bir sohbeti seçebilirsin.","Window limit reached; choose an existing chat."),fontSize=11.sp,color=Muted)
                         if(editingNames){Spacer(Modifier.weight(1f))}else if(chatTab){

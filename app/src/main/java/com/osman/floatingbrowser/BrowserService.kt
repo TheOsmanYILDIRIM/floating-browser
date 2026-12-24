@@ -144,7 +144,7 @@ class BrowserService:Service() {
     }
     private fun showReplyPopup(id:String,reply:CompletedReply,automatic:Boolean){
         val target=windows[id]?:return
-        if(shuttingDown||Picker.active||MediaPermissionFlow.current!=null||
+        if(shuttingDown||LoopLibraryVisibility.visible||Picker.active||MediaPermissionFlow.current!=null||
             windows.values.any{it.s.mode!=Mode.MINI}||!target.matchesReply(reply))return
         if(sessionChooser!=null||automatic&&(replyPopup!=null||windows.values.any{it.isDockGestureActive()}))return
         closeReplyPopup()
@@ -203,13 +203,13 @@ class BrowserService:Service() {
         }finally{switching=false;refreshDock()}
     }
     private fun autoExpand(id:String){
-        if(sessionChooser!=null||MediaPermissionFlow.current!=null||Picker.active||windows.values.any{it.s.mode!=Mode.MINI})return
+        if(LoopLibraryVisibility.visible||sessionChooser!=null||MediaPermissionFlow.current!=null||Picker.active||windows.values.any{it.s.mode!=Mode.MINI})return
         val host=recent().firstOrNull()?.id?.let{windows[it]}
         if(host?.deferDockExpansion(id)==true)return
         selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
+    override fun onCreate(){super.onCreate();SmartLoops.load(this);LoopLibraryVisibility.changed={refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -217,7 +217,7 @@ class BrowserService:Service() {
         }else this
         wm=overlayContext.getSystemService(WINDOW_SERVICE) as WindowManager
         DownloadCenter.load(this)
-        downloadBar=DownloadBar(overlayContext,wm,{bounds()},{!shuttingDown&&MediaPermissionFlow.current==null&&!Picker.active},{showDownloads()})
+        downloadBar=DownloadBar(overlayContext,wm,{bounds()},{!shuttingDown&&!LoopLibraryVisibility.visible&&MediaPermissionFlow.current==null&&!Picker.active},{showDownloads()})
         val nm=getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(NotificationChannel("live",tr("Canlı tarayıcı","Live browser"),NotificationManager.IMPORTANCE_LOW))
         notifyForeground()
@@ -311,7 +311,7 @@ class BrowserService:Service() {
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
-    override fun onDestroy(){shuttingDown=true;SmartLoops.stopAll();RecentChatCache.clear();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){shuttingDown=true;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();RecentChatCache.clear();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -1266,7 +1266,7 @@ class BrowserService:Service() {
             val mode=s.mode
             dockShown=mode==Mode.MINI&&dockHost(s.id)
             dockGeometry=DockGeometry.create(dp(AppearanceSettings.value.miniSize),dp(28),dp(3),recent().size,w,h)
-            val permissionUi=MediaPermissionFlow.current!=null||Picker.active
+            val permissionUi=MediaPermissionFlow.current!=null||Picker.active||LoopLibraryVisibility.visible
             // Keep the input window opaque to WindowManager; only its drawn badge is translucent.
             lp.alpha=if(permissionUi)0f else if(dockShown)1f else if(mode==Mode.MINI)0f else s.opacity
             bubble.alpha=AppearanceSettings.value.miniOpacity
@@ -1677,6 +1677,10 @@ class BrowserService:Service() {
                         if(s.progress in 1..99)LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxSize())
                         else HorizontalDivider(color=Accent.copy(alpha=.16f))
                     }
+                    val loop=SmartLoops.runs[s.id]
+                    if(loop!=null&&loop.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)){
+                        LoopToolbarStatus(loop,s.phase){showManager(true,3)}
+                    }
                     if(editing){
                         // Address is only visible on explicit request, never in normal chrome.
                         Row(Modifier.fillMaxWidth().height(CompactToolbar.HEIGHT.dp).padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
@@ -1705,7 +1709,7 @@ class BrowserService:Service() {
                                                 Surface(shape=RoundedCornerShape(14.dp),color=Ink,modifier=Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp)){
                                                     Column(Modifier.padding(vertical=2.dp)){
                                                         DropdownMenuItem(text={Column{Text("Compact",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text(tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;openChatCompact()})
-                                                        DropdownMenuItem(text={Text("Smart Loop",fontSize=14.sp)},onClick={menuOpen=false;change(Mode.MINI);SmartLoopActivity.open(this@BrowserService,s.id)})
+                                                        DropdownMenuItem(text={Text("Smart Loop",fontSize=14.sp)},onClick={menuOpen=false;showManager(true,3)})
                                                         DropdownMenuItem(text={Text(tr("Son sohbetleri al","Capture recent chats"),fontSize=13.sp)},onClick={menuOpen=false;captureRecentChats{rows->Toast.makeText(this@BrowserService,if(rows.isEmpty())tr("Liste görünmüyor; ChatGPT aramasını aç.","List not visible; open ChatGPT search.")else tr("${rows.size} sohbet alındı","${rows.size} chats captured"),Toast.LENGTH_SHORT).show()}})
                                                         DropdownMenuItem(text={Text(tr("Sohbet ara","Search chats"),fontSize=13.sp)},onClick={menuOpen=false;openChatSearch()})
                                                         if(contextTransfer.available(SystemClock.elapsedRealtime())!=null){
@@ -1799,6 +1803,12 @@ class BrowserService:Service() {
             }
         }
         @Composable private fun ManagerPanel(){
+            if(managerTab==3){
+                Surface(color=Ink,modifier=Modifier.fillMaxSize()){
+                    LoopQuickPanel(overlayContext,listOf(s),s.id, onClose={showManager(false)})
+                }
+                return
+            }
             Surface(color=Ink,modifier=Modifier.fillMaxSize()){
                 Column(Modifier.fillMaxSize().padding(12.dp)){
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){

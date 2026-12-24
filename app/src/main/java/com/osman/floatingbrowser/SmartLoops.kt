@@ -11,15 +11,22 @@ import java.util.UUID
 
 internal enum class LoopTrigger { after_reply, interval, once, at }
 internal data class LoopSpec(val name:String,val message:String,val trigger:LoopTrigger,
-    val delay:Long,val until:String,val maxDuration:Long,val maxRuns:Int,val at:String=""){
+    val delay:Long,val until:String,val maxDuration:Long,val maxRuns:Int,val at:String="",val ask:List<String> = emptyList()){
     val pattern:Pattern?=until.takeIf{it.isNotEmpty()}?.let{Pattern.compile(it,Pattern.MULTILINE)}
-    fun json()=JSONObject().put("version",1).put("name",name).put("message",message)
+    fun json()=JSONObject().put("version",2).put("name",name).put("message",message)
         .put("trigger",trigger.name).put("delay",(delay/1000).toString()+"s").put("until",until)
-        .put("max_duration",(maxDuration/1000).toString()+"s").put("max_runs",maxRuns)
+        .put("max_duration",(maxDuration/1000).toString()+"s").put("max_runs",maxRuns).put("ask",JSONArray(ask))
         .apply{if(trigger==LoopTrigger.at)put("at",at)}
 }
 internal object LoopSchema{
-    private val keys=setOf("version","name","message","trigger","delay","until","max_duration","max_runs","at")
+    val adjustable=listOf("message","delay","until","max_duration","max_runs","at")
+    private val keys=setOf("version","name","message","trigger","delay","until","max_duration","max_runs","at","ask")
+    fun override(spec:LoopSpec,values:Map<String,String>):LoopSpec{
+        require(values.keys.all{it in spec.ask}){"Field is not adjustable"}
+        val json=spec.json()
+        values.forEach{(key,value)->json.put(key,if(key=="max_runs")value.toIntOrNull()?:error("Invalid repeat limit") else value)}
+        return parse(json.toString())
+    }
     fun duration(value:String):Long{
         val match=Regex("^([0-9]{1,6})(s|m|h)$").matchEntire(value.trim())?:error("Duration: 15s, 2m or 2h")
         val unit=when(match.groupValues[2]){"s"->1000L;"m"->60000L;else->3600000L}
@@ -37,7 +44,9 @@ internal object LoopSchema{
         require(text.length<=24000){"JSON too long"}
         val o=JSONObject(text)
         require(o.keys().asSequence().all{it in keys}){"Unknown field"}
-        require(integer(o,"version")==1){"Unsupported version"}
+        val version=integer(o,"version")
+        require(version in 1..2){"Unsupported version"}
+        require(version==2||!o.has("ask")){"ask requires version 2"}
         val name=string(o,"name").trim();val message=string(o,"message").trim()
         val trigger=LoopTrigger.valueOf(string(o,"trigger"))
         val delay=duration(string(o,"delay"));val until=string(o,"until")
@@ -50,11 +59,17 @@ internal object LoopSchema{
         require(trigger==LoopTrigger.at||delay<=maxDuration){"Delay exceeds duration"}
         if(trigger==LoopTrigger.at)OffsetDateTime.parse(at)
         else require(!o.has("at")){"at is only allowed with trigger at"}
-        return LoopSpec(name,message,trigger,delay,until,maxDuration,maxRuns,at)
+        val ask=if(o.has("ask")){
+            val array=o.optJSONArray("ask")?:error("ask must be an array")
+            require(array.length()<=adjustable.size){"Too many adjustable fields"}
+            (0 until array.length()).map{i->array.opt(i) as? String?:error("Invalid adjustable field")}
+        }else emptyList()
+        require(ask.distinct()==ask&&ask.all{it in adjustable&&(it!="at"||trigger==LoopTrigger.at)}){"Invalid adjustable fields"}
+        return LoopSpec(name,message,trigger,delay,until,maxDuration,maxRuns,at,ask)
     }
     val aiPrompt="""Create a Floating Browser Smart Loop task from my request. Return one JSON object only, no Markdown. Schema:
-{"version":1,"name":"Continue task","message":"Continue from where you left off.","trigger":"after_reply","delay":"15s","until":"^\\[TASK_DONE\\]$","max_duration":"2h","max_runs":30}
-trigger: after_reply (wait after each completed reply), interval (minimum delay between confirmed sends), once (one delayed send), at (one send at an ISO-8601 timestamp with offset; add "at":"2026-12-25T14:30:00+03:00"). All modes require a confirmed completed reply in the selected existing chat before sending; no catch-up. delay: 5s–1h, duration: 5s–24h, max_runs: 1–100, name: 1–80 chars, message: 1–4000 chars. until: RE2 regex, max 256 chars, multiline, matched only against the latest completed assistant reply; empty string disables it. No backreferences or lookaround. Prefer a unique explicit completion marker, and instruct the assistant to emit it only when truly done. Do not ask it to bypass confirmations, limits or errors. Use exactly these fields; at only for trigger at. The user previews and explicitly starts the task; uncertain sends, drafts, approvals and errors pause it. No API access or automatic restart after app exit."""
+{"version":2,"name":"Continue task","message":"Continue from where you left off.","trigger":"after_reply","delay":"15s","until":"^\\[TASK_DONE\\]$","max_duration":"2h","max_runs":30,"ask":["delay","max_duration"]}
+trigger: after_reply (wait after each completed reply), interval (minimum delay between confirmed sends), once (one delayed send), at (one send at an ISO-8601 timestamp with offset; add "at":"2026-12-25T14:30:00+03:00"). All modes require a confirmed completed reply in the selected existing chat before sending; no catch-up. delay: 5s–1h, duration: 5s–24h, max_runs: 1–100, name: 1–80 chars, message: 1–4000 chars. until: RE2 regex, max 256 chars, multiline, matched only against the latest completed assistant reply; empty string disables it. No backreferences or lookaround. Prefer a unique explicit completion marker, and instruct the assistant to emit it only when truly done. Do not ask it to bypass confirmations, limits or errors. Use exactly these fields; at only for trigger at. ask lists fields to ask at launch: message, delay, until, max_duration, max_runs, or at (only for trigger at); [] means no questions. Supply valid defaults for every field. Overrides apply only to the run, not the saved template. The user previews and explicitly starts the task; uncertain sends, drafts, approvals and errors pause it. No API access or automatic restart after app exit."""
 }
 internal enum class LoopStatus{ RUNNING, PAUSED, DONE, STOPPED }
 internal data class LoopRun(val token:String,val spec:LoopSpec,val url:String,val deadline:Long,val due:Long,
@@ -85,6 +100,12 @@ internal fun loopSent(run:LoopRun,now:Long,error:String):LoopRun{
         note=if(finished)"Send limit reached" else "Send confirmed")
 }
 internal data class LoopTemplate(val id:String,val spec:LoopSpec)
+internal object LoopLibraryVisibility {
+    var visible=false
+        private set
+    var changed:(()->Unit)?=null
+    fun set(value:Boolean){if(visible!=value){visible=value;changed?.invoke()}}
+}
 internal object SmartLoops{
     val templates=mutableStateListOf<LoopTemplate>()
     val runs=mutableStateMapOf<String,LoopRun>()
