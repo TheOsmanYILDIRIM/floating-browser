@@ -2042,11 +2042,10 @@ internal object CompactToolbar{
         add(ChromeAction.BACK)
         if(mode==Mode.FULL)add(ChromeAction.SESSIONS)
         add(if(mode==Mode.FULL)ChromeAction.FLOAT else ChromeAction.EXPAND)
-        add(ChromeAction.MINIMIZE)
         if(write&&mode!=Mode.MINI)add(ChromeAction.WRITE)
-        // Leave at least 44dp for each action; at narrow widths the task is
-        // accessible from Menu, whose label shows the run counter instead.
-        if(task&&mode!=Mode.MINI&&widthDp>=44*(size+2))add(ChromeAction.TASK)
+        // Reserve space for task, minimize and menu. Keep minimize next to menu.
+        if(task&&mode!=Mode.MINI&&widthDp>=44*(size+3))add(ChromeAction.TASK)
+        add(ChromeAction.MINIMIZE)
         add(ChromeAction.MENU)
     }
 }

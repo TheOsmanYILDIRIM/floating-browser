@@ -49,11 +49,17 @@ class AppearanceTest {
     }
     @Test fun chatWriteFitsExistingToolbarAndTaskFallsBackToMenuWhenNarrow(){
         val normal=CompactToolbar.actions(Mode.FLOAT,true,false,240)
-        assertEquals(listOf("Geri","Büyüt","Küçült","Yaz","Menü"),normal.map{it.label})
+        assertEquals(listOf("Geri","Büyüt","Yaz","Küçült","Menü"),normal.map{it.label})
         assertFalse(CompactToolbar.actions(Mode.FLOAT,true,true,240).contains(ChromeAction.TASK))
         assertTrue(CompactToolbar.actions(Mode.FLOAT,true,true,320).contains(ChromeAction.TASK))
         assertFalse(CompactToolbar.actions(Mode.MINI,true,true,400).contains(ChromeAction.WRITE))
         assertFalse(CompactToolbar.actions(Mode.MINI,true,true,400).contains(ChromeAction.TASK))
+    }
+    @Test fun minimizeAlwaysImmediatelyPrecedesMenu(){
+        for(mode in Mode.entries)for(write in listOf(false,true))for(task in listOf(false,true))for(width in listOf(200,240,280,320,400)){
+            val actions=CompactToolbar.actions(mode,write,task,width)
+            assertEquals(listOf(ChromeAction.MINIMIZE,ChromeAction.MENU),actions.takeLast(2))
+        }
     }
     @Test fun keyboardClipDoesNotChangeLogicalPageHeight(){
         val nominal=StablePageViewport.nominalHeight(800,48)
