@@ -345,6 +345,7 @@ class BrowserService:Service() {
                     // IME windows sit above overlays; an outside event can be a keyboard tap.
                     if(keyboard>0 || imeVisible())return false
                     if(pickerOpen)return false
+                    if(managerOpen&&managerTab==4){showManager(false);return false}
                     if(selectionMode!=null||linkMenu!=null){closeContextMenus();return false}
                     val target=AutomationSettings.value.outside(s.mode,menuOpen)
                     if(target!=null)change(target)
@@ -406,7 +407,7 @@ class BrowserService:Service() {
                 if(event.keyCode==KeyEvent.KEYCODE_BACK && event.action==KeyEvent.ACTION_UP && s.mode!=Mode.MINI && keyboard==0){
                     if(selectionMode!=null||linkMenu!=null)closeContextMenus()
                     else if(menuOpen)menuOpen=false
-                    else if(nativeOpen)closeNativeComposer() else if(managerOpen)showManager(false)else if(web.canGoBack())web.goBack()else change(Mode.MINI)
+                    else if(nativeOpen)closeNativeComposer() else if(managerOpen){if(managerTab==4&&menuSection!=BrowserMenuSection.MAIN)menuSection=BrowserMenuSection.MAIN else showManager(false)}else if(web.canGoBack())web.goBack()else change(Mode.MINI)
                     return true
                 }
                 return super.dispatchKeyEvent(event)
@@ -790,6 +791,8 @@ class BrowserService:Service() {
         private var attached=false
         private var focused=false
         private var menuOpen by mutableStateOf(false)
+        private var menuAddressRequest by mutableStateOf(false)
+        private var menuSection by mutableStateOf(BrowserMenuSection.MAIN)
         private var pickerOpen=false
         private var fileCallback:ValueCallback<Array<Uri>>?=null
         private var deliveringBatch:UploadBatch?=null
@@ -1827,10 +1830,9 @@ class BrowserService:Service() {
             var address by remember{mutableStateOf("")}
             var editing by remember{mutableStateOf(false)}
             SideEffect{toolbarEditing=editing||nativeOpen}
-            var advanced by remember{mutableStateOf(false)}
-            var confirmReopen by remember{mutableStateOf(false)}
             val requester=remember{FocusRequester()}
             val keyboardController=LocalSoftwareKeyboardController.current
+            LaunchedEffect(menuAddressRequest){if(menuAddressRequest){menuAddressRequest=false;address=s.url;editing=true}}
             LaunchedEffect(s.mode){if(s.mode==Mode.MINI)editing=false}
             LaunchedEffect(s.url,nativeEnabled){if(!nativeEnabled||!NativeChatInput.allowed(s.url))closeNativeComposer()}
             val go={
@@ -1839,9 +1841,7 @@ class BrowserService:Service() {
                     web.loadUrl(normalizeUrl(address));web.requestFocus()
                 }
             }
-            val reload={if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()}
             BoxWithConstraints(Modifier.fillMaxWidth().background(Panel)){
-                val menuWidth=(maxWidth-8.dp).coerceAtMost(320.dp).coerceAtLeast(1.dp)
                 val toolbarWidthDp=maxWidth.value.toInt()
                 Column(Modifier.fillMaxWidth()){
                     Box(Modifier.fillMaxWidth().height(2.dp)){
@@ -1869,65 +1869,8 @@ class BrowserService:Service() {
                         for(action in actions){
                             if(action==ChromeAction.MENU){
                                 Box(Modifier.weight(1f),contentAlignment=Alignment.Center){
-                                    ChromeButton(action,Modifier.fillMaxWidth(),active=menuOpen,badge=if(loop!=null&&ChromeAction.TASK !in actions)loop.count.toString()+"/"+loop.spec.maxRuns else null,statusColor=if(loop!=null&&ChromeAction.TASK !in actions)loopColor(loop.status) else null){advanced=false;confirmReopen=false;menuOpen=true}
-                                    DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false},modifier=Modifier.width(menuWidth).heightIn(max=500.dp).background(Panel)){
-                                        if(confirmReopen){
-                                            MenuHeading(tr("WebView'i yeniden aç","Reopen WebView"))
-                                            Text(tr("Aynı adres ve hesap oturumu korunur. Gönderilmemiş taslak, devam eden üretim ve sayfaya bağlı indirme kesilebilir.","URL and sign-in are retained. Unsent drafts, generation and page downloads may be interrupted."),fontSize=13.sp,color=Color.White,modifier=Modifier.padding(16.dp))
-                                            MenuPair(tr("Vazgeç","Cancel"),{confirmReopen=false},tr("Yeniden aç","Reopen"),{menuOpen=false;confirmReopen=false;replaceWebView()})
-                                        }else if(!advanced){
-                                            MenuHeading(tr("Hızlı işlemler","Quick actions"))
-                                            if(chatHost(Uri.parse(web.url?:s.url).host)){
-                                                Surface(shape=RoundedCornerShape(14.dp),color=Ink,modifier=Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp)){
-                                                    Column(Modifier.padding(vertical=2.dp)){
-                                                        DropdownMenuItem(text={Column{Text("Compact",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text(tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;openChatCompact()})
-                                                        DropdownMenuItem(text={Text(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),fontSize=13.sp)},onClick={menuOpen=false;nativeEnabled=!nativeEnabled;closeNativeComposer()})
-                                                        DropdownMenuItem(text={Text("Smart Loop"+(loop?.let{" · "+loopGlyph(it.status)+" "+runStatus(it)+" "+it.count+"/"+it.spec.maxRuns}?:""),fontSize=13.sp,color=loop?.let{loopColor(it.status)}?:MaterialTheme.colorScheme.onSurface)},onClick={menuOpen=false;showManager(true,3)})
-                                                        DropdownMenuItem(text={Text(tr("Son sohbetleri al","Capture recent chats"),fontSize=13.sp)},onClick={menuOpen=false;captureRecentChats{rows->Toast.makeText(this@BrowserService,if(rows.isEmpty())tr("Liste görünmüyor; ChatGPT aramasını aç.","List not visible; open ChatGPT search.")else tr("${rows.size} sohbet alındı","${rows.size} chats captured"),Toast.LENGTH_SHORT).show()}})
-                                                        DropdownMenuItem(text={Text(tr("Sohbet ara","Search chats"),fontSize=13.sp)},onClick={menuOpen=false;openChatSearch()})
-                                                        if(contextTransfer.available(SystemClock.elapsedRealtime())!=null){
-                                                            HorizontalDivider(color=Panel)
-                                                            DropdownMenuItem(text={Column{Text(tr("Bağlamı yapıştır","Paste context"),fontSize=14.sp,fontWeight=FontWeight.SemiBold);Text(tr("Hazır sohbeti mesaj alanına ekle","Insert prepared chat into composer"),fontSize=11.sp,color=Muted)}},trailingIcon={Text("›",color=Accent)},onClick={menuOpen=false;pasteChatContext()})
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            // Shared zoom is available immediately, with explicit labels.
-                                            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                                                TextButton(onClick={setPageZoom(s.zoom-10)},enabled=s.zoom>PageZoom.MIN,contentPadding=PaddingValues(8.dp)){Text("−",fontSize=22.sp)}
-                                                Column(Modifier.weight(1f).clickable(onClickLabel=tr("Sayfa ölçeğini sıfırla","Reset page zoom")){setPageZoom(100)},horizontalAlignment=Alignment.CenterHorizontally){
-                                                    Text("${s.zoom}%",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-                                                    Text(tr("Sayfa ölçeği · Sıfırla","Page zoom · Reset"),fontSize=10.sp,color=Muted)
-                                                }
-                                                TextButton(onClick={setPageZoom(s.zoom+10)},enabled=s.zoom<PageZoom.MAX,contentPadding=PaddingValues(8.dp)){Text("+",fontSize=22.sp)}
-                                            }
-                                            HorizontalDivider(color=Ink)
-                                            MenuHeading(tr("Sayfa","Page"))
-                                            MenuPair(tr("Yenile","Refresh"),{if(rendererUnresponsive)confirmReopen=true else {menuOpen=false;reload()}},tr("İleri","Forward"),{menuOpen=false;if(web.canGoForward())web.goForward()},rightEnabled=web.canGoForward())
-                                            DropdownMenuItem(text={Text(if(rendererUnresponsive)tr("WebView yanıt vermiyor · Yeniden aç","WebView not responding · Reopen") else tr("WebView'i yeniden aç","Reopen WebView"),color=if(rendererUnresponsive)Color(0xFFFF8189)else Color.White,fontSize=13.sp)},onClick={confirmReopen=true})
-                                            MenuPair(tr("Adres aç","Open address"),{menuOpen=false;address=s.url;editing=true},ui("Ana sayfa"),{menuOpen=false;change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
-                                            HorizontalDivider(color=Ink)
-                                            MenuHeading(tr("Çalışma alanı","Workspace"))
-                                            DropdownMenuItem(text={Text(tr("+ Yeni sekme","+ New tab"),fontSize=13.sp)},onClick={menuOpen=false;change(Mode.MINI);showSessionChooser(true)})
-                                            MenuPair(ui("Oturumlar"),{showManager(true,0)},ui("İndirmeler"),{menuOpen=false;showDownloads()})
-                                            MenuPair(ui("Ayarlar"),{showManager(true,1)},tr("Medya / ekler","Media / attachments"),{menuOpen=false;change(Mode.MINI);MediaHistory.open(this@BrowserService)})
-                                            DropdownMenuItem(text={Text(tr("Diğer sayfa işlemleri","More page actions"),fontSize=13.sp)},trailingIcon={Text("›",color=Accent,fontSize=20.sp)},onClick={advanced=true})
-                                            HorizontalDivider(color=Ink)
-                                            DropdownMenuItem(text={Text(tr("Pencereyi kapat","Close window"),color=Color(0xFFFFA0A7),fontSize=13.sp)},onClick={menuOpen=false;remove(this@BrowserWindow)})
-                                            DropdownMenuItem(text={Column{Text(tr("Uygulamayı kapat","Exit app"),color=Color(0xFFFFA0A7),fontSize=14.sp);Text(tr("Tüm oturumları kaydet ve çık","Save all sessions and exit"),color=Muted,fontSize=11.sp)}},onClick={menuOpen=false;saveAndCloseApplication()})
-                                        }else{
-                                            DropdownMenuItem(text={Text(tr("‹  Ana menü","‹  Main menu"),color=Accent,fontWeight=FontWeight.Medium)},onClick={advanced=false})
-                                            HorizontalDivider(color=Ink)
-                                            MenuHeading(tr("Sayfa işlemleri","Page actions"))
-                                            val favorite=PageLibrary.favorites.any{it.url==s.url}
-                                            DropdownMenuItem(text={Text(if(favorite)tr("Favorilerden çıkar","Remove favorite") else tr("Favorilere ekle","Add favorite"))},enabled=LibraryPolicy.recordable(s.url),
-                                                onClick={menuOpen=false;PageLibrary.toggleFavorite(this@BrowserService,s.url,s.title)})
-                                            DropdownMenuItem(text={Text(if(archiveSaving)tr("Kaydediliyor…","Saving…") else tr("Çevrimdışı kaydet","Save offline"))},enabled=!archiveSaving&&LibraryPolicy.recordable(s.url),onClick={menuOpen=false;saveCurrentPage()})
-                                            DropdownMenuItem(text={Text(tr("Sayfa kitaplığı","Page library"))},onClick={showManager(true,2)})
-                                            DropdownMenuItem(text={Text(tr("Harici tarayıcıda aç","Open in external browser"))},onClick={menuOpen=false;openExternal(s.url)})
-                                            DropdownMenuItem(text={Text(tr("Masaüstü görünümü","Desktop site"))},trailingIcon={Text(if(s.desktop)tr("Açık","On") else tr("Kapalı","Off"),color=Muted,fontSize=12.sp)},
-                                                onClick={menuOpen=false;s.desktop=!s.desktop;applyDesktop(web);web.reload();BrowserState.store(this@BrowserService)})
-                                        }
+                                    ChromeButton(action,Modifier.fillMaxWidth(),active=managerOpen&&managerTab==4,badge=if(loop!=null&&ChromeAction.TASK !in actions)loop.count.toString()+"/"+loop.spec.maxRuns else null,statusColor=if(loop!=null&&ChromeAction.TASK !in actions)loopColor(loop.status) else null){
+                                        menuSection=BrowserMenuSection.MAIN;showManager(true,4)
                                     }
                                 }
                             }else ChromeButton(action,Modifier.weight(1f),active=action==ChromeAction.WRITE&&nativeDraft.text.isNotBlank(),badge=if(action==ChromeAction.TASK)loop?.let{it.count.toString()+"/"+it.spec.maxRuns} else null,statusColor=if(action==ChromeAction.TASK)loop?.let{loopColor(it.status)} else null,taskStatus=if(action==ChromeAction.TASK)loop?.status else null){
@@ -1946,13 +1889,110 @@ class BrowserService:Service() {
                 }
             }
         }
-        @Composable private fun MenuHeading(title:String){
-            Text(title,color=Accent,fontSize=11.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.fillMaxWidth().padding(start=16.dp,top=8.dp,bottom=3.dp))
+        @Composable private fun BrowserMenu(){
+            val section=menuSection
+            val chat=chatHost(Uri.parse(web.url?:s.url).host)
+            val loop=SmartLoops.visibleRun(s)
+            val close={showManager(false)}
+            val title=when(section){
+                BrowserMenuSection.MAIN->tr("Menü","Menu")
+                BrowserMenuSection.CHAT->tr("Sohbet","Chat")
+                BrowserMenuSection.PAGE->tr("Sayfa","Page")
+                BrowserMenuSection.WORKSPACE->tr("Çalışma alanı","Workspace")
+                BrowserMenuSection.REOPEN->tr("WebView'i yeniden aç","Reopen WebView")
+            }
+            BoxWithConstraints(Modifier.fillMaxSize()){
+                val maxMenuHeight=BrowserMenuLayout.height(maxHeight.value.toInt()).dp
+                val menuWidth=BrowserMenuLayout.width(maxWidth.value.toInt()).dp
+                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha=.32f)).clickable(onClickLabel=tr("Menüyü kapat","Close menu")){close()})
+                Surface(color=Panel,shape=RoundedCornerShape(13.dp),modifier=Modifier.align(if(bottomBar)Alignment.BottomEnd else Alignment.TopEnd)
+                    .padding(6.dp).width(menuWidth).heightIn(max=maxMenuHeight)){
+                    Column(Modifier.fillMaxWidth().padding(8.dp)){
+                        Row(Modifier.fillMaxWidth().heightIn(min=42.dp),verticalAlignment=Alignment.CenterVertically){
+                            if(section!=BrowserMenuSection.MAIN)TextButton(onClick={menuSection=BrowserMenuSection.MAIN},modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("‹",fontSize=24.sp)}
+                            Text(title,fontSize=16.sp,fontWeight=FontWeight.SemiBold,color=Color.White,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+                            TextButton(onClick=close,modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("×",fontSize=24.sp,modifier=Modifier.semantics{contentDescription=tr("Kapat","Close")})}
+                        }
+                        key(section){
+                        Column(Modifier.weight(1f,fill=false).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                            when(section){
+                                BrowserMenuSection.MAIN->{
+                                    if(chat){
+                                        MenuRow("Smart Loop",onClick={showManager(true,3)},color=loop?.let{loopColor(it.status)}?:Accent,
+                                            detail=loop?.let{loopGlyph(it.status)+" "+runStatus(it)+" "+it.count+"/"+it.spec.maxRuns},arrow=true)
+                                        MenuRow(tr("Sohbet araçları","Chat tools"),onClick={menuSection=BrowserMenuSection.CHAT},arrow=true)
+                                    }
+                                    MenuTiles(tr("+ Yeni sekme","+ New tab"),{close();change(Mode.MINI);showSessionChooser(true)},tr("Yenile","Refresh"),{
+                                        if(rendererUnresponsive)menuSection=BrowserMenuSection.REOPEN else{close();if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()}
+                                    })
+                                    Row(Modifier.fillMaxWidth().background(Ink,RoundedCornerShape(8.dp)).padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically){
+                                        TextButton(onClick={setPageZoom(s.zoom-10)},enabled=s.zoom>PageZoom.MIN,modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("−",fontSize=21.sp)}
+                                        Column(Modifier.weight(1f).clickable(onClickLabel=tr("Sayfa ölçeğini sıfırla","Reset page zoom")){setPageZoom(100)},horizontalAlignment=Alignment.CenterHorizontally){
+                                            Text(s.zoom.toString()+"%",fontSize=16.sp,fontWeight=FontWeight.SemiBold)
+                                            Text(tr("Ölçek · Sıfırla","Zoom · Reset"),fontSize=10.sp,color=Muted)
+                                        }
+                                        TextButton(onClick={setPageZoom(s.zoom+10)},enabled=s.zoom<PageZoom.MAX,modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("+",fontSize=21.sp)}
+                                    }
+                                    MenuRow(tr("Sayfa işlemleri","Page actions"),onClick={menuSection=BrowserMenuSection.PAGE},arrow=true)
+                                    MenuRow(tr("Çalışma alanı","Workspace"),onClick={menuSection=BrowserMenuSection.WORKSPACE},arrow=true)
+                                    MenuTiles(ui("Oturumlar"),{showManager(true,0)},ui("Ayarlar"),{showManager(true,1)})
+                                }
+                                BrowserMenuSection.CHAT->{
+                                    MenuRow("Compact",onClick={close();openChatCompact()},detail=tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),arrow=true)
+                                    MenuRow(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),onClick={close();nativeEnabled=!nativeEnabled;closeNativeComposer()})
+                                    MenuRow(tr("Sohbet ara","Search chats"),onClick={close();openChatSearch()})
+                                    MenuRow(tr("Son sohbetleri al","Capture recent chats"),onClick={close();captureRecentChats{rows->
+                                        Toast.makeText(this@BrowserService,if(rows.isEmpty())tr("Liste görünmüyor; ChatGPT aramasını aç.","List not visible; open ChatGPT search.")else tr(rows.size.toString()+" sohbet alındı",rows.size.toString()+" chats captured"),Toast.LENGTH_SHORT).show()
+                                    }})
+                                    if(contextTransfer.available(SystemClock.elapsedRealtime())!=null)MenuRow(tr("Bağlamı yapıştır","Paste context"),onClick={close();pasteChatContext()})
+                                }
+                                BrowserMenuSection.PAGE->{
+                                    MenuTiles(tr("Adres aç","Open address"),{close();menuAddressRequest=true},tr("İleri","Forward"),{close();if(web.canGoForward())web.goForward()},rightEnabled=web.canGoForward())
+                                    MenuRow(if(rendererUnresponsive)tr("WebView yanıt vermiyor","WebView not responding")else tr("WebView'i yeniden aç","Reopen WebView"),onClick={menuSection=BrowserMenuSection.REOPEN},arrow=true,color=if(rendererUnresponsive)Color(0xFFFF8189)else Color.White)
+                                    val favorite=PageLibrary.favorites.any{it.url==s.url}
+                                    MenuRow(if(favorite)tr("Favorilerden çıkar","Remove favorite")else tr("Favorilere ekle","Add favorite"),enabled=LibraryPolicy.recordable(s.url),onClick={close();PageLibrary.toggleFavorite(this@BrowserService,s.url,s.title)})
+                                    MenuRow(if(archiveSaving)tr("Kaydediliyor…","Saving…")else tr("Çevrimdışı kaydet","Save offline"),enabled=!archiveSaving&&LibraryPolicy.recordable(s.url),onClick={close();saveCurrentPage()})
+                                    MenuRow(tr("Sayfa kitaplığı","Page library"),onClick={showManager(true,2)})
+                                    MenuRow(tr("Harici tarayıcıda aç","Open in external browser"),onClick={close();openExternal(s.url)})
+                                    MenuRow(tr("Masaüstü görünümü","Desktop site"),detail=if(s.desktop)tr("Açık","On")else tr("Kapalı","Off"),onClick={close();s.desktop=!s.desktop;applyDesktop(web);web.reload();BrowserState.store(this@BrowserService)})
+                                }
+                                BrowserMenuSection.WORKSPACE->{
+                                    MenuRow(ui("Ana sayfa"),onClick={close();change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
+                                    MenuRow(ui("İndirmeler"),onClick={close();showDownloads()})
+                                    MenuRow(tr("Medya / ekler","Media / attachments"),onClick={close();change(Mode.MINI);MediaHistory.open(this@BrowserService)})
+                                    HorizontalDivider(color=Ink)
+                                    MenuRow(tr("Pencereyi kapat","Close window"),color=Color(0xFFFFA0A7),onClick={close();remove(this@BrowserWindow)})
+                                    MenuRow(tr("Uygulamayı kapat","Exit app"),detail=tr("Oturumları kaydet ve çık","Save sessions and exit"),color=Color(0xFFFFA0A7),onClick={close();saveAndCloseApplication()})
+                                }
+                                BrowserMenuSection.REOPEN->{
+                                    Text(tr("Adres ve hesap korunur. Gönderilmemiş taslaklar, üretim ve indirme kesilebilir.","URL and sign-in are retained. Unsent drafts, generation and downloads may be interrupted."),fontSize=12.sp,color=Muted,modifier=Modifier.padding(6.dp))
+                                    MenuTiles(tr("Vazgeç","Cancel"),{menuSection=BrowserMenuSection.PAGE},tr("Yeniden aç","Reopen"),{close();replaceWebView()})
+                                }
+                            }
+                        }
+                        }
+                    }
+                }
+            }
         }
-        @Composable private fun MenuPair(left:String,onLeft:()->Unit,right:String,onRight:()->Unit,rightEnabled:Boolean=true){
-            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                TextButton(onClick=onLeft,modifier=Modifier.weight(1f).heightIn(min=44.dp),contentPadding=PaddingValues(6.dp)){Text(ui(left),fontSize=13.sp,textAlign=TextAlign.Center)}
-                TextButton(onClick=onRight,enabled=rightEnabled,modifier=Modifier.weight(1f).heightIn(min=44.dp),contentPadding=PaddingValues(6.dp)){Text(ui(right),fontSize=13.sp,textAlign=TextAlign.Center)}
+        @Composable private fun MenuRow(title:String,onClick:()->Unit,detail:String?=null,arrow:Boolean=false,color:Color=Color.White,enabled:Boolean=true){
+            Row(Modifier.fillMaxWidth().background(Ink,RoundedCornerShape(8.dp)).clickable(enabled=enabled,onClick=onClick)
+                .heightIn(min=44.dp).padding(horizontal=10.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text(title,color=if(enabled)color else Muted.copy(alpha=.6f),fontSize=13.sp,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    if(detail!=null)Text(detail,color=Muted,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                }
+                if(arrow)Text("›",color=Accent,fontSize=20.sp,modifier=Modifier.padding(start=4.dp))
+            }
+        }
+        @Composable private fun MenuTiles(left:String,onLeft:()->Unit,right:String,onRight:()->Unit,rightEnabled:Boolean=true){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                for((label,action,enabled) in listOf(Triple(left,onLeft,true),Triple(right,onRight,rightEnabled))){
+                    Box(Modifier.weight(1f).background(Ink,RoundedCornerShape(8.dp)).clickable(enabled=enabled,onClick=action)
+                        .heightIn(min=44.dp).padding(5.dp),contentAlignment=Alignment.Center){
+                        Text(label,fontSize=12.sp,color=if(enabled)Accent else Muted.copy(alpha=.6f),textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
         @Composable private fun ChromeButton(action:ChromeAction,modifier:Modifier,active:Boolean=false,badge:String?=null,statusColor:Color?=null,taskStatus:LoopStatus?=null,onClick:()->Unit){
@@ -1985,6 +2025,7 @@ class BrowserService:Service() {
             }
         }
         @Composable private fun ManagerPanel(){
+            if(managerTab==4){BrowserMenu();return}
             if(managerTab==3){
                 Surface(color=Ink,modifier=Modifier.fillMaxSize()){
                     LoopQuickPanel(overlayContext,listOf(s),s.id, onClose={showManager(false)})
@@ -2060,6 +2101,11 @@ class BrowserService:Service() {
 
 internal enum class ChromeAction(val label:String){
     BACK("Geri"),SESSIONS("Oturum"),MINIMIZE("Küçült"),EXPAND("Büyüt"),FLOAT("Yüzen"),WRITE("Yaz"),TASK("Görev"),MENU("Menü")
+}
+internal enum class BrowserMenuSection{MAIN,CHAT,PAGE,WORKSPACE,REOPEN}
+internal object BrowserMenuLayout{
+    fun width(windowDp:Int)=(windowDp-12).coerceIn(1,300)
+    fun height(windowDp:Int)=(windowDp-12).coerceIn(1,390)
 }
 internal object CompactToolbar{
     const val HEIGHT=46

@@ -55,6 +55,12 @@ class AppearanceTest {
         assertFalse(CompactToolbar.actions(Mode.MINI,true,true,400).contains(ChromeAction.WRITE))
         assertFalse(CompactToolbar.actions(Mode.MINI,true,true,400).contains(ChromeAction.TASK))
     }
+    @Test fun hamburgerMenuNeverExceedsFloatingWindowBounds(){
+        for(width in listOf(120,240,320,480,800))assertTrue(BrowserMenuLayout.width(width)<=width-12)
+        for(height in listOf(100,180,220,400,800))assertTrue(BrowserMenuLayout.height(height)<=height-12)
+        assertEquals(300,BrowserMenuLayout.width(600))
+        assertEquals(390,BrowserMenuLayout.height(800))
+    }
     @Test fun minimizeAlwaysImmediatelyPrecedesMenu(){
         for(mode in Mode.entries)for(write in listOf(false,true))for(task in listOf(false,true))for(width in listOf(200,240,280,320,400)){
             val actions=CompactToolbar.actions(mode,write,task,width)

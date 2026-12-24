@@ -66,3 +66,5 @@ Smart Loop state is shown separately from the page's phase: purple play (running
 AI-managed Smart Loop is separate from manual templates. Enable it in a specific existing chat, copy its one-run setup prompt, and send it with your task. Exact final-line FB_AGENT commands carry a random run key and wake sequence; the AI chooses a bounded 10–3600 second delay, DONE, or NEED_USER. Only the existing verified send path is used, with total duration and wake limits. It never approves actual platform confirmations or grants permissions, and does not run after the app closes.
 
 Hold any saved Smart Loop template (or tap its three-dot menu) to edit, duplicate, copy JSON, copy the AI edit prompt, or delete. Editing and deletion work directly in the floating panel, without opening the main app; deletion requires confirmation and running tasks retain their original configuration.
+
+The hamburger menu now draws inside the existing floating window, with a compact main page and separate chat, page and workspace sections. It uses a bounded scroll area, a persistent close control, and does not resize the WebView or open a separate system popup.
