@@ -70,6 +70,13 @@
        if(changed&&!sameTurn){busySeen=false;responseSeen=false;baseline="";completedSignature="";last="";cancelReady();}
      }
      const o=observed(),state=o.state;
+     // Remember a real busy transition even if native polling misses the stop button.
+     // A cleared composer and a new busy state after our one click are the same
+     // acceptance evidence used by quick replies; no automatic retry.
+     if(quick?.manual&&quick.state==="WAIT"&&manualDestination(quick.url,location.href)&&state==="BUSY"){
+       const editor=composer();
+       if(editor&&!draft(editor))quick.accepted=true;
+     }
      if(state==="BUSY"){
        if(!busySeen){busySeen=true;responseSeen=false;completedSignature="";}
        if(o.signature&&o.signature!==baseline)responseSeen=true;
@@ -186,11 +193,16 @@
    }
    // Same verified insertion and send-button path. Manual sends may start a fresh chat;
    // automated replies still require the original confirmed completion revision.
-   function prepareMessage(expectedUrl,expectedRevision,text,manual){
+   function prepareMessage(expectedUrl,expectedRevision,text,manual,token=""){
      scan();
      if(typeof text!=="string"||!text.trim()||text.length>(manual?32000:4000)||
          !(manual?manualReady(expectedUrl):sameReply(expectedUrl,expectedRevision)))return "STALE";
-     if(quick&&quick.state==="WAIT")return "PENDING";
+     if(quick?.state==="WAIT"){
+       // An interrupted native callback must not permanently lock the composer.
+       // Only expire manual transactions; automated reply semantics stay unchanged.
+       if(quick.manual&&Date.now()-quick.clickedAt>=12000)quick.state="UNCERTAIN";
+       else return "PENDING";
+     }
      const e=composer();
      if(!e)return "NO_COMPOSER";
      const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]')||document;
@@ -208,11 +220,17 @@
      }catch(_){return "INSERT_FAILED";}
      if(draft(e)!==msg)return "INSERT_FAILED";
      const beforeUser=latestUser();
-     quick={url:expectedUrl,revision:expectedRevision,text:msg,state:"PREPARED",before:latestMessage(),manual,beforeUser,beforeUserId:userId(beforeUser),beforeUserText:userText(beforeUser)};
+     quick={url:expectedUrl,revision:expectedRevision,text:msg,state:"PREPARED",before:latestMessage(),manual,token,beforeUser,beforeUserId:userId(beforeUser),beforeUserText:userText(beforeUser),accepted:false,clickedAt:0};
      return "PREPARED";
    }
    window.__floatingQuickPrepare=(url,revision,text)=>prepareMessage(url,revision,text,false);
-   window.__floatingNativePrepare=(url,text)=>prepareMessage(url,0,text,true);
+   window.__floatingNativePrepare=(url,text,token="")=>prepareMessage(url,0,text,true,token);
+   window.__floatingNativeRelease=token=>{
+     if(quick?.manual&&quick.token===token&&["WAIT","PREPARED"].includes(quick.state)){
+       quick.state="UNCERTAIN";return true;
+     }
+     return false;
+   };
    // Draft-only context transfer. No call to sendButton or quick commit.
    let contextPaste=null;
    function clearContextPaste(){if(contextPaste?.timer)clearTimeout(contextPaste.timer);contextPaste=null;}
@@ -254,8 +272,8 @@
      }catch(_){return "INSERT_FAILED";}
      return draft(e)===msg.trim()?"PASTED":"INSERT_FAILED";
    };
-   window.__floatingQuickCommit=()=>{
-     if(!quick||quick.state!=="PREPARED")return "STALE";
+   window.__floatingQuickCommit=(token="")=>{
+     if(!quick||quick.state!=="PREPARED"||(quick.manual&&quick.token!==token))return "STALE";
      scan();
      const e=composer();
      const currentUser=quick.manual?latestUser():null;
@@ -263,17 +281,26 @@
      if(!(quick.manual?manualReady(quick.url):sameReply(quick.url,quick.revision))||!unchanged||!e||draft(e)!==quick.text){quick.state="FAILED";return "STALE";}
      const button=sendButton(e);
      if(!button)return "WAIT_BUTTON";
-     quick.state="WAIT";
+     quick.state="WAIT";quick.clickedAt=Date.now();
      try{button.click();}catch(_){quick.state="FAILED";return "CLICK_FAILED";}
      return "WAIT";
    };
-   window.__floatingQuickStatus=()=>{
-     if(!quick||quick.state!=="WAIT")return quick?.state||"STALE";
+   window.__floatingQuickStatus=(token="")=>{
+     if(!quick||(quick.manual&&quick.token!==token))return "STALE";
+     if(quick.state!=="WAIT")return quick.state;
      if(quick.manual){
        if(!manualDestination(quick.url,location.href))return "UNCERTAIN";
        const u=latestUser(),id=userId(u);
        const changed=!!u&&(id? id!==quick.beforeUserId : u!==quick.beforeUser&&userText(u)!==quick.beforeUserText);
        if(changed&&userText(u)===quick.text){quick.state="SENT";return "SENT";}
+       // ChatGPT may virtualize or format the user message so exact DOM text
+       // is unavailable. Accept the same busy + empty composer evidence as
+       // the working quick-send path, but not if a different new user turn
+       // is already identifiable.
+       const editor=composer();
+       if(!changed&&(quick.accepted||(observed().state==="BUSY"&&editor&&!draft(editor)))){
+         quick.state="SENT";return "SENT";
+       }
        return "WAIT";
      }
      if(location.href!==quick.url)return "UNCERTAIN";

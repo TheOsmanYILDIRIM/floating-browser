@@ -80,8 +80,8 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  const visible=()=>[{}];
  const reply={id:"a1",getClientRects:visible,getAttribute:attrs({"data-message-role":"assistant"}),innerText:"Yeni cevap",textContent:"Yeni cevap"};
  const user={id:"u2",getClientRects:visible,getAttribute:attrs({"data-message-role":"user"}),innerText:"",textContent:""};
- let attachment=false,buttonEnabled=true;
- const send={getClientRects:visible,get disabled(){return !buttonEnabled},getAttribute:attrs({"data-testid":"composer-submit-button","aria-label":"Send message"}),click(){clicks++;user.innerText=user.textContent=editor.innerText;editor.innerText="";state="sent"}};
+ let attachment=false,buttonEnabled=true,sendMode="normal";
+ const send={getClientRects:visible,get disabled(){return !buttonEnabled},getAttribute:attrs({"data-testid":"composer-submit-button","aria-label":"Send message"}),click(){clicks++;if(sendMode==="no-op")return;if(sendMode==="different"){user.innerText=user.textContent="Different";editor.innerText="";state="sent";return}if(sendMode==="hidden"){editor.innerText="";state="busy";return}if(sendMode==="silent"){editor.innerText="";state="idle";return}user.innerText=user.textContent=editor.innerText;editor.innerText="";state="sent"}};
  const area={querySelectorAll:()=>[send],querySelector:()=>attachment?{}:null};
  const editor={tagName:"DIV",getClientRects:visible,getAttribute:attrs({}),innerText:"",focus(){},closest:()=>area};
  const w={};w.top=w;
@@ -97,7 +97,7 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  function advance(ms){const end=time+ms;while(true){const hit=[...timers.entries()].filter(([,x])=>x.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!hit)break;timers.delete(hit[0]);time=hit[1].at;hit[1].fn()}time=end}
  if(initial==="ready"){state="busy";w.__floatingPhase();state="reply";w.__floatingPhase();advance(1800);}else{state=initial;w.__floatingPhase();}
  const r=w.__floatingReadReply();
- return {r,w,editor,loc,setAttachment(v){attachment=v},setButton(v){buttonEnabled=v},counts:()=>({clicks,insertions}),prepare:(msg)=>w.__floatingQuickPrepare(loc.href,r.revision,msg)};
+ return {r,w,editor,loc,setAttachment(v){attachment=v},setButton(v){buttonEnabled=v},setSendMode(v){sendMode=v},change(v){state=v;w.__floatingPhase()},advance,counts:()=>({clicks,insertions}),prepare:(msg)=>w.__floatingQuickPrepare(loc.href,r.revision,msg)};
 }
 test("quick send verifies exact draft and clicks only once",()=>{
  const f=sendFixture();assert.equal(f.r.text,"Yeni cevap");assert.equal(f.prepare("Devam et"),"PREPARED");
@@ -386,4 +386,47 @@ test("manual send never confirms another existing conversation",()=>{
  const f=sendFixture("idle");assert.equal(f.w.__floatingNativePrepare(f.loc.href,"Test"),"PREPARED");
  assert.equal(f.w.__floatingQuickCommit(),"WAIT");f.loc.href="https://chatgpt.com/c/other";
  assert.equal(f.w.__floatingQuickStatus(),"UNCERTAIN");
+});
+
+test("native send confirms a busy empty composer even when the user turn is not mounted",()=>{
+ const f=sendFixture("idle");f.setSendMode("hidden");
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,"Deneme","first"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("first"),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus("first"),"SENT");
+ f.change("reply");f.advance(1800);
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,"Second","second"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("first"),"STALE");
+ assert.equal(f.counts().clicks,1);
+});
+test("native send remembers busy acceptance across a short response",()=>{
+ const f=sendFixture("idle");f.setSendMode("hidden");
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,"Test","one"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+ f.change("busy");f.change("reply");f.advance(1800);
+ assert.equal(f.w.__floatingQuickStatus("one"),"SENT");
+});
+test("uncertain native send releases only its own token without clicking again",()=>{
+ const f=sendFixture("idle");f.setSendMode("silent");
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,"First","one"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus("one"),"WAIT");
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,"Second","two"),"PENDING");
+ assert.equal(f.w.__floatingNativeRelease("other"),false);
+ assert.equal(f.w.__floatingNativeRelease("one"),true);
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,"Second","two"),"PREPARED");
+ assert.equal(f.w.__floatingNativeRelease("one"),false);
+ assert.equal(f.w.__floatingQuickCommit("one"),"STALE");
+ assert.equal(f.counts().clicks,1);
+});
+test("native send does not mistake an unchanged draft or different user turn for acceptance",()=>{
+ const f=sendFixture("idle");f.setSendMode("no-op");
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,"Test","one"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus("one"),"WAIT");
+ assert.equal(f.w.__floatingNativeRelease("one"),true);
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,"New","two"),"DRAFT_EXISTS");
+ const g=sendFixture("idle");g.setSendMode("different");
+ assert.equal(g.w.__floatingNativePrepare(g.loc.href,"Test","one"),"PREPARED");
+ assert.equal(g.w.__floatingQuickCommit("one"),"WAIT");
+ assert.equal(g.w.__floatingQuickStatus("one"),"WAIT");
 });

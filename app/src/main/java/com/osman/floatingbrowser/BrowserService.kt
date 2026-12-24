@@ -521,13 +521,21 @@ class BrowserService:Service() {
             var clicked=false
             var finished=false
             var watchdog:Runnable?=null
+            val token=if(revision==null)java.util.UUID.randomUUID().toString() else ""
+            val arg=if(revision==null)JSONObject.quote(token) else ""
             fun current()=attached&&v===web&&pageEpoch==epoch&&
                 (v.url==url||(revision==null&&clicked&&NativeChatInput.destination(url,v.url.orEmpty())))
             fun finish(error:String){
                 if(finished)return
                 finished=true
                 watchdog?.let{root.removeCallbacks(it)};watchdog=null
-                if(v===web&&pageEpoch==epoch)quickSending=false
+                if(v===web&&pageEpoch==epoch){
+                    quickSending=false
+                    if(revision==null&&error.isNotEmpty()&&attached&&NativeChatInput.destination(url,v.url.orEmpty())){
+                        // Release only this failed manual attempt; never click or erase web text.
+                        runCatching{v.evaluateJavascript("window.__floatingNativeRelease && window.__floatingNativeRelease("+arg+")",null)}
+                    }
+                }
                 if(error.isEmpty()){
                     if(current()){
                         s.phase=Phase.BUSY;completedReply=null
@@ -547,7 +555,7 @@ class BrowserService:Service() {
             }
             val confirm=object:Runnable{
                 override fun run(){
-                    evaluate("window.__floatingQuickStatus()"){state->
+                    evaluate("window.__floatingQuickStatus("+arg+")"){state->
                         when {
                             state=="SENT"->finish("")
                             state=="WAIT"&&SystemClock.elapsedRealtime()-started<9000L->root.postDelayed(this,300)
@@ -563,7 +571,7 @@ class BrowserService:Service() {
                     if(v.url!=url){finish(tr("Sohbet değişti.","Chat changed."));return}
                     // The JS commit checks the exact URL immediately before clicking.
                     clicked=true
-                    evaluate("window.__floatingQuickCommit()"){state->
+                    evaluate("window.__floatingQuickCommit("+arg+")"){state->
                         when {
                             state=="WAIT"->root.postDelayed(confirm,300)
                             state=="WAIT_BUTTON"&&SystemClock.elapsedRealtime()-started<2500L->root.postDelayed(this,150)
@@ -573,7 +581,7 @@ class BrowserService:Service() {
                 }
             }
             val prepare=if(revision==null)
-                "typeof window.__floatingNativePrepare==='function'?window.__floatingNativePrepare("+JSONObject.quote(url)+","+JSONObject.quote(message)+"):'STALE'"
+                "typeof window.__floatingNativePrepare==='function'?window.__floatingNativePrepare("+JSONObject.quote(url)+","+JSONObject.quote(message)+","+arg+"):'STALE'"
             else "typeof window.__floatingQuickPrepare==='function'?window.__floatingQuickPrepare("+JSONObject.quote(url)+","+revision+","+JSONObject.quote(message)+"):'STALE'"
             // Bounded even if the renderer stops returning evaluateJavascript callbacks.
             val expiry=Runnable{if(!finished)finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))}
@@ -581,7 +589,11 @@ class BrowserService:Service() {
             evaluate(prepare){state->
                 when(state){
                     "PREPARED"->root.postDelayed(commit,160)
-                    "DRAFT_EXISTS"->finish(tr("Sohbette mevcut taslak veya ek var. Önce sohbeti aç.","A draft or attachment exists. Open the chat first."))
+                    "DRAFT_EXISTS"->finish(tr("Web mesaj alanında taslak veya ek var. Önce onu kontrol et.","The web composer has a draft or attachment. Check it first."))
+                    "PENDING"->finish(tr("Önceki gönderim henüz sonuçlanmadı. Sohbeti kontrol et.","The previous send is still pending. Check the chat."))
+                    "NO_COMPOSER"->finish(tr("ChatGPT mesaj alanı bulunamadı.","ChatGPT composer not found."))
+                    "STALE"->finish(tr("Sohbet henüz hazır değil veya değişti. Yanıt bitince dene.","Chat is not ready or has changed. Try when the reply finishes."))
+                    "INSERT_FAILED"->finish(tr("Web alanına metin aktarılamadı. Taslağı kontrol et.","Could not insert text into the web composer. Check the draft."))
                     else->finish(tr("Mesaj hazırlanamadı. Sohbeti açarak kontrol et.","Could not prepare message. Open the chat to check."))
                 }
             }
