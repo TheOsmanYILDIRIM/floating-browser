@@ -41,11 +41,11 @@ class SmartLoopTest{
     @Test fun versionTwoOverridesAreValidatedAndDoNotChangeTemplate(){
         val original=spec().copy(ask=listOf("delay","max_runs"))
         assertEquals(original,LoopSchema.parse(original.json().toString()))
-        val run=LoopSchema.override(original,mapOf("delay" to "20s","max_runs" to "5"))
+        val run=LoopSchema.withOverrides(original,mapOf("delay" to "20s","max_runs" to "5"))
         assertEquals(20000L,run.delay);assertEquals(5,run.maxRuns)
         assertEquals(5000L,original.delay);assertEquals(3,original.maxRuns)
-        assertTrue(runCatching{LoopSchema.override(original,mapOf("message" to "Other"))}.isFailure)
-        assertTrue(runCatching{LoopSchema.override(original,mapOf("delay" to "1s"))}.isFailure)
+        assertTrue(runCatching{LoopSchema.withOverrides(original,mapOf("message" to "Other"))}.isFailure)
+        assertTrue(runCatching{LoopSchema.withOverrides(original,mapOf("delay" to "1s"))}.isFailure)
         assertTrue(runCatching{LoopSchema.parse(original.json().put("ask",org.json.JSONArray(listOf("delay","delay"))).toString())}.isFailure)
         assertTrue(runCatching{LoopSchema.parse(original.json().put("ask",org.json.JSONArray(listOf("at"))).toString())}.isFailure)
         val v1=spec().json().put("version",1).apply{remove("ask")}

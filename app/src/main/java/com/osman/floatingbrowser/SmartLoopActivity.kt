@@ -160,7 +160,8 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
 @Composable internal fun LoopQuickPanel(context:Context,sessions:List<Session>,fixedId:String?,onClose:()->Unit){
     val eligible=sessions.filter{recentChatKey(it.url)!=null}
     var selectedId by remember(fixedId){mutableStateOf(fixedId?:eligible.singleOrNull()?.id)}
-    val target=eligible.firstOrNull{it.id==selectedId}
+    var selectedUrl by remember(fixedId){mutableStateOf(eligible.firstOrNull{it.id==selectedId}?.url)}
+    val target=eligible.firstOrNull{it.id==selectedId&&it.url==selectedUrl}
     var chosen by remember{mutableStateOf<LoopSpec?>(null)}
     var values by remember{mutableStateOf<Map<String,String>>(emptyMap())}
     var imported by remember{mutableStateOf<LoopSpec?>(null)}
@@ -183,10 +184,10 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
         if(fixedId==null){
             if(eligible.isEmpty())Text(tr("Önce bir ChatGPT sohbeti aç.","Open a ChatGPT conversation first."),color=Muted,fontSize=12.sp)
             else if(eligible.size>1)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                eligible.forEach{session->FilterChip(selected=session.id==selectedId,onClick={selectedId=session.id;chosen=null;imported=null;notice=""},label={Text(miniTitle(session.title).take(28),maxLines=1)})}
+                eligible.forEach{session->FilterChip(selected=session.id==selectedId,onClick={selectedId=session.id;selectedUrl=session.url;chosen=null;imported=null;notice=""},label={Text(miniTitle(session.title).take(28),maxLines=1)})}
             }
         }
-        Text(tr("Hedef: ","Target: ")+(target?.let{miniTitle(it.title)}?:tr("Sohbet seç","Select chat")),color=Muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+        Text(tr("Hedef: ","Target: ")+(target?.let{miniTitle(it.title)}?:if(fixedId!=null)tr("Sohbet değişti; paneli yeniden aç.","Chat changed; reopen this panel.")else tr("Sohbet seç","Select chat")),color=Muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(7.dp)){
             if(selected!=null){
                 Text(tr("Başlangıç ayarları","Launch settings"),color=Accent,fontWeight=FontWeight.Medium)
@@ -194,7 +195,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
                 for(field in selected.ask)key(field){ValueField(field,values[field].orEmpty()){values=values+(field to it)}}
                 TextButton(onClick={details=!details}){Text(if(details)tr("▾ Görev ayrıntıları","▾ Task details")else tr("▸ Görev ayrıntıları","▸ Task details"))}
                 if(details){
-                    val effective=runCatching{LoopSchema.override(selected,values)}.getOrNull()
+                    val effective=runCatching{LoopSchema.withOverrides(selected,values)}.getOrNull()
                     TemplateSummary(effective?:selected)
                     if((effective?:selected).until.isNotBlank())Text(tr("Bitiş: ","Stop: ")+(effective?:selected).until,fontSize=12.sp,color=Muted)
                     Text(tr("En fazla: ","Maximum: ")+humanDuration((effective?:selected).maxDuration),fontSize=12.sp,color=Muted)
@@ -232,8 +233,8 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
             val occupied=target?.let{SmartLoops.runs[it.id]}?.let{it.pending||it.status==LoopStatus.RUNNING}==true
             if(occupied)Text(tr("Önce çalışan görevi durdur.","Stop the running task first."),color=Muted,fontSize=12.sp)
             Button(enabled=target!=null&&!occupied,onClick={
-                runCatching{LoopSchema.override(selected,values)}.onSuccess{spec->
-                    if(target!=null&&SmartLoops.start(target,spec)){
+                runCatching{LoopSchema.withOverrides(selected,values)}.onSuccess{spec->
+                    if(target!=null&&target.url==selectedUrl&&SmartLoops.start(target,spec)){
                         Toast.makeText(context,tr("Görev başlatıldı","Task started"),Toast.LENGTH_SHORT).show()
                         onClose()
                     }else notice=tr("Başlatılamadı. Sohbeti ve süreyi kontrol et.","Could not start. Check chat and time.")

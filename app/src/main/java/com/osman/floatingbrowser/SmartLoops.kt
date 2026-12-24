@@ -21,7 +21,7 @@ internal data class LoopSpec(val name:String,val message:String,val trigger:Loop
 internal object LoopSchema{
     val adjustable=listOf("message","delay","until","max_duration","max_runs","at")
     private val keys=setOf("version","name","message","trigger","delay","until","max_duration","max_runs","at","ask")
-    fun override(spec:LoopSpec,values:Map<String,String>):LoopSpec{
+    fun withOverrides(spec:LoopSpec,values:Map<String,String>):LoopSpec{
         require(values.keys.all{it in spec.ask}){"Field is not adjustable"}
         val json=spec.json()
         values.forEach{(key,value)->json.put(key,if(key=="max_runs")value.toIntOrNull()?:error("Invalid repeat limit") else value)}

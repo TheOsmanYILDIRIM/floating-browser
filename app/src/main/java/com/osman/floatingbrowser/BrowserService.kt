@@ -209,7 +209,7 @@ class BrowserService:Service() {
         selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();SmartLoops.load(this);LoopLibraryVisibility.changed={refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
+    override fun onCreate(){super.onCreate();SmartLoops.load(this);LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -1678,7 +1678,7 @@ class BrowserService:Service() {
                         else HorizontalDivider(color=Accent.copy(alpha=.16f))
                     }
                     val loop=SmartLoops.runs[s.id]
-                    if(loop!=null&&loop.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)){
+                    if(s.mode!=Mode.MINI&&!managerOpen&&loop!=null&&loop.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)){
                         LoopToolbarStatus(loop,s.phase){showManager(true,3)}
                     }
                     if(editing){
