@@ -1472,7 +1472,7 @@ class BrowserService:Service() {
             }
             call(args("begin").put("total",item.text.length)){result->if(result=="OK")next(0)else finish(result)}
         }
-        fun captureRecentChats(done:(List<RecentChat>)->Unit){
+        internal fun captureRecentChats(done:(List<RecentChat>)->Unit){
             val v=web;val url=v.url.orEmpty();val epoch=pageEpoch
             if(!attached||rendererUnresponsive||!chatHost(Uri.parse(url).host)){done(emptyList());return}
             v.evaluateJavascript("window.__floatingChatTools ? window.__floatingChatTools.recentChats() : null"){raw->
@@ -1491,15 +1491,19 @@ class BrowserService:Service() {
         fun openChatSearch(){
             val v=web;val epoch=pageEpoch
             if(!attached||rendererUnresponsive||!chatHost(Uri.parse(v.url.orEmpty()).host))return
+            fun current()=attached&&v===web&&pageEpoch==epoch&&s.mode!=Mode.MINI
             v.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.openRecentSearch()"){raw->
-                if(!attached||v!==web||pageEpoch!=epoch)return@evaluateJavascript
+                if(!current())return@evaluateJavascript
                 if(raw!="true"){
                     v.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.openRecentSidebar()",null)
                     root.postDelayed({
-                        if(attached&&v===web&&pageEpoch==epoch&&s.mode!=Mode.MINI)
-                            v.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.openRecentSearch()",null)
+                        if(current())v.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.openRecentSearch()",null)
                     },400L)
                 }
+                // Bounded samples after the explicit user action, never a background watcher.
+                for(delay in listOf(800L,1600L,2600L))root.postDelayed({
+                    if(current())captureRecentChats{}
+                },delay)
             }
         }
         fun capturePreview():androidx.compose.ui.graphics.ImageBitmap? {

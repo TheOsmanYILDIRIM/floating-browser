@@ -334,7 +334,8 @@ function compactViewport(view,w,h){
 function recentChatLinks(doc,origin){
   if(!/^https:\/\/(?:chatgpt\.com|chat\.openai\.com)$/.test(origin))return [];
   const entries=new Map();
-  const anchors=doc.querySelectorAll('nav a[href],aside a[href],[role="navigation"] a[href],[data-testid="history"] a[href],[data-testid="sidebar"] a[href],#history a[href],#stage-slideover-sidebar a[href],a[data-testid^="history-item"],a[data-testid^="conversation-link"],[data-testid^="history-item"] a[href],[data-sidebar-item="true"] a[href],[role="dialog"] a[href],[role="listbox"] a[href],[data-testid^="search-result"] a[href]');
+  const resultLinks=doc.querySelectorAll('[role="dialog"] a[href],[role="listbox"] a[href],[data-testid^="search-result"] a[href]');
+  const anchors=[...resultLinks,...doc.querySelectorAll('nav a[href],aside a[href],[role="navigation"] a[href],[data-testid="history"] a[href],[data-testid="sidebar"] a[href],#history a[href],#stage-slideover-sidebar a[href],a[data-testid^="history-item"],a[data-testid^="conversation-link"],[data-testid^="history-item"] a[href],[data-sidebar-item="true"] a[href]')];
   for(const a of anchors){
     if(entries.size>=30)break;
     let href=a.getAttribute("href")||"";
@@ -351,7 +352,8 @@ function recentChatLinks(doc,origin){
 }
 // Explicit user-requested navigation controls only.
 function openRecentSearch(doc){
-  const selectors=['button[data-testid="search-chats-button"]','button[data-testid="search-button"]','button[aria-label="Search chats"]','button[aria-label="Search"]','button[aria-label="Sohbetleri ara"]','button[aria-label="Ara"]','[role="button"][data-testid="search-chats-button"]'];
+  if(doc.querySelector('[role="dialog"] input[type="search"],[role="dialog"] input[placeholder*="Search"],[role="dialog"] input[placeholder*="Ara"]'))return true;
+  const selectors=['button[data-testid="search-chats-button"]','nav button[data-testid="search-button"]','button[aria-label="Search chats"]','nav button[aria-label="Search"]','button[aria-label="Sohbetleri ara"]','nav button[aria-label="Ara"]','[role="button"][data-testid="search-chats-button"]'];
   for(const selector of selectors){
     const button=doc.querySelector(selector);
     if(button&&!button.disabled&&button.getAttribute("aria-expanded")!=="true"){button.click();return true;}

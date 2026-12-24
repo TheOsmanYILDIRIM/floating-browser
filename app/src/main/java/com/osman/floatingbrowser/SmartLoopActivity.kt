@@ -49,7 +49,7 @@ class SmartLoopActivity:ComponentActivity(){
     @Composable private fun Screen(){
         val ctx=this
         val live=orderedSessions(BrowserState.sessions.toList()).filter{recentChatKey(it.url)!=null}
-        var selected by remember{mutableStateOf(intent.getStringExtra("session"))}
+        var selected by remember{mutableStateOf(intent.getStringExtra("session")?:live.firstOrNull()?.id)}
         var draft by remember{mutableStateOf(LoopDraft())}
         var editId by remember{mutableStateOf<String?>(null)}
         var input by remember{mutableStateOf("")}
@@ -57,7 +57,7 @@ class SmartLoopActivity:ComponentActivity(){
         var notice by remember{mutableStateOf("")}
         var clock by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
         LaunchedEffect(Unit){while(true){delay(1000);clock=SystemClock.elapsedRealtime()}}
-        val target=live.firstOrNull{it.id==selected}?:live.firstOrNull()
+        val target=live.firstOrNull{it.id==selected}
         fun validate(action:(LoopSpec)->Unit){
             runCatching{draft.spec()}.onSuccess(action).onFailure{notice=it.message?:"Invalid task"}
         }
@@ -126,6 +126,7 @@ class SmartLoopActivity:ComponentActivity(){
             }
             Text(tr("Hedef sohbet","Target chat"),fontWeight=FontWeight.Medium)
             if(live.isEmpty())Text(tr("Önce mevcut bir ChatGPT sohbetini aç.","Open an existing ChatGPT conversation first."),color=Muted)
+            else if(target==null)Text(tr("Hedef sohbeti seç.","Select the target conversation."),color=Muted)
             Row(Modifier.horizontalScroll(rememberScrollState())){
                 for(session in live)FilterChip(selected=target?.id==session.id,onClick={selected=session.id},label={Text(miniTitle(session.title).take(32))})
             }

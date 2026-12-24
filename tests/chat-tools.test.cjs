@@ -255,3 +255,5 @@ test("history reader opens only known sidebar controls and never toggles an expa
 });
 
 test("explicit history search clicks only recognized search control",()=>{let n=0;const b={disabled:false,getAttribute:()=>null,click:()=>n++};assert.equal(openRecentSearch({querySelector:s=>s==='button[data-testid="search-chats-button"]'?b:null}),true);assert.equal(n,1);assert.equal(openRecentSearch({querySelector:()=>null}),false);});
+
+test("chat search result links take priority over sidebar order",()=>{const results=[new FakeElement({href:"/c/search-result"},"Result")],nav=[new FakeElement({href:"/c/sidebar"},"Sidebar")];const rows=recentChatLinks({querySelectorAll:s=>s.startsWith('[role="dialog"]')?results:nav},"https://chatgpt.com");assert.deepEqual(rows.map(r=>r.title),["Result","Sidebar"]);});
