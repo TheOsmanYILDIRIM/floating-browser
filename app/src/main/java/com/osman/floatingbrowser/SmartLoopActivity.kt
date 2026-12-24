@@ -159,6 +159,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     if(s.ask.isNotEmpty())Text(s.ask.size.toString()+tr(" başlangıç ayarı"," launch settings"),fontSize=11.sp,color=Accent)
 }
 @Composable private fun RunCard(session:Session?,run:LoopRun,id:String,onNotice:(String)->Unit){
+    val context=androidx.compose.ui.platform.LocalContext.current
     var clock by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
     LaunchedEffect(run.token,run.status){while(run.status==LoopStatus.RUNNING){clock=SystemClock.elapsedRealtime();delay(1000)}}
     Surface(color=Panel,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
@@ -168,7 +169,14 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
             if(run.note.isNotBlank())Text(runNote(run.note),fontSize=12.sp,color=Muted)
             Row(Modifier.horizontalScroll(rememberScrollState())){
                 if(run.status==LoopStatus.RUNNING)TextButton(onClick={SmartLoops.pause(id)}){Text(tr("Duraklat","Pause"))}
-                if(run.status==LoopStatus.PAUSED)TextButton(enabled=session!=null&&!run.pending,onClick={if(session==null||!SmartLoops.resume(session))onNotice(tr("Süre doldu veya sohbet değişti.","Expired or chat changed."))}){Text(tr("Sürdür","Resume"))}
+                if(run.status==LoopStatus.PAUSED)TextButton(enabled=session!=null&&!run.pending,onClick={
+                    if(session==null||!SmartLoops.resume(session))onNotice(tr("Süre doldu veya sohbet değişti.","Expired or chat changed."))
+                    else if(run.agentKey.isNotEmpty()){
+                        SmartLoops.agentPrompt(session)?.let{copyLoop(context,it)}
+                        onNotice(tr("Yeni prompt kopyalandı; gereken bilgiyle birlikte sohbete gönder.","New prompt copied; send it with the required information."))
+                    }
+                }){Text(tr("Sürdür","Resume"))}
+                if(run.agentKey.isNotEmpty()&&run.note=="Agent waiting for setup"&&session!=null)TextButton(onClick={SmartLoops.agentPrompt(session)?.let{copyLoop(context,it)}}){Text(tr("Promptu kopyala","Copy prompt"))}
                 if(run.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED))TextButton(onClick={SmartLoops.stop(id)}){Text(tr("Durdur","Stop"),color=Color(0xFFFFA0A7))}
             }
         }
@@ -207,7 +215,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
         if(fixedId==null){
             if(eligible.isEmpty())Text(tr("Önce bir ChatGPT sohbeti aç.","Open a ChatGPT conversation first."),color=Muted,fontSize=12.sp)
             else if(eligible.size>1)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                eligible.forEach{session->FilterChip(selected=session.id==selectedId,onClick={selectedId=session.id;selectedUrl=session.url;chosen=null;imported=null;notice=""},label={Text(miniTitle(session.title).take(28),maxLines=1)})}
+                eligible.forEach{session->FilterChip(selected=session.id==selectedId,onClick={selectedId=session.id;selectedUrl=session.url;chosen=null;imported=null;agentSetup=false;notice=""},label={Text(miniTitle(session.title).take(28),maxLines=1)})}
             }
         }
         Text(tr("Hedef: ","Target: ")+(target?.let{miniTitle(it.title)}?:if(fixedId!=null)tr("Sohbet değişti; paneli yeniden aç.","Chat changed; reopen this panel.")else tr("Sohbet seç","Select chat")),color=Muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)

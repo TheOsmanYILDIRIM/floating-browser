@@ -29,6 +29,8 @@ class SmartLoopTest{
         assertNull(AgentLoopProtocol.parse(cmd+"\n"+cmd,k,0))
         assertNull(AgentLoopProtocol.parse(cmd.replace("45]","1]"),k,0))
         assertNull(AgentLoopProtocol.parse(cmd.replace("45]","3601]"),k,0))
+        assertTrue(AgentLoopProtocol.prompt(k,3,120000,2).contains("Şu anki adım numarası 2"))
+        assertTrue(AgentLoopProtocol.wakeMessage(k,2).startsWith("[FB_WAKE:"+k+":2]"))
     }
     @Test fun agentWakeSchedulesOnceAndStopsOnMissingOrUserCommand(){
         val k="0123456789abcdef0123456789abcdef"
