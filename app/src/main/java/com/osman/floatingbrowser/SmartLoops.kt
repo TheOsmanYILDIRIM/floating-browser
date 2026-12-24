@@ -184,7 +184,7 @@ internal object SmartLoops{
         val list=templates.toMutableList()
         val i=list.indexOfFirst{it.id==id}
         if(i>=0)list[i]=LoopTemplate(list[i].id,spec)
-        else{if(list.size>=50)return false;list.add(0,LoopTemplate(UUID.randomUUID().toString(),spec))}
+        else{if(id!=null||list.size>=50)return false;list.add(0,LoopTemplate(UUID.randomUUID().toString(),spec))}
         return persist(c,list)
     }
     fun delete(c:Context,id:String)=persist(c,templates.filterNot{it.id==id})

@@ -12,6 +12,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -199,6 +202,11 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     var agentSetup by remember{mutableStateOf(false)}
     var agentRuns by remember{mutableStateOf("30")}
     var agentMinutes by remember{mutableStateOf("120")}
+    var edit by remember{mutableStateOf<EditLoop?>(null)}
+    var editId by remember{mutableStateOf<String?>(null)}
+    var deleteId by remember{mutableStateOf<String?>(null)}
+    val editing=edit
+    val deleting=SmartLoops.templates.firstOrNull{it.id==deleteId}
     val selected=chosen
     val pendingImport=imported
     fun choose(spec:LoopSpec){chosen=spec;values=spec.ask.associateWith{fieldValue(spec,it)};notice="";details=false}
@@ -207,8 +215,8 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     }
     Column(Modifier.fillMaxSize().background(Ink).padding(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            if(selected!=null||pendingImport!=null||manual||agentSetup)TextButton(onClick={chosen=null;imported=null;manual=false;agentSetup=false;notice=""},contentPadding=PaddingValues(4.dp)){Text("‹",fontSize=22.sp)}
-            Text(selected?.name?:tr("Smart Loop","Smart Loop"),color=Color.White,fontSize=17.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+            if(selected!=null||pendingImport!=null||manual||agentSetup||editing!=null||deleteId!=null)TextButton(onClick={chosen=null;imported=null;manual=false;agentSetup=false;edit=null;editId=null;deleteId=null;notice=""},contentPadding=PaddingValues(4.dp)){Text("‹",fontSize=22.sp)}
+            Text(if(editing!=null)tr("Şablonu düzenle","Edit template")else if(deleteId!=null)tr("Şablonu sil","Delete template")else selected?.name?:"Smart Loop",color=Color.White,fontSize=17.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
             TextButton(onClick=onClose,contentPadding=PaddingValues(horizontal=6.dp)){Text(tr("Kapat","Close"))}
         }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(5.dp)){
@@ -219,7 +227,12 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
             }
         }
         Text(tr("Hedef: ","Target: ")+(target?.let{miniTitle(it.title)}?:if(fixedId!=null)tr("Sohbet değişti; paneli yeniden aç.","Chat changed; reopen this panel.")else tr("Sohbet seç","Select chat")),color=Muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-            if(agentSetup){
+            if(editing!=null){
+                TemplateEditor(editing,{edit=it},{notice=it})
+            }else if(deleteId!=null){
+                Text(deleting?.spec?.name?:tr("Şablon bulunamadı","Template not found"),fontWeight=FontWeight.Bold)
+                Text(tr("Şablon silinsin mi? Çalışan görevler etkilenmez.","Delete this template? Running tasks are unaffected."),fontSize=13.sp,color=Muted)
+            }else if(agentSetup){
                 Text(tr("AI yönetimli görev","AI-managed task"),fontWeight=FontWeight.SemiBold,color=Accent)
                 Text(tr("AI her yanıtında bekleme süresini seçer. Kurulum promptunu görev metninle birlikte yalnızca bu sohbete gönder. Gerçek onay gerektiğinde durur.","AI chooses each wait time. Send the setup prompt with your task in this chat only. Required approvals pause it."),fontSize=12.sp,color=Muted)
                 LoopTextField(tr("En fazla uyanma (1–100)","Max wake-ups (1–100)"),agentRuns,{agentRuns=it.filter{ch->ch.isDigit()}.take(3)})
@@ -248,16 +261,12 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
                 Button(onClick={agentSetup=true;notice=""},enabled=target!=null&&SmartLoops.runs[target.id]?.let{it.pending||it.status==LoopStatus.RUNNING}!=true,modifier=Modifier.fillMaxWidth()){Text(tr("✦ AI yönetimli görev","✦ AI-managed task"))}
                 Text(tr("Şablon seç","Choose template"),color=Accent,fontWeight=FontWeight.Medium)
                 if(SmartLoops.templates.isEmpty())Text(tr("Henüz şablon yok. AI'dan aldığın JSON'u aktar.","No templates yet. Import JSON from AI."),color=Muted,fontSize=12.sp)
-                for(template in SmartLoops.templates){
-                    Surface(onClick={choose(template.spec)},color=Panel,shape=RoundedCornerShape(10.dp),modifier=Modifier.fillMaxWidth()){
-                        Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically){
-                            Column(Modifier.weight(1f)){
-                                Text(template.spec.name,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
-                                Text(triggerLabel(template.spec.trigger)+" · "+humanDuration(template.spec.delay)+(if(template.spec.ask.isEmpty())"" else " · "+template.spec.ask.size+tr(" ayar"," settings")),fontSize=12.sp,color=Muted)
-                            }
-                            Text("›",color=Accent,fontSize=20.sp)
-                        }
-                    }
+                if(SmartLoops.templates.isNotEmpty())Text(tr("Düzenlemek için şablona basılı tut.","Hold a template to edit it."),fontSize=11.sp,color=Muted)
+                for(template in SmartLoops.templates)key(template.id){
+                    TemplateActions(template,onSelect={choose(template.spec)},
+                        onEdit={edit=EditLoop.from(template.spec);editId=template.id;notice=""},
+                        onDuplicate={edit=EditLoop.from(template.spec.copy(name=(template.spec.name+tr(" kopya"," copy")).take(80)));editId=null;notice=""},
+                        onDelete={deleteId=template.id;notice=""},context=context,compact=true)
                 }
                 OutlinedButton(onClick={importText(runCatching{clipboardLoop(context)}.getOrDefault(""))},modifier=Modifier.fillMaxWidth()){Text(tr("+ Panodan JSON aktar","+ Import clipboard JSON"))}
                 TextButton(onClick={manual=true;notice=""}){Text(tr("JSON'u elle yapıştır","Paste JSON manually"))}
@@ -265,7 +274,17 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
             }
         }
         if(notice.isNotBlank())Text(notice,color=Accent,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-        if(agentSetup){
+        if(editing!=null){
+            Button(onClick={runCatching{editing.spec()}.onSuccess{spec->
+                if(SmartLoops.save(context,editId,spec)){edit=null;editId=null;notice=tr("Şablon kaydedildi","Template saved")}
+                else notice=tr("Şablon kaydedilemedi","Could not save template")
+            }.onFailure{notice=it.message?:"Invalid task"}},modifier=Modifier.fillMaxWidth()){Text(tr("Şablonu kaydet","Save template"))}
+        }else if(deleteId!=null){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                OutlinedButton(onClick={deleteId=null;notice=""},modifier=Modifier.weight(1f)){Text(tr("İptal","Cancel"))}
+                Button(enabled=deleting!=null,onClick={val id=deleteId;if(id!=null&&SmartLoops.delete(context,id)){deleteId=null;notice=tr("Şablon silindi","Template deleted")}else notice=tr("Silinemedi","Could not delete")},modifier=Modifier.weight(1f)){Text(tr("Sil","Delete"))}
+            }
+        }else if(agentSetup){
             Button(enabled=target!=null,onClick={
                 val runs=agentRuns.toIntOrNull();val minutes=agentMinutes.toIntOrNull()
                 val prompt=if(target!=null&&target.url==selectedUrl&&runs!=null&&minutes!=null)SmartLoops.startAgent(target,runs,minutes)else null
@@ -302,6 +321,59 @@ private data class EditLoop(val name:String="",val message:String="",val trigger
     companion object{fun from(s:LoopSpec)=EditLoop(s.name,s.message,s.trigger,humanDuration(s.delay),s.until,humanDuration(s.maxDuration),s.maxRuns.toString(),s.at,s.ask)}
 }
 
+@Composable private fun TemplateEditor(editing:EditLoop,onChange:(EditLoop)->Unit,onNotice:(String)->Unit){
+    var advanced by remember{mutableStateOf(false)}
+    var sample by remember{mutableStateOf("")}
+    LoopTextField(tr("Şablon adı","Template name"),editing.name,{onChange(editing.copy(name=it.take(80)))})
+    ValueField("message",editing.message){onChange(editing.set("message",it))}
+    var triggerMenu by remember{mutableStateOf(false)}
+    Box{
+        OutlinedButton(onClick={triggerMenu=true},modifier=Modifier.fillMaxWidth()){Text(triggerLabel(editing.trigger)+" ▾")}
+        DropdownMenu(triggerMenu,{triggerMenu=false}){LoopTrigger.entries.forEach{trigger->DropdownMenuItem(text={Text(triggerLabel(trigger))},onClick={onChange(editing.copy(trigger=trigger,ask=editing.ask.filter{it!="at"||trigger==LoopTrigger.at}));triggerMenu=false})}}
+    }
+    ValueField("delay",editing.delay){onChange(editing.set("delay",it))}
+    if(editing.trigger==LoopTrigger.at)ValueField("at",editing.at){onChange(editing.set("at",it))}
+    Text(tr("Başlatırken sor","Ask at launch"),fontWeight=FontWeight.Medium,color=Accent)
+    for(field in LoopSchema.adjustable.filter{it!="at"||editing.trigger==LoopTrigger.at}){
+        Row(Modifier.fillMaxWidth().clickable{onChange(editing.copy(ask=if(field in editing.ask)editing.ask-field else editing.ask+field))},verticalAlignment=Alignment.CenterVertically){
+            Checkbox(field in editing.ask,onCheckedChange=null,modifier=Modifier.padding(end=8.dp))
+            Text(fieldLabel(field),fontSize=13.sp)
+        }
+    }
+    TextButton(onClick={advanced=!advanced}){Text(if(advanced)tr("▾ Gelişmiş ayarlar","▾ Advanced settings")else tr("▸ Gelişmiş ayarlar","▸ Advanced settings"))}
+    if(advanced){
+        for(field in listOf("until","max_duration","max_runs"))ValueField(field,editing.get(field)){onChange(editing.set(field,it))}
+        LoopTextField(tr("Regex örnek metni","Regex sample"),sample,{sample=it.take(32000)},2)
+        TextButton(onClick={runCatching{editing.spec()}.onSuccess{onNotice(if(it.pattern?.matcher(sample)?.find()==true)tr("Eşleşti","Matched")else tr("Eşleşmedi","No match"))}.onFailure{onNotice(it.message?:"Invalid task")}}){Text(tr("Regex test et","Test regex"))}
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable private fun TemplateActions(template:LoopTemplate,onSelect:()->Unit,onEdit:()->Unit,onDuplicate:()->Unit,onDelete:()->Unit,context:Context,compact:Boolean=false){
+    var menu by remember(template.id){mutableStateOf(false)}
+    val shape=RoundedCornerShape(if(compact)10.dp else 14.dp)
+    Box(Modifier.fillMaxWidth()){
+        Surface(color=Panel,shape=shape,modifier=Modifier.fillMaxWidth().clip(shape).combinedClickable(
+            onClick=onSelect,onLongClick={menu=true},onLongClickLabel=tr("Şablon işlemleri","Template actions"))){
+            Row(Modifier.padding(if(compact)10.dp else 12.dp),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                    Text(template.spec.name,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    if(compact)Text(triggerLabel(template.spec.trigger)+" · "+humanDuration(template.spec.delay)+(if(template.spec.ask.isEmpty())"" else " · "+template.spec.ask.size+tr(" ayar"," settings")),fontSize=12.sp,color=Muted)
+                    else TemplateSummary(template.spec)
+                }
+                TextButton(onClick={menu=true},modifier=Modifier.width(44.dp),contentPadding=PaddingValues(4.dp)){Text("⋮",fontSize=22.sp,color=Accent)}
+            }
+        }
+        DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+            DropdownMenuItem(text={Text(tr("Düzenle","Edit"))},onClick={menu=false;onEdit()})
+            DropdownMenuItem(text={Text(tr("Çoğalt","Duplicate"))},onClick={menu=false;onDuplicate()})
+            DropdownMenuItem(text={Text(tr("JSON kopyala","Copy JSON"))},onClick={menu=false;copyLoop(context,template.spec.json().toString(2))})
+            DropdownMenuItem(text={Text(tr("AI ile düzenle","Edit with AI"))},onClick={menu=false;copyLoop(context,LoopSchema.aiPrompt+"\n\nCurrent template:\n"+template.spec.json().toString(2))})
+            DropdownMenuItem(text={Text(tr("Sil","Delete"),color=Color(0xFFFFA0A7))},onClick={menu=false;onDelete()})
+        }
+    }
+}
+
 class SmartLoopActivity:ComponentActivity(){
     companion object{fun open(c:Context,id:String?){c.startActivity(Intent(c,SmartLoopActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}}
     override fun onCreate(savedInstanceState:Bundle?){
@@ -319,11 +391,9 @@ class SmartLoopActivity:ComponentActivity(){
         var input by remember{mutableStateOf("")}
         var notice by remember{mutableStateOf("")}
         var deleteId by remember{mutableStateOf<String?>(null)}
-        var advanced by remember{mutableStateOf(false)}
-        var sample by remember{mutableStateOf("")}
         val editing=edit
         val preview=importPreview
-        fun reset(){edit=null;editId=null;importPreview=null;manual=false;notice="";advanced=false}
+        fun reset(){edit=null;editId=null;importPreview=null;manual=false;notice=""}
         fun parse(text:String){runCatching{readLoop(text)}.onSuccess{importPreview=it;manual=false;notice=""}.onFailure{manual=true;notice=tr("JSON okunamadı: ","Invalid JSON: ")+(it.message?:"")}}
         BackHandler(editing!=null||preview!=null||manual){reset()}
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=16.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
@@ -348,25 +418,11 @@ class SmartLoopActivity:ComponentActivity(){
                 LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
                     if(SmartLoops.templates.isEmpty())item{Text(tr("AI promptunu kopyala, görevini tarif et ve üretilen JSON'u aktar. Şablonlar yüzen pencereden başlatılır.","Copy the AI prompt, describe a task and import its JSON. Launch templates from the floating window."),color=Muted,fontSize=13.sp)}
                     items(SmartLoops.templates,key={it.id}){template->
-                        var menu by remember{mutableStateOf(false)}
-                        Surface(onClick={edit=EditLoop.from(template.spec);editId=template.id;notice=""},shape=RoundedCornerShape(14.dp),color=Panel,modifier=Modifier.fillMaxWidth()){
-                            Row(Modifier.padding(12.dp),verticalAlignment=Alignment.Top){
-                                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                                    Text(template.spec.name,fontWeight=FontWeight.SemiBold)
-                                    TemplateSummary(template.spec)
-                                }
-                                Box{
-                                    TextButton(onClick={menu=true},contentPadding=PaddingValues(5.dp)){Text("⋮",fontSize=22.sp)}
-                                    DropdownMenu(menu,{menu=false}){
-                                        DropdownMenuItem(text={Text(tr("Düzenle","Edit"))},onClick={menu=false;edit=EditLoop.from(template.spec);editId=template.id})
-                                        DropdownMenuItem(text={Text(tr("Çoğalt","Duplicate"))},onClick={menu=false;edit=EditLoop.from(template.spec.copy(name=(template.spec.name+tr(" kopya"," copy")).take(80)));editId=null})
-                                        DropdownMenuItem(text={Text(tr("JSON kopyala","Copy JSON"))},onClick={menu=false;copyLoop(ctx,template.spec.json().toString(2))})
-                                        DropdownMenuItem(text={Text(tr("AI ile düzenle","Edit with AI"))},onClick={menu=false;copyLoop(ctx,LoopSchema.aiPrompt+"\n\nCurrent template:\n"+template.spec.json().toString(2))})
-                                        DropdownMenuItem(text={Text(tr("Sil","Delete"),color=Color(0xFFFFA0A7))},onClick={menu=false;deleteId=template.id})
-                                    }
-                                }
-                            }
-                        }
+                        TemplateActions(template,
+                            onSelect={edit=EditLoop.from(template.spec);editId=template.id;notice=""},
+                            onEdit={edit=EditLoop.from(template.spec);editId=template.id;notice=""},
+                            onDuplicate={edit=EditLoop.from(template.spec.copy(name=(template.spec.name+tr(" kopya"," copy")).take(80)));editId=null;notice=""},
+                            onDelete={deleteId=template.id},context=ctx)
                     }
                 }
                 Text(tr("Başlatmak için yüzen pencerede Smart Loop'u aç.","To start a task, open Smart Loop in a floating window."),fontSize=12.sp,color=Muted)
@@ -379,28 +435,7 @@ class SmartLoopActivity:ComponentActivity(){
                         Text(tr("Kaydetmek görev başlatmaz.","Saving does not start a task."),color=Muted,fontSize=12.sp)
                         TextButton(onClick={edit=EditLoop.from(preview);importPreview=null;editId=null}){Text(tr("Önce düzenle","Edit first"))}
                     }else if(editing!=null){
-                        LoopTextField(tr("Şablon adı","Template name"),editing.name,{edit=editing.copy(name=it.take(80))})
-                        ValueField("message",editing.message){edit=editing.set("message",it)}
-                        var triggerMenu by remember{mutableStateOf(false)}
-                        Box{
-                            OutlinedButton(onClick={triggerMenu=true},modifier=Modifier.fillMaxWidth()){Text(triggerLabel(editing.trigger)+" ▾")}
-                            DropdownMenu(triggerMenu,{triggerMenu=false}){LoopTrigger.entries.forEach{trigger->DropdownMenuItem(text={Text(triggerLabel(trigger))},onClick={edit=editing.copy(trigger=trigger,ask=editing.ask.filter{it!="at"||trigger==LoopTrigger.at});triggerMenu=false})}}
-                        }
-                        ValueField("delay",editing.delay){edit=editing.set("delay",it)}
-                        if(editing.trigger==LoopTrigger.at)ValueField("at",editing.at){edit=editing.set("at",it)}
-                        Text(tr("Başlatırken sor","Ask at launch"),fontWeight=FontWeight.Medium,color=Accent)
-                        for(field in LoopSchema.adjustable.filter{it!="at"||editing.trigger==LoopTrigger.at}){
-                            Row(Modifier.fillMaxWidth().clickable{edit=editing.copy(ask=if(field in editing.ask)editing.ask-field else editing.ask+field)},verticalAlignment=Alignment.CenterVertically){
-                                Checkbox(field in editing.ask,onCheckedChange=null,modifier=Modifier.padding(end=8.dp))
-                                Text(fieldLabel(field),fontSize=13.sp)
-                            }
-                        }
-                        TextButton(onClick={advanced=!advanced}){Text(if(advanced)tr("▾ Gelişmiş ayarlar","▾ Advanced settings")else tr("▸ Gelişmiş ayarlar","▸ Advanced settings"))}
-                        if(advanced){
-                            for(field in listOf("until","max_duration","max_runs"))ValueField(field,editing.get(field)){edit=editing.set(field,it)}
-                            LoopTextField(tr("Regex örnek metni","Regex sample"),sample,{sample=it.take(32000)},2)
-                            TextButton(onClick={runCatching{editing.spec()}.onSuccess{notice=if(it.pattern?.matcher(sample)?.find()==true)tr("Eşleşti","Matched")else tr("Eşleşmedi","No match")}.onFailure{notice=it.message?:"Invalid task"}}){Text(tr("Regex test et","Test regex"))}
-                        }
+                        TemplateEditor(editing,{edit=it},{notice=it})
                     }else{
                         LoopTextField(tr("JSON yapıştır","Paste JSON"),input,{input=it.take(24000)},4)
                         OutlinedButton(onClick={parse(runCatching{clipboardLoop(ctx)}.getOrDefault(""))}){Text(tr("Panodan al","Read clipboard"))}
