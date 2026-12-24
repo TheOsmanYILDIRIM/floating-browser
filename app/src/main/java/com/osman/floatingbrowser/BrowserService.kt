@@ -1788,6 +1788,7 @@ class BrowserService:Service() {
             val reload={if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()}
             BoxWithConstraints(Modifier.fillMaxWidth().background(Panel)){
                 val menuWidth=(maxWidth-8.dp).coerceAtMost(320.dp).coerceAtLeast(1.dp)
+                val toolbarWidthDp=maxWidth.value.toInt()
                 Column(Modifier.fillMaxWidth()){
                     Box(Modifier.fillMaxWidth().height(2.dp)){
                         if(s.progress in 1..99)LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxSize())
@@ -1795,7 +1796,7 @@ class BrowserService:Service() {
                     }
                     val loop=SmartLoops.runs[s.id]?.takeIf{it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)}
                     val writeAvailable=nativeEnabled&&NativeChatInput.allowed(s.url)
-                    val actions=CompactToolbar.actions(s.mode,writeAvailable,loop!=null,maxWidth.value.toInt())
+                    val actions=CompactToolbar.actions(s.mode,writeAvailable,loop!=null,toolbarWidthDp)
                     if(nativeOpen&&writeAvailable&&!managerOpen&&s.mode!=Mode.MINI){
                         NativeComposer()
                     }else if(editing){
