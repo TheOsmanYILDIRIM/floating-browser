@@ -279,8 +279,8 @@
      if(location.href!==quick.url)return "UNCERTAIN";
      const e=composer(),m=latestMessage();
      const body=messageBody(m);
-     const userText=(body?.innerText||body?.textContent||"").trim();
-     if((m!==quick.before&&role(m)==="user"&&userText===quick.text)||
+     const latestText=(body?.innerText||body?.textContent||"").trim();
+     if((m!==quick.before&&role(m)==="user"&&latestText===quick.text)||
        (observed().state==="BUSY"&&e&&!draft(e))){
        quick.state="SENT";return "SENT";
      }

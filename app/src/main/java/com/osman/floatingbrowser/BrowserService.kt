@@ -471,7 +471,6 @@ class BrowserService:Service() {
             if(replyPopupId==s.id)closeReplyPopup()
         }
         private fun tickLoop(revision:Int,url:String){
-            if(nativeSending||nativeDraft.text.isNotBlank())return
             val reply=completedReply?.takeIf{it.revision==revision&&it.url==url}
             SmartLoops.tick(s.id,url,s.phase,reply){message,guard,done->
                 if(reply==null){done("No confirmed reply");return@tick}
@@ -521,11 +520,13 @@ class BrowserService:Service() {
             val started=SystemClock.elapsedRealtime()
             var clicked=false
             var finished=false
+            var watchdog:Runnable?=null
             fun current()=attached&&v===web&&pageEpoch==epoch&&
                 (v.url==url||(revision==null&&clicked&&NativeChatInput.destination(url,v.url.orEmpty())))
             fun finish(error:String){
                 if(finished)return
                 finished=true
+                watchdog?.let{root.removeCallbacks(it)};watchdog=null
                 if(v===web&&pageEpoch==epoch)quickSending=false
                 if(error.isEmpty()){
                     if(current()){
@@ -575,7 +576,8 @@ class BrowserService:Service() {
                 "typeof window.__floatingNativePrepare==='function'?window.__floatingNativePrepare("+JSONObject.quote(url)+","+JSONObject.quote(message)+"):'STALE'"
             else "typeof window.__floatingQuickPrepare==='function'?window.__floatingQuickPrepare("+JSONObject.quote(url)+","+revision+","+JSONObject.quote(message)+"):'STALE'"
             // Bounded even if the renderer stops returning evaluateJavascript callbacks.
-            root.postDelayed({if(!finished)finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))},12000L)
+            val expiry=Runnable{if(!finished)finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))}
+            watchdog=expiry;root.postDelayed(expiry,12000L)
             evaluate(prepare){state->
                 when(state){
                     "PREPARED"->root.postDelayed(commit,160)
