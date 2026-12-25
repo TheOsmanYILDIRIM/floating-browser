@@ -164,6 +164,19 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     Text(s.message,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
     if(s.ask.isNotEmpty())Text(s.ask.size.toString()+tr(" başlangıç ayarı"," launch settings"),fontSize=11.sp,color=Accent)
 }
+@Composable private fun GlobalAgentSwitch(context:Context,onNotice:(String)->Unit){
+    Surface(color=Panel,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
+        Row(Modifier.fillMaxWidth().padding(10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Column(Modifier.weight(1f)){
+                Text(tr("AI Smart Loop · Genel","AI Smart Loop · Global"),fontWeight=FontWeight.SemiBold,color=Accent)
+                Text(tr("Açıkken tüm sohbetlerde gönderdiğin mesajlara döngü protokolü otomatik eklenir. AI gerektiğinde başlatır; kapatınca AI döngüleri durur.","When enabled, the loop protocol is appended to messages in every chat. AI starts as needed; disabling stops AI loops."),fontSize=12.sp,color=Muted)
+            }
+            Switch(checked=SmartLoops.agentEnabled,onCheckedChange={enabled->
+                if(!SmartLoops.setAgentEnabled(context,enabled))onNotice(tr("Ayar kaydedilemedi.","Could not save setting."))
+            })
+        }
+    }
+}
 @Composable private fun RunCard(session:Session?,run:LoopRun,id:String,onNotice:(String)->Unit){
     val context=androidx.compose.ui.platform.LocalContext.current
     var clock by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
@@ -255,7 +268,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
                 Button(onClick={importText(json)}){Text(tr("Önizle","Preview"))}
             }else{
                 target?.let{session->SmartLoops.runs[session.id]?.let{RunCard(session,it,session.id){notice=it}}}
-                Text(tr("✦ AI yönetimi her sohbette hazır. AI gerektiğinde döngüyü başlatır, durdurur veya sonraki mesajda yeniden başlatır.","✦ AI management is ready in every chat. AI starts, stops, or restarts a loop on a later message when needed."),fontSize=12.sp,color=Accent)
+                GlobalAgentSwitch(context){notice=it}
                 Text(tr("Şablon seç","Choose template"),color=Accent,fontWeight=FontWeight.Medium)
                 if(SmartLoops.templates.isEmpty())Text(tr("Henüz şablon yok. AI'dan aldığın JSON'u aktar.","No templates yet. Import JSON from AI."),color=Muted,fontSize=12.sp)
                 if(SmartLoops.templates.isNotEmpty())Text(tr("Düzenlemek için şablona basılı tut.","Hold a template to edit it."),fontSize=11.sp,color=Muted)
@@ -396,6 +409,7 @@ class SmartLoopActivity:ComponentActivity(){
                 TextButton(onClick={finish()}){Text(tr("Kapat","Close"))}
             }
             if(editing==null&&preview==null&&!manual){
+                GlobalAgentSwitch(ctx){notice=it}
                 Button(onClick={parse(runCatching{clipboardLoop(ctx)}.getOrDefault(""))},modifier=Modifier.fillMaxWidth()){Text(tr("+ JSON'u panodan aktar","+ Import clipboard JSON"))}
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                     TextButton(onClick={copyLoop(ctx,LoopSchema.aiPrompt)}){Text(tr("AI promptunu kopyala","Copy AI prompt"))}
