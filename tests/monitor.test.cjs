@@ -80,7 +80,7 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  const visible=()=>[{}];
  const reply={id:"a1",getClientRects:visible,getAttribute:attrs({"data-message-role":"assistant"}),innerText:"Yeni cevap",textContent:"Yeni cevap"};
  const user={id:"u2",getClientRects:visible,getAttribute:attrs({"data-message-role":"user"}),innerText:"",textContent:""};
- let attachment=false,buttonEnabled=true,sendMode="normal";
+ let attachment=false,buttonEnabled=true,sendMode="normal",insertMode="normal";
  const send={getClientRects:visible,get disabled(){return !buttonEnabled},getAttribute:attrs({"data-testid":"composer-submit-button","aria-label":"Send message"}),click(){clicks++;if(sendMode==="no-op")return;if(sendMode==="different"){user.innerText=user.textContent="Different";editor.innerText="";state="sent";return}if(sendMode==="hidden"){editor.innerText="";state="busy";return}if(sendMode==="silent"){editor.innerText="";state="idle";return}user.innerText=user.textContent=editor.innerText;editor.innerText="";state="sent"}};
  const area={querySelectorAll:()=>[send],querySelector:()=>attachment?{}:null};
  const editor={tagName:"DIV",getClientRects:visible,getAttribute:attrs({}),innerText:"",focus(){},closest:()=>area};
@@ -91,7 +91,11 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
    if(s.includes("stop-button"))return state==="busy"?[{getClientRects:visible}]:[];
    if(s.includes("prompt-textarea"))return [editor];
    return [];
- },execCommand(cmd,ui,text){if(cmd!=="insertText")return false;insertions++;editor.innerText=boundary===null?text:boundary?text+editor.innerText:editor.innerText+text;boundary=null;return true}};
+ },execCommand(cmd,ui,text){if(cmd!=="insertText")return false;insertions++;editor.innerText=boundary===null?text:boundary?text+editor.innerText:editor.innerText+text;boundary=null;
+   if(insertMode==="paragraphs"){const lines=text.split("\n");editor.nodeType=1;editor.childNodes=lines.map(line=>({nodeType:1,tagName:"P",childNodes:line?[{nodeType:3,nodeValue:line}]:[{nodeType:1,tagName:"BR",childNodes:[]}]}));editor.innerText=lines.join("\n\n");}
+   if(insertMode==="false-but-inserted")return false;
+   if(insertMode==="settles-later"){editor.innerText="Pending";timers.set(++id,{fn:()=>{editor.innerText=text},at:time+200});}
+   return true}};
  class Anchor{click(){}}
  vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,HTMLAnchorElement:Anchor,
    MutationObserver:class{observe(){}},setInterval(){return 1},setTimeout(fn,ms){timers.set(++id,{fn,at:time+ms});return id},clearTimeout(i){timers.delete(i)}});
@@ -99,7 +103,7 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  if(initial==="ready"){state="busy";w.__floatingPhase();state="reply";w.__floatingPhase();advance(1800);}else{state=initial;w.__floatingPhase();}
  const r=w.__floatingReadReply();
  function intent(kind,target,extra={}){let stopped=false,prevented=false;const ev={target,isTrusted:true,...extra,preventDefault(){prevented=true},stopImmediatePropagation(){stopped=true}};for(const fn of listeners[kind]||[]){fn(ev);if(stopped)break}if(!prevented&&(kind==="click"||kind==="submit"))send.click();return prevented}
- return {r,w,editor,loc,user,click:()=>intent("click",send),submit:()=>intent("submit",area,{submitter:send}),key:(extra={})=>intent("keydown",editor,{key:"Enter",...extra}),setAttachment(v){attachment=v},setButton(v){buttonEnabled=v},setSendMode(v){sendMode=v},change(v){state=v;w.__floatingPhase()},advance,counts:()=>({clicks,insertions}),prepare:(msg)=>w.__floatingQuickPrepare(loc.href,r.revision,msg)};
+ return {r,w,editor,loc,user,click:()=>intent("click",send),submit:()=>intent("submit",area,{submitter:send}),key:(extra={})=>intent("keydown",editor,{key:"Enter",...extra}),setAttachment(v){attachment=v},setButton(v){buttonEnabled=v},setSendMode(v){sendMode=v},setInsertMode(v){insertMode=v},change(v){state=v;w.__floatingPhase()},advance,counts:()=>({clicks,insertions}),prepare:(msg)=>w.__floatingQuickPrepare(loc.href,r.revision,msg)};
 }
 test("quick send verifies exact draft and clicks only once",()=>{
  const f=sendFixture();assert.equal(f.r.text,"Yeni cevap");assert.equal(f.prepare("Devam et"),"PREPARED");
@@ -466,4 +470,33 @@ test("web hook cancels replay if chat or draft changes and never crosses route",
  f.editor.innerText="Changed";f.advance(40);assert.equal(f.counts().clicks,0);
  f.loc.href="https://chatgpt.com/c/other";f.click();
  assert.equal(f.user.innerText,"Changed");
+});
+
+test("native multiline hook accepts exact paragraph serialization, not arbitrary whitespace",()=>{
+ const f=sendFixture("idle");f.setInsertMode("paragraphs");
+ const msg="[KURAL] Asıl isteği çöz.\n\nDeneme 3";
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,msg,"one"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+ assert.equal(f.counts().clicks,1);
+ const g=sendFixture("idle");g.setInsertMode("paragraphs");
+ assert.equal(g.w.__floatingNativePrepare(g.loc.href,msg,"two"),"PREPARED");
+ g.editor.innerText="Different";g.editor.childNodes=[{nodeType:3,nodeValue:"Different"}];
+ assert.equal(g.w.__floatingQuickCommit("two"),"STALE");
+ assert.equal(g.counts().clicks,0);
+});
+test("native insertion can settle without inserting or sending twice",()=>{
+ const f=sendFixture("idle");f.setInsertMode("settles-later");
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,"Hook\n\nMessage","one"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("one"),"WAIT_INSERT");
+ assert.equal(f.counts().clicks,0);f.advance(200);
+ assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus("one"),"SENT");
+ assert.deepEqual(f.counts(),{clicks:1,insertions:1});
+});
+test("native insertion checks actual text if execCommand reports false after insertion",()=>{
+ const f=sendFixture("idle");f.setInsertMode("false-but-inserted");
+ assert.equal(f.w.__floatingNativePrepare(f.loc.href,"Hook\n\nMessage","one"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus("one"),"SENT");
+ assert.deepEqual(f.counts(),{clicks:1,insertions:1});
 });

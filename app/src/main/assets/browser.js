@@ -160,6 +160,38 @@
      return null;
    }
    const draft=e=>(e?.value??e?.innerText??e?.textContent??"").trim();
+   // Chromium/ProseMirror can render adjacent paragraphs as two newlines
+   // even when the inserted plain text has just one. Read the actual block
+   // boundaries as well, rather than ignoring arbitrary whitespace.
+   const nativeText=s=>String(s??"").replace(/\r\n?/g,"\n").replace(/\u00a0/g," ").trim();
+   function editorPlainText(root){
+     function read(node){
+       if(node.nodeType===3)return node.nodeValue||"";
+       if(node.nodeType!==1)return null;
+       if(node.tagName==="BR")return "\n";
+       // Only known text/paragraph markup. Do not guess at embedded content.
+       if(node!==root&&!["P","DIV","SPAN","B","STRONG","I","EM","U","S","CODE","A"].includes(node.tagName))return null;
+       const children=Array.from(node.childNodes||[]);
+       if(node!==root&&["P","DIV"].includes(node.tagName)&&children.length===1&&children[0].tagName==="BR")return "";
+       let text="",previousBlock=false,hasChild=false;
+       for(const child of children){
+         const block=child.nodeType===1&&["P","DIV"].includes(child.tagName);
+         const part=read(child);if(part===null)return null;
+         if(hasChild&&(block||previousBlock))text+="\n";
+         text+=part;previousBlock=block;hasChild=true;
+       }
+       return text;
+     }
+     if(!root?.childNodes?.length)return null;
+     return read(root);
+   }
+   function nativeDraftMatches(editor,expected){
+     const value=nativeText(expected);
+     if(nativeText(draft(editor))===value)return true;
+     if(editor?.tagName==="TEXTAREA"||editor?.tagName==="INPUT")return false;
+     const plain=editorPlainText(editor);
+     return plain!==null&&nativeText(plain)===value;
+   }
    function sendButton(e){
      const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]');
      const candidates=Array.from((area||document).querySelectorAll('[data-testid="send-button"],#composer-submit-button,button[aria-label="Send message"],button[aria-label="Send prompt"],button[aria-label="Gönder"],button[aria-label="Mesaj gönder"]'));
@@ -295,19 +327,22 @@
      const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]')||document;
      if(draft(e)||area.querySelector?.('[data-testid="attachment-preview"],[data-testid="file-preview"],[data-testid="upload-preview"],[data-testid="file-attachment"],[data-testid="remove-attachment"],input[type="file"][value]:not([value=""])'))return "DRAFT_EXISTS";
      const msg=text.trim();
+     const beforeUser=latestUser();
+     let inserted=false;
      try{
        e.focus();
        if(e.tagName==="TEXTAREA"||e.tagName==="INPUT"){
          const proto=e.tagName==="TEXTAREA"?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
          Object.getOwnPropertyDescriptor(proto,"value").set.call(e,msg);
-         e.dispatchEvent(new Event("input",{bubbles:true}));
+         e.dispatchEvent(new Event("input",{bubbles:true}));inserted=true;
        }else{
-         if(!document.execCommand("insertText",false,msg))return "INSERT_FAILED";
+         inserted=document.execCommand("insertText",false,msg);
        }
-     }catch(_){return "INSERT_FAILED";}
-     if(draft(e)!==msg)return "INSERT_FAILED";
-     const beforeUser=latestUser();
-     quick={url:expectedUrl,revision:expectedRevision,text:msg,state:"PREPARED",before:latestMessage(),manual,token,beforeUser,beforeUserId:userId(beforeUser),beforeUserText:userText(beforeUser),accepted:false,clickedAt:0};
+     }catch(_){if(!manual)return "INSERT_FAILED";}
+     const matched=manual?nativeDraftMatches(e,msg):draft(e)===msg;
+     if(!manual&&(!inserted||!matched))return "INSERT_FAILED";
+     if(manual&&!matched&&!inserted&&!draft(e))return "INSERT_FAILED";
+     quick={url:expectedUrl,revision:expectedRevision,text:msg,state:"PREPARED",before:latestMessage(),manual,token,beforeUser,beforeUserId:userId(beforeUser),beforeUserText:userText(beforeUser),accepted:false,clickedAt:0,insertionPending:manual&&!matched};
      return "PREPARED";
    }
    window.__floatingQuickPrepare=(url,revision,text)=>prepareMessage(url,revision,text,false);
@@ -365,7 +400,13 @@
      const e=composer();
      const currentUser=quick.manual?latestUser():null;
      const unchanged=!quick.manual||(userId(currentUser)===quick.beforeUserId&&userText(currentUser)===quick.beforeUserText);
-     if(!(quick.manual?manualReady(quick.url):sameReply(quick.url,quick.revision))||!unchanged||!e||draft(e)!==quick.text){quick.state="FAILED";return "STALE";}
+     if(!(quick.manual?manualReady(quick.url):sameReply(quick.url,quick.revision))||!unchanged||!e){quick.state="FAILED";return "STALE";}
+     const matched=quick.manual?nativeDraftMatches(e,quick.text):draft(e)===quick.text;
+     if(!matched){
+       if(quick.manual&&quick.insertionPending)return "WAIT_INSERT";
+       quick.state="FAILED";return "STALE";
+     }
+     quick.insertionPending=false;
      const button=sendButton(e);
      if(!button)return "WAIT_BUTTON";
      quick.state="WAIT";quick.clickedAt=Date.now();
@@ -379,7 +420,7 @@
        if(!manualDestination(quick.url,location.href))return "UNCERTAIN";
        const u=latestUser(),id=userId(u);
        const changed=!!u&&(id? id!==quick.beforeUserId : u!==quick.beforeUser&&userText(u)!==quick.beforeUserText);
-       if(changed&&userText(u)===quick.text){quick.state="SENT";return "SENT";}
+       if(changed&&nativeDraftMatches(messageBody(u)||u,quick.text)){quick.state="SENT";return "SENT";}
        // ChatGPT may virtualize or format the user message so exact DOM text
        // is unavailable. Accept the same busy + empty composer evidence as
        // the working quick-send path, but not if a different new user turn

@@ -578,7 +578,8 @@ class BrowserService:Service() {
                     evaluate("window.__floatingQuickCommit("+arg+")"){state->
                         when {
                             state=="WAIT"->root.postDelayed(confirm,300)
-                            state=="WAIT_BUTTON"&&SystemClock.elapsedRealtime()-started<2500L->root.postDelayed(this,150)
+                            state in setOf("WAIT_BUTTON","WAIT_INSERT")&&SystemClock.elapsedRealtime()-started<2500L->root.postDelayed(this,150)
+                            state=="WAIT_INSERT"->finish(tr("Web alanındaki metin doğrulanamadı. Taslağı kontrol et; otomatik tekrar yapılmadı.","Web composer text could not be verified. Check the draft; no automatic retry."))
                             else->finish(tr("Gönder düğmesi hazır değil. Taslak sohbet içinde kalmış olabilir.","Send button is not ready. The draft may remain in the chat."))
                         }
                     }
