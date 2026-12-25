@@ -92,6 +92,7 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
    if(s.includes("prompt-textarea"))return [editor];
    return [];
  },execCommand(cmd,ui,text){if(cmd!=="insertText")return false;insertions++;editor.innerText=boundary===null?text:boundary?text+editor.innerText:editor.innerText+text;boundary=null;
+   if(insertMode==="hook-paragraphs"){const lines=editor.innerText.split("\n");editor.nodeType=1;editor.childNodes=lines.map(line=>({nodeType:1,tagName:"P",childNodes:line?[{nodeType:3,nodeValue:line}]:[{nodeType:1,tagName:"BR",childNodes:[]}]}));editor.innerText=lines.join("\n\n");return false;}
    if(insertMode==="paragraphs"){const lines=text.split("\n");editor.nodeType=1;editor.childNodes=lines.map(line=>({nodeType:1,tagName:"P",childNodes:line?[{nodeType:3,nodeValue:line}]:[{nodeType:1,tagName:"BR",childNodes:[]}]}));editor.innerText=lines.join("\n\n");}
    if(insertMode==="false-but-inserted")return false;
    if(insertMode==="settles-later"){editor.innerText="Pending";timers.set(++id,{fn:()=>{editor.innerText=text},at:time+200});}
@@ -499,4 +500,26 @@ test("native insertion checks actual text if execCommand reports false after ins
  assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
  assert.equal(f.w.__floatingQuickStatus("one"),"SENT");
  assert.deepEqual(f.counts(),{clicks:1,insertions:1});
+});
+
+test("web multiline hook replays once after paragraph rendering and delayed button readiness",()=>{
+ const f=sendFixture("idle");f.setInsertMode("hook-paragraphs");
+ const plan={scope:"chatgpt.com/c/1",prefix:"[KURAL] Asıl isteği çöz.\n\n",suffix:""};
+ f.w.__floatingSetPromptHook(plan);f.editor.innerText="Deneme";
+ assert.equal(f.click(),true);assert.equal(f.counts().insertions,1);
+ f.setButton(false);f.advance(40);assert.equal(f.counts().clicks,0);
+ f.w.__floatingSetPromptHook(plan); // identical refresh must not cancel intent
+ f.advance(300);assert.equal(f.counts().clicks,0);
+ f.setButton(true);f.advance(150);
+ assert.equal(f.counts().clicks,1);assert.equal(f.counts().insertions,1);
+ assert.match(f.user.innerText,/^\[KURAL\] Asıl isteği çöz\.\n+Deneme$/);
+ f.advance(3000);assert.equal(f.counts().clicks,1);
+});
+test("web hook never replays after bounded readiness timeout",()=>{
+ const f=sendFixture("idle");
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/c/1",prefix:"Before ",suffix:""});
+ f.editor.innerText="Message";f.click();f.setButton(false);f.advance(3000);
+ f.setButton(true);f.advance(3000);assert.equal(f.counts().clicks,0);
+ assert.equal(f.editor.innerText,"Before Message");
+ f.click();assert.equal(f.counts().clicks,1);assert.equal(f.counts().insertions,1);
 });
