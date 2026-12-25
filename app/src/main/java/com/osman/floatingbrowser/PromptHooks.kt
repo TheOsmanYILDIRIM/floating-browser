@@ -21,10 +21,15 @@ internal enum class PromptAction { INSERT, PREFIX, REPLACE }
 internal data class PromptNode(val id:String,val name:String,val body:String)
 internal object PromptHookEngine{
     val keys=setOf("input","selected_text","clipboard","app","date")
+    private val tokens=Regex("\\{(input|selected_text|clipboard|app|date)\\}")
     // Apache Commons Text: map-only lookup. No interpolator, nested lookup,
     // shell, network, system properties or expansion of user-provided values.
     fun render(template:String,variables:Map<String,String>):String{
+        require(template.length<=8000){"Template too long"}
         val values=keys.associateWith{variables[it].orEmpty()}
+        var size=template.length.toLong()
+        for(match in tokens.findAll(template))size+=values.getValue(match.groupValues[1]).length-match.value.length
+        require(size<=NativeChatInput.MAX_TEXT){"Expanded template too long"}
         return StringSubstitutor(values,"{","}",'\u0000')
             .setEnableSubstitutionInVariables(false)
             .setDisableSubstitutionInValues(true)
@@ -45,7 +50,11 @@ internal object PromptHooks{
     private val activeIds=mutableStateMapOf<String,String>()
     private var loaded=false
     private fun prefs(c:Context)=c.getSharedPreferences("prompt_hooks_v1",0)
-    fun scope(url:String)=recentChatKey(url)
+    fun scope(url:String):String?{
+        if(recentChatKey(url)==null)return null
+        val uri=java.net.URI(url)
+        return uri.host+uri.rawPath.trimEnd('/')
+    }
     fun active(url:String):PromptNode?{
         val id=scope(url)?.let{activeIds[it]}?:return null
         return nodes.firstOrNull{it.id==id&&PromptHookEngine.hookAllowed(it.body)}
@@ -126,7 +135,7 @@ internal object PromptHooks{
                     Text(current.body,fontSize=13.sp)
                     if(deleting)Text(tr("Bu şablon silinsin mi?","Delete this template?"),color=Accent)
                     else{
-                        val preview=PromptHookEngine.wrap(current.body,draft,previewVariables())
+                        val preview=runCatching{PromptHookEngine.wrap(current.body,draft,previewVariables())}.getOrElse{tr("Şablon çok uzun.","Template is too long.")}
                         Text(tr("Hook önizleme","Hook preview"),color=Accent,fontSize=12.sp)
                         Text(preview.take(4000),fontSize=12.sp,color=Muted)
                         if(current.body.contains("{clipboard}"))Text(tr("Pano yalnız Ekle/Başa/Değiştir işlemlerinde okunur. Otomatik hook için kullanılamaz.","Clipboard is read only for explicit Insert/Prefix/Replace. Not available in automatic hooks."),fontSize=11.sp,color=Muted)

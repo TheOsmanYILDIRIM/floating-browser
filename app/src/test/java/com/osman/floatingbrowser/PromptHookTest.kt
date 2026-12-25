@@ -13,9 +13,14 @@ class PromptHookTest{
         assertFalse(PromptHookEngine.hookAllowed("Read {clipboard}"))
         assertTrue(PromptHookEngine.hookAllowed("Read {input}"))
     }
+    @Test fun expandedTemplateCannotExceedMessageBudget(){
+        assertTrue(runCatching{PromptHookEngine.render("{input}".repeat(100),mapOf("input" to "x".repeat(1000)))}.isFailure)
+    }
     @Test fun hookScopeDoesNotCrossConversation(){
         assertNotEquals(PromptHooks.scope("https://chatgpt.com/c/one"),PromptHooks.scope("https://chatgpt.com/c/two"))
         assertNull(PromptHooks.scope("https://chatgpt.com/"))
         assertNull(PromptHooks.scope("https://example.com/c/one"))
+        assertNotEquals(PromptHooks.scope("https://chatgpt.com/g/project-a/c/one"),PromptHooks.scope("https://chatgpt.com/g/project-b/c/one"))
+        assertEquals(PromptHooks.scope("https://chatgpt.com/c/one"),PromptHooks.scope("https://chatgpt.com/c/one/?x=1"))
     }
 }

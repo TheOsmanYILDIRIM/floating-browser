@@ -607,7 +607,9 @@ class BrowserService:Service() {
             val raw=nativeDraft.text.trim()
             if(raw.isEmpty())return
             val hook=PromptHooks.active(url)
-            val message=if(hook==null)raw else PromptHookEngine.wrap(hook.body,raw,promptVariables(false)).trim()
+            val message=runCatching{if(hook==null)raw else PromptHookEngine.wrap(hook.body,raw,promptVariables(false)).trim()}.getOrElse{
+                nativeNotice=tr("Hook ile mesaj çok uzun veya geçersiz.","Message with hook is too long or invalid.");return
+            }
             if(message.length>NativeChatInput.MAX_TEXT){nativeNotice=tr("Hook ile mesaj çok uzun.","Message with hook is too long.");return}
             if(!attached||rendererUnresponsive||nativeSending||quickSending||SmartLoops.blocksManual(s.id)||
                 !NativeChatInput.allowed(url)||nativeDraftUrl!=url||message.isBlank()||message.length>NativeChatInput.MAX_TEXT)return
@@ -641,14 +643,16 @@ class BrowserService:Service() {
             if(!attached||web.url!=expectedUrl||s.url!=expectedUrl||nativeSending||
                 (nativeDraft.text.isNotEmpty()&&nativeDraftUrl!=expectedUrl))return
             val vars=promptVariables(template.body.contains("{clipboard}"))
-            val text=PromptHookEngine.render(template.body,vars)
+            val text=runCatching{if(action==PromptAction.PREFIX)PromptHookEngine.wrap(template.body,nativeDraft.text,vars) else PromptHookEngine.render(template.body,vars)}.getOrElse{
+                Toast.makeText(this@BrowserService,tr("Şablon çok uzun veya geçersiz.","Template is too long or invalid."),Toast.LENGTH_SHORT).show();return
+            }
             val old=nativeDraft.text
             val selection=nativeDraft.selection
             val from=minOf(selection.start,selection.end).coerceIn(0,old.length)
             val to=maxOf(selection.start,selection.end).coerceIn(from,old.length)
             val (next,cursor)=when(action){
                 PromptAction.INSERT->Pair(old.replaceRange(from,to,text),from+text.length)
-                PromptAction.PREFIX->Pair(PromptHookEngine.wrap(template.body,old,vars),0)
+                PromptAction.PREFIX->Pair(text,text.length)
                 PromptAction.REPLACE->if(from!=to)Pair(old.replaceRange(from,to,text),from+text.length)else Pair(text,text.length)
             }
             if(next.length>NativeChatInput.MAX_TEXT){Toast.makeText(this@BrowserService,tr("Şablon çok uzun.","Template is too long."),Toast.LENGTH_SHORT).show();return}
