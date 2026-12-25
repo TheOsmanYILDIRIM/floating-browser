@@ -461,6 +461,9 @@ class BrowserService:Service() {
             private set
         private var readRevision=-1
         private var readUrl=""
+        private val agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
+        private val consumedAgentTurns=mutableSetOf<String>()
+        private fun agentSuffix()="\n\n"+AgentLoopProtocol.capability(agentCapabilityKey)
         private var quickSending by mutableStateOf(false)
         private var nativeDraft by mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
         private var nativeDraftUrl by mutableStateOf("")
@@ -496,7 +499,7 @@ class BrowserService:Service() {
             if(revision<=0||readRevision==revision&&readUrl==url)return
             readRevision=revision;readUrl=url
             val v=web;val epoch=pageEpoch
-            v.evaluateJavascript("typeof window.__floatingReadReply==='function'?window.__floatingReadReply():null"){raw->
+            v.evaluateJavascript("typeof window.__floatingReadReply==='function'?window.__floatingReadReply("+JSONObject.quote(agentCapabilityKey)+"):null"){raw->
                 if(!attached||v!==web||pageEpoch!=epoch||v.url!=url||s.phase!=Phase.READY)return@evaluateJavascript
                 val reply=runCatching{
                     val o=JSONObject(raw?:"null")
@@ -507,8 +510,12 @@ class BrowserService:Service() {
                             (0 until minOf(a?.length()?:0,12)).map{a!!.optString(it).take(160)},o.optString("userMessageId").take(128))
                     }
                 }.getOrNull()
-                if(reply==null||reply.text.isBlank()){if(SmartLoops.watchesReply(s.id))readRevision=-1;return@evaluateJavascript}
+                if(reply==null||reply.text.isBlank()){if(NativeChatInput.allowed(url)||SmartLoops.watchesReply(s.id))readRevision=-1;return@evaluateJavascript}
                 completedReply=reply
+                val grant=runCatching{JSONObject(raw?:"null").optBoolean("agentGrant")}.getOrDefault(false)
+                if(grant&&reply.userMessageId.isNotBlank()&&consumedAgentTurns.size<10000&&consumedAgentTurns.add(url+"|"+reply.userMessageId)){
+                    SmartLoops.startFromReply(s,reply,agentCapabilityKey)
+                }
                 if(SmartLoops.watchesReply(s.id))tickLoop(revision,url)
                 else if(s.mode==Mode.MINI&&ReplySettings.value.mode==ReplyMode.POPUP)showReplyPopup(s.id,reply,true)
             }
@@ -607,8 +614,7 @@ class BrowserService:Service() {
             val url=web.url.orEmpty()
             val raw=nativeDraft.text.trim()
             if(raw.isEmpty())return
-            val hook=PromptHooks.active(url)
-            val message=runCatching{if(hook==null)raw else PromptHookEngine.plan(hook.body,url).apply(raw)}.getOrElse{
+            val message=runCatching{PromptHooks.plan(url,agentSuffix()).apply(raw)}.getOrElse{
                 nativeNotice=tr("Hook ile mesaj çok uzun veya geçersiz.","Message with hook is too long or invalid.");return
             }
             if(message.length>NativeChatInput.MAX_TEXT){nativeNotice=tr("Hook ile mesaj çok uzun.","Message with hook is too long.");return}
@@ -631,9 +637,8 @@ class BrowserService:Service() {
             val url=v.url.orEmpty()
             val scope=PromptHooks.scope(url)?:return
             if(!attached||rendererUnresponsive)return
-            val hook=PromptHooks.active(url)
-            val plan=runCatching{hook?.let{PromptHookEngine.plan(it.body,url)}}.getOrNull()
-            val config=JSONObject().put("scope",scope).put("prefix",plan?.prefix.orEmpty()).put("suffix",plan?.suffix.orEmpty()).toString()
+            val plan=runCatching{PromptHooks.plan(url,agentSuffix())}.getOrElse{return}
+            val config=JSONObject().put("scope",scope).put("prefix",plan.prefix).put("suffix",plan.suffix).toString()
             if(!force&&config==lastPromptConfig)return
             lastPromptConfig=config
             val epoch=pageEpoch
@@ -710,15 +715,15 @@ class BrowserService:Service() {
                                 inner()
                             }
                         })
-                    Box(Modifier.size(36.dp,44.dp).clickable(enabled=!nativeSending,onClickLabel=tr("Prompt araçları","Prompt tools")){openPromptHooks()},contentAlignment=Alignment.Center){Text("✦",color=if(PromptHooks.active(s.url)!=null)Accent else Muted,fontSize=20.sp)}
+                    Box(Modifier.size(36.dp,44.dp).clickable(enabled=!nativeSending,onClickLabel=tr("Prompt araçları","Prompt tools")){openPromptHooks()},contentAlignment=Alignment.Center){Text("✦",color=if(PromptHooks.displayName(s.url)!=null)Accent else Muted,fontSize=20.sp)}
                     Button(onClick={sendNative()},enabled=!blocked&&!mismatch&&!nativeSending&&nativeDraft.text.isNotBlank(),contentPadding=PaddingValues(0.dp),modifier=Modifier.size(44.dp)){
                         Text(if(nativeSending)"…" else "↑",fontSize=20.sp,modifier=Modifier.semantics{contentDescription=tr("Mesaj gönder","Send message")})
                     }
                 }
-                if(!mismatch)PromptHooks.active(s.url)?.let{hook->
+                if(!mismatch)PromptHooks.displayName(s.url)?.let{hookName->
                     Row(Modifier.fillMaxWidth().padding(horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
-                        Text("✦ "+hook.name,modifier=Modifier.weight(1f).clickable{openPromptHooks()},color=Accent,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                        TextButton(onClick={PromptHooks.activate(this@BrowserService,s.url,null)},enabled=!nativeSending,contentPadding=PaddingValues(3.dp)){Text(tr("Kapat","Off"),fontSize=11.sp)}
+                        Text("✦ "+hookName,modifier=Modifier.weight(1f).clickable{openPromptHooks()},color=Accent,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        if(PromptHooks.active(s.url)!=null)TextButton(onClick={PromptHooks.activate(this@BrowserService,s.url,null)},enabled=!nativeSending,contentPadding=PaddingValues(3.dp)){Text(tr("Yerel kapat","Local off"),fontSize=11.sp)}
                     }
                 }
                 if(mismatch){
@@ -976,7 +981,7 @@ class BrowserService:Service() {
                                     if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService);PageLibrary.updateTitle(this@BrowserService,url.orEmpty(),s.title)}
                                     val phase=Phase.valueOf(o.getString("phase"))
                                     if(!quickSending)applyPhase(phase)
-                                    if(phase==Phase.READY&&!quickSending&&(ReplySettings.value.mode==ReplyMode.POPUP||SmartLoops.watchesReply(s.id)))
+                                    if(phase==Phase.READY&&!quickSending&&(ReplySettings.value.mode==ReplyMode.POPUP||SmartLoops.watchesReply(s.id)||NativeChatInput.allowed(url.orEmpty())))
                                         readCompletedReply(o.optInt("revision"),url.orEmpty())
                                     if(!quickSending)tickLoop(o.optInt("revision"),url.orEmpty())
                                 }
@@ -1275,7 +1280,7 @@ class BrowserService:Service() {
                             val ack=o.optString("ack")
                             if(ack.isNotBlank())reply.postMessage(ack+"|"+if(ok)"1" else "0")
                         }else if(kind=="prompt-hook-error"){
-                            if(chatHost(origin.host)&&s.mode!=Mode.MINI&&o.optString("url")==view.url&&PromptHooks.active(view.url.orEmpty())!=null)
+                            if(chatHost(origin.host)&&s.mode!=Mode.MINI&&o.optString("url")==view.url&&NativeChatInput.allowed(view.url.orEmpty()))
                                 Toast.makeText(this@BrowserService,tr("Hook eklenemedi; mesaj gönderilmedi. Taslağı kontrol et veya Hook’u kapat.","Could not apply hook; message was not sent. Check the draft or turn off the hook."),Toast.LENGTH_LONG).show()
                         }else if(o.optString("kind")=="media-error"){
                             val code=o.optString("code")
@@ -2010,7 +2015,7 @@ class BrowserService:Service() {
                                     MenuTiles(ui("Oturumlar"),{showManager(true,0)},ui("Ayarlar"),{showManager(true,1)})
                                 }
                                 BrowserMenuSection.CHAT->{
-                                    MenuRow(tr("Prompt ve Hook araçları","Prompt and hook tools"),onClick={openPromptHooks()},arrow=true,detail=PromptHooks.active(s.url)?.name)
+                                    MenuRow(tr("Prompt ve Hook araçları","Prompt and hook tools"),onClick={openPromptHooks()},arrow=true,detail=PromptHooks.displayName(s.url))
                                     MenuRow("Compact",onClick={close();openChatCompact()},detail=tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),arrow=true)
                                     MenuRow(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),onClick={close();nativeEnabled=!nativeEnabled;closeNativeComposer()})
                                     MenuRow(tr("Sohbet ara","Search chats"),onClick={close();openChatSearch()})
