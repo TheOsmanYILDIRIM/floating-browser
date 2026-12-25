@@ -212,7 +212,7 @@ class BrowserService:Service() {
         selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
+    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.agentSettingChanged={windows.values.toList().forEach{it.refreshAgentSetting()}};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -314,7 +314,7 @@ class BrowserService:Service() {
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
-    override fun onDestroy(){shuttingDown=true;PromptHooks.changed=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();RecentChatCache.clear();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){shuttingDown=true;PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();RecentChatCache.clear();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -461,9 +461,15 @@ class BrowserService:Service() {
             private set
         private var readRevision=-1
         private var readUrl=""
-        private val agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
+        private var agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
         private val consumedAgentTurns=mutableSetOf<String>()
-        private fun agentSuffix()="\n\n"+AgentLoopProtocol.capability(agentCapabilityKey)
+        private fun agentSuffix()=if(SmartLoops.agentEnabled)"\n\n"+AgentLoopProtocol.capability(agentCapabilityKey) else ""
+        fun refreshAgentSetting(){
+            // Old grants must not become valid again when re-enabled.
+            agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
+            consumedAgentTurns.clear()
+            syncPromptHook(true)
+        }
         private var quickSending by mutableStateOf(false)
         private var nativeDraft by mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
         private var nativeDraftUrl by mutableStateOf("")
@@ -499,7 +505,8 @@ class BrowserService:Service() {
             if(revision<=0||readRevision==revision&&readUrl==url)return
             readRevision=revision;readUrl=url
             val v=web;val epoch=pageEpoch
-            v.evaluateJavascript("typeof window.__floatingReadReply==='function'?window.__floatingReadReply("+JSONObject.quote(agentCapabilityKey)+"):null"){raw->
+            val grantKey=if(SmartLoops.agentEnabled)agentCapabilityKey else ""
+            v.evaluateJavascript("typeof window.__floatingReadReply==='function'?window.__floatingReadReply("+JSONObject.quote(grantKey)+"):null"){raw->
                 if(!attached||v!==web||pageEpoch!=epoch||v.url!=url||s.phase!=Phase.READY)return@evaluateJavascript
                 val reply=runCatching{
                     val o=JSONObject(raw?:"null")
@@ -510,11 +517,11 @@ class BrowserService:Service() {
                             (0 until minOf(a?.length()?:0,12)).map{a!!.optString(it).take(160)},o.optString("userMessageId").take(128))
                     }
                 }.getOrNull()
-                if(reply==null||reply.text.isBlank()){if(NativeChatInput.allowed(url)||SmartLoops.watchesReply(s.id))readRevision=-1;return@evaluateJavascript}
+                if(reply==null||reply.text.isBlank()){if(SmartLoops.agentEnabled&&NativeChatInput.allowed(url)||SmartLoops.watchesReply(s.id))readRevision=-1;return@evaluateJavascript}
                 completedReply=reply
                 val grant=runCatching{JSONObject(raw?:"null").optBoolean("agentGrant")}.getOrDefault(false)
-                if(grant&&reply.userMessageId.isNotBlank()&&consumedAgentTurns.size<10000&&consumedAgentTurns.add(url+"|"+reply.userMessageId)){
-                    SmartLoops.startFromReply(s,reply,agentCapabilityKey)
+                if(SmartLoops.agentEnabled&&grantKey==agentCapabilityKey&&grant&&reply.userMessageId.isNotBlank()&&consumedAgentTurns.size<10000&&consumedAgentTurns.add(url+"|"+reply.userMessageId)){
+                    SmartLoops.startFromReply(s,reply,grantKey)
                 }
                 if(SmartLoops.watchesReply(s.id))tickLoop(revision,url)
                 else if(s.mode==Mode.MINI&&ReplySettings.value.mode==ReplyMode.POPUP)showReplyPopup(s.id,reply,true)
@@ -981,7 +988,7 @@ class BrowserService:Service() {
                                     if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService);PageLibrary.updateTitle(this@BrowserService,url.orEmpty(),s.title)}
                                     val phase=Phase.valueOf(o.getString("phase"))
                                     if(!quickSending)applyPhase(phase)
-                                    if(phase==Phase.READY&&!quickSending&&(ReplySettings.value.mode==ReplyMode.POPUP||SmartLoops.watchesReply(s.id)||NativeChatInput.allowed(url.orEmpty())))
+                                    if(phase==Phase.READY&&!quickSending&&(ReplySettings.value.mode==ReplyMode.POPUP||SmartLoops.watchesReply(s.id)||SmartLoops.agentEnabled&&NativeChatInput.allowed(url.orEmpty())))
                                         readCompletedReply(o.optInt("revision"),url.orEmpty())
                                     if(!quickSending)tickLoop(o.optInt("revision"),url.orEmpty())
                                 }
