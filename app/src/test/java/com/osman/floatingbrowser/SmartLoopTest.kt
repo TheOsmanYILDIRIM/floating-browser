@@ -49,6 +49,42 @@ class SmartLoopTest{
         assertEquals(LoopStatus.DONE,loopDecision(sent,23000,Phase.READY,reply(2,"[FB_AGENT:"+k+":1:DONE]")).run.status)
         assertEquals(LoopStatus.PAUSED,loopDecision(sent,23000,Phase.ACTION,null).run.status)
     }
+    @Test fun needUserResumesSameKeyAndStepOnlyWithNewAnswer(){
+        val k="0123456789abcdef0123456789abcdef"
+        val r=run().copy(agentKey=k,count=1,seen=1,sent=1,deadline=120000)
+        val need=reply(2,"[FB_AGENT:"+k+":1:NEED_USER]").copy(userMessageId="u1")
+        val paused=loopDecision(r,1000,Phase.READY,need).run
+        assertTrue(paused.waitingForUser())
+        val wake=reply(3,"[FB_AGENT:"+k+":1:WAKE:10]").copy(userMessageId="u2")
+        assertEquals(paused,loopDecision(paused,2000,Phase.READY,need).run)
+        assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake.copy(userMessageId="u1")).run)
+        assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake.copy(userMessageId="")).run)
+        assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake.copy(text="[FB_AGENT:"+k+":2:WAKE:10]")).run)
+        val resumed=loopDecision(paused,2000,Phase.READY,wake)
+        assertFalse(resumed.send);assertEquals(LoopStatus.RUNNING,resumed.run.status)
+        assertEquals(k,resumed.run.agentKey);assertEquals(1,resumed.run.count)
+        assertEquals(12000L,resumed.run.due)
+        assertTrue(loopDecision(resumed.run,12000,Phase.READY,wake).send)
+        val native=loopDecision(paused.copy(agentUserAnswered=true),2000,Phase.READY,wake.copy(userMessageId=""))
+        assertEquals(LoopStatus.RUNNING,native.run.status)
+        val approval=loopDecision(paused,2000,Phase.ACTION,null).run
+        assertFalse(approval.waitingForUser())
+        assertEquals(LoopStatus.PAUSED,loopDecision(approval,3000,Phase.READY,wake).run.status)
+    }
+    @Test fun explicitResumeDoesNotRotateNeedUserKeyOrReplayOldReply(){
+        val k="0123456789abcdef0123456789abcdef"
+        val need=reply(2,"[FB_AGENT:"+k+":1:NEED_USER]")
+        val paused=loopDecision(run().copy(agentKey=k,count=1,seen=1,sent=1,deadline=120000),1000,Phase.READY,need).run
+        val resumed=resumeAfterAgentUser(paused,2000)
+        assertEquals(k,resumed.agentKey);assertEquals(1,resumed.count)
+        assertTrue(resumed.awaitingAgentCommand())
+        assertEquals(resumed,loopDecision(resumed,3000,Phase.READY,need).run)
+        val next=loopDecision(resumed,4000,Phase.READY,reply(3,"[FB_AGENT:"+k+":1:WAKE:10]"))
+        assertEquals(14000L,next.run.due);assertFalse(next.send)
+        assertEquals(LoopStatus.DONE,loopDecision(resumed,4000,Phase.READY,reply(3,"[FB_AGENT:"+k+":1:DONE]")).run.status)
+        assertEquals(LoopStatus.PAUSED,loopDecision(resumed,4000,Phase.READY,reply(3,"[FB_AGENT:"+k+":1:NEED_USER]")).run.status)
+        assertEquals(LoopStatus.STOPPED,loopDecision(paused,120000,Phase.READY,null).run.status)
+    }
     @Test fun agentBudgetDoesNotMisreportTaskCompletion(){
         val k="0123456789abcdef0123456789abcdef"
         val r=run().copy(agentKey=k,count=2,pending=true,sent=1,seen=1,deadline=120000)

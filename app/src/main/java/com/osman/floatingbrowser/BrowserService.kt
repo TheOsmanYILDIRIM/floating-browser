@@ -504,12 +504,12 @@ class BrowserService:Service() {
                     else {
                         val a=o.optJSONArray("attachments")
                         CompletedReply(url,revision,o.getString("text").take(32000),o.optBoolean("truncated"),
-                            (0 until minOf(a?.length()?:0,12)).map{a!!.optString(it).take(160)})
+                            (0 until minOf(a?.length()?:0,12)).map{a!!.optString(it).take(160)},o.optString("userMessageId").take(128))
                     }
                 }.getOrNull()
-                if(reply==null||reply.text.isBlank()){if(SmartLoops.active(s.id))readRevision=-1;return@evaluateJavascript}
+                if(reply==null||reply.text.isBlank()){if(SmartLoops.watchesReply(s.id))readRevision=-1;return@evaluateJavascript}
                 completedReply=reply
-                if(SmartLoops.active(s.id))tickLoop(revision,url)
+                if(SmartLoops.watchesReply(s.id))tickLoop(revision,url)
                 else if(s.mode==Mode.MINI&&ReplySettings.value.mode==ReplyMode.POPUP)showReplyPopup(s.id,reply,true)
             }
         }
@@ -607,11 +607,13 @@ class BrowserService:Service() {
             val message=nativeDraft.text.trim()
             if(!attached||rendererUnresponsive||nativeSending||quickSending||SmartLoops.blocksManual(s.id)||
                 !NativeChatInput.allowed(url)||nativeDraftUrl!=url||message.isBlank()||message.length>NativeChatInput.MAX_TEXT)return
+            val waitingAgent=SmartLoops.visibleRun(s)?.takeIf{it.waitingForUser()}?.token
             nativeSending=true;nativeNotice=""
             (overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)
             sendPreparedMessage(url,message,null,{attached&&nativeSending&&!SmartLoops.blocksManual(s.id)}){error->
                 nativeSending=false
                 if(error.isEmpty()){
+                    if(waitingAgent!=null)SmartLoops.userAnswered(s.id,url,waitingAgent)
                     nativeDraft=androidx.compose.ui.text.input.TextFieldValue("");nativeDraftUrl="";nativeNotice="";closeNativeComposer()
                 }else {nativeNotice=error;if(!nativeOpen&&attached)Toast.makeText(this@BrowserService,error,Toast.LENGTH_LONG).show()}
             }
@@ -907,7 +909,7 @@ class BrowserService:Service() {
                                     if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService);PageLibrary.updateTitle(this@BrowserService,url.orEmpty(),s.title)}
                                     val phase=Phase.valueOf(o.getString("phase"))
                                     if(!quickSending)applyPhase(phase)
-                                    if(phase==Phase.READY&&!quickSending&&(ReplySettings.value.mode==ReplyMode.POPUP||SmartLoops.active(s.id)))
+                                    if(phase==Phase.READY&&!quickSending&&(ReplySettings.value.mode==ReplyMode.POPUP||SmartLoops.watchesReply(s.id)))
                                         readCompletedReply(o.optInt("revision"),url.orEmpty())
                                     if(!quickSending)tickLoop(o.optInt("revision"),url.orEmpty())
                                 }

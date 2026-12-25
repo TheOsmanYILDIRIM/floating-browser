@@ -68,3 +68,5 @@ AI-managed Smart Loop is separate from manual templates. Enable it in a specific
 Hold any saved Smart Loop template (or tap its three-dot menu) to edit, duplicate, copy JSON, copy the AI edit prompt, or delete. Editing and deletion work directly in the floating panel, without opening the main app; deletion requires confirmation and running tasks retain their original configuration.
 
 The hamburger menu now draws inside the existing floating window, with a compact main page and separate chat, page and workspace sections. It uses a bounded scroll area, a persistent close control, and does not resize the WebView or open a separate system popup.
+
+After NEED_USER, the same run key and step remain valid. A confirmed native user send or a new stable web user-turn ID followed by a fresh matching assistant command can continue that task. If user-turn evidence is unavailable, Resume explicitly re-arms the same key and waits for a newer matching reply; no old command is replayed. Other pauses still require explicit resume and may require a new setup prompt. Platform approvals, errors, navigation and budgets remain guarded.

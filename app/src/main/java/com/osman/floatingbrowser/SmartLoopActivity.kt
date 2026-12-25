@@ -95,6 +95,7 @@ internal fun loopGlyph(status:LoopStatus)=when(status){
 private fun runNote(note:String)=when(note){
     "Time limit"->tr("Süre doldu","Time limit reached")
     "Agent waiting for setup"->tr("AI kurulum mesajı ve yanıtı bekleniyor","Waiting for AI setup message and reply")
+    "Agent waiting for user reply"->tr("Aynı anahtarla yeni AI yanıtı bekleniyor","Waiting for a new AI reply with the same key")
     "Agent wake scheduled"->tr("AI uyanma planlandı","AI wake scheduled")
     "Agent command missing or invalid"->tr("AI komutu eksik veya geçersiz","AI command missing or invalid")
     "Agent needs user"->tr("AI kullanıcı bilgisi/onayı bekliyor","AI needs user input or approval")
@@ -117,6 +118,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     r.status!=LoopStatus.RUNNING->runStatus(r)
     r.pending->tr("Gönderiliyor…","Sending…")
     r.note=="Agent waiting for setup"->tr("Kurulum bekleniyor","Waiting for setup")
+    r.note=="Agent waiting for user reply"->tr("Yeni yanıt bekleniyor","Waiting for new reply")
     now>=r.deadline->tr("Süre doluyor","Time limit")
     phase!=Phase.READY||r.seen<0||r.seen<=r.sent->tr("Yanıt bekleniyor","Waiting for reply")
     else->tr("Sonraki: ","Next: ")+((r.due-now).coerceAtLeast(0)+999)/1000+"s"
@@ -170,16 +172,18 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
             Text(run.spec.name,fontWeight=FontWeight.SemiBold)
             Text(loopGlyph(run.status)+" "+runStatus(run)+" · "+run.count+"/"+run.spec.maxRuns+" · "+timing(run,session?.phase?:Phase.UNKNOWN,clock),fontSize=12.sp,color=loopColor(run.status))
             if(run.note.isNotBlank())Text(runNote(run.note),fontSize=12.sp,color=Muted)
+            if(run.waitingForUser())Text(tr("Gereken bilgiyi sohbette yanıtla. Otomatik devam algılanmazsa Sürdür’e dokun.","Answer in the chat. If automatic continuation is not detected, tap Resume."),fontSize=11.sp,color=Muted)
             Row(Modifier.horizontalScroll(rememberScrollState())){
                 if(run.status==LoopStatus.RUNNING)TextButton(onClick={SmartLoops.pause(id)}){Text(tr("Duraklat","Pause"))}
                 if(run.status==LoopStatus.PAUSED)TextButton(enabled=session!=null&&!run.pending,onClick={
                     if(session==null||!SmartLoops.resume(session))onNotice(tr("Süre doldu veya sohbet değişti.","Expired or chat changed."))
+                    else if(run.waitingForUser())onNotice(tr("Aynı anahtarla devam ediliyor. Gereken bilgiyi sohbette yanıtla.","Continuing with the same key. Answer the request in the chat."))
                     else if(run.agentKey.isNotEmpty()){
                         SmartLoops.agentPrompt(session)?.let{copyLoop(context,it)}
                         onNotice(tr("Yeni prompt kopyalandı; gereken bilgiyle birlikte sohbete gönder.","New prompt copied; send it with the required information."))
                     }
                 }){Text(tr("Sürdür","Resume"))}
-                if(run.agentKey.isNotEmpty()&&run.note=="Agent waiting for setup"&&session!=null)TextButton(onClick={SmartLoops.agentPrompt(session)?.let{copyLoop(context,it)}}){Text(tr("Promptu kopyala","Copy prompt"))}
+                if(run.awaitingAgentCommand()&&session!=null)TextButton(onClick={SmartLoops.agentPrompt(session)?.let{copyLoop(context,it)}}){Text(tr("Promptu kopyala","Copy prompt"))}
                 if(run.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED))TextButton(onClick={SmartLoops.stop(id)}){Text(tr("Durdur","Stop"),color=Color(0xFFFFA0A7))}
             }
         }

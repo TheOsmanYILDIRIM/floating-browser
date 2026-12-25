@@ -141,7 +141,9 @@
      const body=messageBody(e);
      const text=(body.innerText||body.textContent||"").trim();
      if(!text)return null;
-     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name)};
+     const user=latestUser();
+     const userMessageId=String(user?.getAttribute?.("data-message-id")||"").slice(0,128);
+     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId};
    };
    window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
      scan();

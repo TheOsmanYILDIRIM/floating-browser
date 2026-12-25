@@ -58,7 +58,7 @@ object ReplySettings{
         AutomationSettings.save(c,AutomationSettings.value.copy(expandOnReady=value.mode==ReplyMode.EXPAND))
     }
 }
-data class CompletedReply(val url:String,val revision:Int,val text:String,val truncated:Boolean,val attachments:List<String> = emptyList())
+data class CompletedReply(val url:String,val revision:Int,val text:String,val truncated:Boolean,val attachments:List<String> = emptyList(),val userMessageId:String="")
 @Composable internal fun ReplyControls(c:Context){
     val p=ReplySettings.value
     Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp)){
