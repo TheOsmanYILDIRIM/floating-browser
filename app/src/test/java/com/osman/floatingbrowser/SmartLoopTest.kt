@@ -32,6 +32,24 @@ class SmartLoopTest{
         assertTrue(AgentLoopProtocol.prompt(k,3,120000,2).contains("Şu anki adım numarası 2"))
         assertTrue(AgentLoopProtocol.wakeMessage(k,2).startsWith("[FB_WAKE:"+k+":2]"))
     }
+    @Test fun automaticStartRequiresOneExactFinalCommandAndValidDelay(){
+        val k="0123456789abcdef0123456789abcdef"
+        val start="[FB_START:"+k+":WAKE:10]"
+        assertEquals(10L,AgentLoopProtocol.parseStart("Working\n"+start,k)?.seconds)
+        assertNull(AgentLoopProtocol.parseStart(start,"ffffffffffffffffffffffffffffffff"))
+        assertNull(AgentLoopProtocol.parseStart(start+"\nOther text",k))
+        assertNull(AgentLoopProtocol.parseStart(start+"\n"+start,k))
+        assertNull(AgentLoopProtocol.parseStart(start.replace("10]","9]"),k))
+        assertNull(AgentLoopProtocol.parseStart("[FB_AGENT:"+k+":0:WAKE:10]",k))
+        assertTrue(AgentLoopProtocol.capability(k).startsWith("[FB_CAP:"+k+"]"))
+    }
+    @Test fun aiStopIsNotTaskCompletion(){
+        val k="0123456789abcdef0123456789abcdef"
+        val r=run().copy(agentKey=k,deadline=120000)
+        val d=loopDecision(r,1000,Phase.READY,reply(1,"[FB_AGENT:"+k+":0:STOP]"))
+        assertEquals(LoopStatus.STOPPED,d.run.status)
+        assertFalse(d.send)
+    }
     @Test fun agentWakeSchedulesOnceAndStopsOnMissingOrUserCommand(){
         val k="0123456789abcdef0123456789abcdef"
         val r=run().copy(agentKey=k,deadline=120000)
