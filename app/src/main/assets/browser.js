@@ -134,7 +134,7 @@
      }
      return items;
    }
-   window.__floatingReadReply=()=>{
+   window.__floatingReadReply=(agentKey="")=>{
      scan();
      const e=latestMessage(),ev=responseEvidence();
      if(last!=="READY"||!completedSignature||ev.signature!==completedSignature||role(e)!=="assistant")return null;
@@ -143,7 +143,8 @@
      if(!text)return null;
      const user=latestUser();
      const userMessageId=String(user?.getAttribute?.("data-message-id")||"").slice(0,128);
-     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId};
+     const agentGrant=!!userMessageId&&/^[a-f0-9]{32}$/.test(agentKey)&&userText(user).split(/\r?\n/).some(line=>line.trim()==="[FB_CAP:"+agentKey+"]");
+     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant};
    };
    window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
      scan();
