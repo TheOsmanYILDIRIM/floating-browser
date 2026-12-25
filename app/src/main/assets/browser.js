@@ -204,6 +204,7 @@
    const hookScope=()=>location.hostname+route(location.href);
    window.__floatingSetPromptHook=o=>{
      if(!o||o.scope!==hookScope()||typeof o.prefix!=="string"||typeof o.suffix!=="string"||o.prefix.length+o.suffix.length>16000)return false;
+     if(promptHook?.scope===o.scope&&promptHook.prefix===o.prefix&&promptHook.suffix===o.suffix)return true;
      promptHook=o.prefix||o.suffix?{scope:o.scope,prefix:o.prefix,suffix:o.suffix}:null;
      return true;
    };
@@ -229,7 +230,7 @@
      }catch(_){return false;}
    }
    function prepareHook(e,plan){
-     const raw=String(e.value??e.innerText??e.textContent??"");
+     const raw=String(e.value??editorPlainText(e)??e.innerText??e.textContent??"");
      const pre=raw.trimStart().startsWith(plan.prefix)?"":plan.prefix;
      const suf=raw.trimEnd().endsWith(plan.suffix)?"":plan.suffix;
      const expected=(pre+raw+suf).trim();
@@ -241,12 +242,14 @@
        if(e.tagName==="TEXTAREA"||e.tagName==="INPUT"){start=e.selectionStart;end=e.selectionEnd;}
        else {const sel=window.getSelection();if(sel?.rangeCount&&e.contains?.(sel.anchorNode))saved=sel.getRangeAt(0).cloneRange();}
      }catch(_){}
-     const ok=hookInsert(e,suf,false)&&hookInsert(e,pre,true)&&draft(e)===expected;
+     // execCommand may report false even when Chromium inserted the text.
+     // Verify the actual editor contents, not its return value.
+     hookInsert(e,suf,false);hookInsert(e,pre,true);
      try{
        if(start!==null&&end!==null)e.setSelectionRange(start+pre.length,end+pre.length);
        else if(saved){const sel=window.getSelection();sel.removeAllRanges();sel.addRange(saved);}
      }catch(_){}
-     return ok?{text:expected,changed:true}:null;
+     return {text:expected,changed:true};
    }
    function userHookIntent(ev,kind){
      if(!ev.isTrusted||replayingHook)return;
@@ -262,23 +265,36 @@
      if(!result){stopIntent(ev);hookError();return;}
      // Do not turn a newline into a send. ChatGPT decides what Enter does.
      // Its normal click/submit handlers will see an already prepared draft.
-     if(kind==="key"||!result.changed)return;
+     if(kind==="key"){
+       if(!nativeDraftMatches(e,result.text)){stopIntent(ev);hookError();}
+       return;
+     }
+     if(!result.changed)return;
      stopIntent(ev);
-     const ticket={plan,e,url:location.href,text:result.text};
+     const ticket={plan,e,url:location.href,text:result.text,attempts:0,matched:nativeDraftMatches(e,result.text)};
      hookReplay=ticket;
-     setTimeout(()=>{
+     function replay(){
        if(hookReplay!==ticket)return;
-       hookReplay=null;
-       if(currentHook()!==ticket.plan||location.href!==ticket.url||composer()!==ticket.e||draft(ticket.e)!==ticket.text||
+       const fail=()=>{hookReplay=null;hookError();};
+       if(currentHook()!==ticket.plan||location.href!==ticket.url||composer()!==ticket.e||
            ["BUSY","ACTION","ERROR"].includes(observed().state)||quick?.state==="PREPARED"||quick?.state==="WAIT"){
-         hookError();return;
+         fail();return;
        }
-       const send=sendButton(ticket.e);if(!send){hookError();return;}
-       // One replay of the user's real send intent after editor state settles.
-       // No retry, no automatic sending just because a draft exists.
+       const matched=nativeDraftMatches(ticket.e,ticket.text);
+       // Once verified, a changed draft is a cancellation, not an insertion retry.
+       if(ticket.matched&&!matched){fail();return;}
+       ticket.matched=ticket.matched||matched;
+       const send=matched?sendButton(ticket.e):null;
+       if(!send){
+         if(++ticket.attempts>=17){fail();return;}
+         setTimeout(replay,150);return;
+       }
+       hookReplay=null;
+       // Exactly one click through the same verified control as native Write.
        replayingHook=true;
        try{send.click();}catch(_){hookError();}finally{replayingHook=false;}
-     },40);
+     }
+     setTimeout(replay,40);
    }
    document.addEventListener("click",ev=>userHookIntent(ev,"click"),true);
    document.addEventListener("submit",ev=>userHookIntent(ev,"submit"),true);
