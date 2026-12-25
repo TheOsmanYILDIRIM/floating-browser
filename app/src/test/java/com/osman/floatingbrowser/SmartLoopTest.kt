@@ -32,6 +32,13 @@ class SmartLoopTest{
         assertTrue(AgentLoopProtocol.prompt(k,3,120000,2).contains("Şu anki adım numarası 2"))
         assertTrue(AgentLoopProtocol.wakeMessage(k,2).startsWith("[FB_WAKE:"+k+":2]"))
     }
+    @Test fun globalAgentOffByDefaultRejectsAutomaticStart(){
+        val k="0123456789abcdef0123456789abcdef"
+        val session=Session(start=url)
+        assertFalse(SmartLoops.agentEnabled)
+        assertFalse(SmartLoops.startFromReply(session,reply(1,"[FB_START:"+k+":WAKE:10]").copy(userMessageId="user-1"),k))
+        assertNull(SmartLoops.runs[session.id])
+    }
     @Test fun automaticStartRequiresOneExactFinalCommandAndValidDelay(){
         val k="0123456789abcdef0123456789abcdef"
         val start="[FB_START:"+k+":WAKE:10]"
