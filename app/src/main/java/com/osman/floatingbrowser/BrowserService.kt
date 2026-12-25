@@ -212,7 +212,7 @@ class BrowserService:Service() {
         selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();SmartLoops.load(this);LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
+    override fun onCreate(){super.onCreate();PromptHooks.load(this);SmartLoops.load(this);LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -604,7 +604,11 @@ class BrowserService:Service() {
         }
         private fun sendNative(){
             val url=web.url.orEmpty()
-            val message=nativeDraft.text.trim()
+            val raw=nativeDraft.text.trim()
+            if(raw.isEmpty())return
+            val hook=PromptHooks.active(url)
+            val message=if(hook==null)raw else PromptHookEngine.wrap(hook.body,raw,promptVariables(false)).trim()
+            if(message.length>NativeChatInput.MAX_TEXT){nativeNotice=tr("Hook ile mesaj çok uzun.","Message with hook is too long.");return}
             if(!attached||rendererUnresponsive||nativeSending||quickSending||SmartLoops.blocksManual(s.id)||
                 !NativeChatInput.allowed(url)||nativeDraftUrl!=url||message.isBlank()||message.length>NativeChatInput.MAX_TEXT)return
             val waitingAgent=SmartLoops.visibleRun(s)?.takeIf{it.waitingForUser()}?.token
@@ -617,6 +621,40 @@ class BrowserService:Service() {
                     nativeDraft=androidx.compose.ui.text.input.TextFieldValue("");nativeDraftUrl="";nativeNotice="";closeNativeComposer()
                 }else {nativeNotice=error;if(!nativeOpen&&attached)Toast.makeText(this@BrowserService,error,Toast.LENGTH_LONG).show()}
             }
+        }
+        private fun promptVariables(readClipboard:Boolean):Map<String,String>{
+            val selection=nativeDraft.selection
+            val from=minOf(selection.start,selection.end).coerceIn(0,nativeDraft.text.length)
+            val to=maxOf(selection.start,selection.end).coerceIn(from,nativeDraft.text.length)
+            val clipboard=if(readClipboard)runCatching{
+                val cm=overlayContext.getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.primaryClip?.takeIf{it.itemCount>0}?.getItemAt(0)?.text?.toString()?.take(5000).orEmpty()
+            }.getOrDefault("") else ""
+            return mapOf("input" to nativeDraft.text,"selected_text" to nativeDraft.text.substring(from,to),
+                "clipboard" to clipboard,"app" to Uri.parse(s.url).host.orEmpty(),"date" to java.time.LocalDate.now().toString())
+        }
+        private fun openPromptHooks(){
+            if(!NativeChatInput.allowed(s.url)||nativeSending)return
+            closeNativeComposer();showManager(true,5)
+        }
+        private fun applyPromptNode(template:PromptNode,action:PromptAction,expectedUrl:String){
+            if(!attached||web.url!=expectedUrl||s.url!=expectedUrl||nativeSending||
+                (nativeDraft.text.isNotEmpty()&&nativeDraftUrl!=expectedUrl))return
+            val vars=promptVariables(template.body.contains("{clipboard}"))
+            val text=PromptHookEngine.render(template.body,vars)
+            val old=nativeDraft.text
+            val selection=nativeDraft.selection
+            val from=minOf(selection.start,selection.end).coerceIn(0,old.length)
+            val to=maxOf(selection.start,selection.end).coerceIn(from,old.length)
+            val (next,cursor)=when(action){
+                PromptAction.INSERT->Pair(old.replaceRange(from,to,text),from+text.length)
+                PromptAction.PREFIX->Pair(PromptHookEngine.wrap(template.body,old,vars),0)
+                PromptAction.REPLACE->if(from!=to)Pair(old.replaceRange(from,to,text),from+text.length)else Pair(text,text.length)
+            }
+            if(next.length>NativeChatInput.MAX_TEXT){Toast.makeText(this@BrowserService,tr("Şablon çok uzun.","Template is too long."),Toast.LENGTH_SHORT).show();return}
+            nativeDraft=androidx.compose.ui.text.input.TextFieldValue(next,androidx.compose.ui.text.TextRange(cursor.coerceIn(0,next.length)))
+            nativeDraftUrl=if(next.isEmpty())"" else expectedUrl
+            nativeNotice="";showManager(false);openNativeComposer()
         }
         private fun openNativeComposer(){
             if(s.mode==Mode.MINI||managerOpen||!nativeEnabled||!NativeChatInput.allowed(s.url))return
@@ -651,8 +689,15 @@ class BrowserService:Service() {
                                 inner()
                             }
                         })
+                    Box(Modifier.size(36.dp,44.dp).clickable(enabled=!nativeSending,onClickLabel=tr("Prompt araçları","Prompt tools")){openPromptHooks()},contentAlignment=Alignment.Center){Text("✦",color=if(PromptHooks.active(s.url)!=null)Accent else Muted,fontSize=20.sp)}
                     Button(onClick={sendNative()},enabled=!blocked&&!mismatch&&!nativeSending&&nativeDraft.text.isNotBlank(),contentPadding=PaddingValues(0.dp),modifier=Modifier.size(44.dp)){
                         Text(if(nativeSending)"…" else "↑",fontSize=20.sp,modifier=Modifier.semantics{contentDescription=tr("Mesaj gönder","Send message")})
+                    }
+                }
+                if(!mismatch)PromptHooks.active(s.url)?.let{hook->
+                    Row(Modifier.fillMaxWidth().padding(horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
+                        Text("✦ "+hook.name,modifier=Modifier.weight(1f).clickable{openPromptHooks()},color=Accent,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        TextButton(onClick={PromptHooks.activate(this@BrowserService,s.url,null)},enabled=!nativeSending,contentPadding=PaddingValues(3.dp)){Text(tr("Kapat","Off"),fontSize=11.sp)}
                     }
                 }
                 if(mismatch){
@@ -1940,6 +1985,7 @@ class BrowserService:Service() {
                                     MenuTiles(ui("Oturumlar"),{showManager(true,0)},ui("Ayarlar"),{showManager(true,1)})
                                 }
                                 BrowserMenuSection.CHAT->{
+                                    MenuRow(tr("Prompt ve Hook araçları","Prompt and hook tools"),onClick={openPromptHooks()},arrow=true,detail=PromptHooks.active(s.url)?.name)
                                     MenuRow("Compact",onClick={close();openChatCompact()},detail=tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),arrow=true)
                                     MenuRow(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),onClick={close();nativeEnabled=!nativeEnabled;closeNativeComposer()})
                                     MenuRow(tr("Sohbet ara","Search chats"),onClick={close();openChatSearch()})
@@ -2028,6 +2074,11 @@ class BrowserService:Service() {
         }
         @Composable private fun ManagerPanel(){
             if(managerTab==4){BrowserMenu();return}
+            if(managerTab==5){
+                val target=s.url
+                key(target){PromptHookPanel(overlayContext,target,nativeDraft.text,previewVariables={promptVariables(false)},onApply={node,action->applyPromptNode(node,action,target)},onClose={showManager(false);openNativeComposer()})}
+                return
+            }
             if(managerTab==3){
                 Surface(color=Ink,modifier=Modifier.fillMaxSize()){
                     LoopQuickPanel(overlayContext,listOf(s),s.id, onClose={showManager(false)})

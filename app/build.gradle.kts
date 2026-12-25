@@ -52,6 +52,7 @@ dependencies {
     implementation("androidx.savedstate:savedstate:1.2.1")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.google.re2j:re2j:1.7")
+    implementation("org.apache.commons:commons-text:1.15.0")
     testImplementation("org.json:json:20240303")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
