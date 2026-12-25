@@ -209,11 +209,27 @@ internal object LoopLibraryVisibility {
 internal object SmartLoops{
     val templates=mutableStateListOf<LoopTemplate>()
     val runs=mutableStateMapOf<String,LoopRun>()
+    var agentEnabled by mutableStateOf(false)
+        private set
+    var agentSettingChanged:(()->Unit)?=null
     private var loaded=false
+    fun setAgentEnabled(c:Context,enabled:Boolean):Boolean{
+        load(c)
+        if(agentEnabled==enabled)return true
+        if(!prefs(c).edit().putBoolean("agent_global_enabled",enabled).commit())return false
+        agentEnabled=enabled
+        if(!enabled)runs.entries.toList().forEach{(id,run)->
+            if(run.agentKey.isNotEmpty()&&(run.status==LoopStatus.RUNNING||run.status==LoopStatus.PAUSED||run.pending))
+                runs[id]=run.copy(status=LoopStatus.STOPPED,agentWaiting=false,waitStarted=null,note="Stopped by user")
+        }
+        agentSettingChanged?.invoke()
+        return true
+    }
     private fun prefs(c:Context)=c.getSharedPreferences("smart_loop_templates",0)
     fun load(c:Context){
         if(loaded)return
         loaded=true
+        agentEnabled=prefs(c).getBoolean("agent_global_enabled",false)
         runCatching{
             val array=JSONArray(prefs(c).getString("items","[]"))
             for(i in 0 until minOf(array.length(),50)){
@@ -244,7 +260,7 @@ internal object SmartLoops{
     }
     fun visibleRun(session:Session):LoopRun?=runs[session.id]?.takeIf{it.url==session.url}
     fun startFromReply(session:Session,reply:CompletedReply,key:String):Boolean{
-        if(reply.truncated||reply.url!=session.url||recentChatKey(reply.url)==null||reply.userMessageId.isBlank())return false
+        if(!agentEnabled||reply.truncated||reply.url!=session.url||recentChatKey(reply.url)==null||reply.userMessageId.isBlank())return false
         if(runs[session.id]?.let{it.pending||it.url==reply.url&&(it.status==LoopStatus.RUNNING||it.status==LoopStatus.PAUSED)}==true)return false
         val cmd=AgentLoopProtocol.parseStart(reply.text,key)?:return false
         val now=SystemClock.elapsedRealtime()
@@ -254,7 +270,7 @@ internal object SmartLoops{
         return true
     }
     fun startAgent(session:Session,maxRuns:Int=30,maxMinutes:Int=120):String?{
-        if(recentChatKey(session.url)==null||runs[session.id]?.let{it.pending||it.status==LoopStatus.RUNNING}==true)return null
+        if(!agentEnabled||recentChatKey(session.url)==null||runs[session.id]?.let{it.pending||it.status==LoopStatus.RUNNING}==true)return null
         if(maxRuns !in 1..100||maxMinutes !in 1..1440)return null
         val now=SystemClock.elapsedRealtime()
         val key=UUID.randomUUID().toString().replace("-","")
@@ -280,13 +296,14 @@ internal object SmartLoops{
     }
     fun tick(id:String,url:String,phase:Phase,reply:CompletedReply?,send:(String,()->Boolean,(String)->Unit)->Unit){
         val run=runs[id]?:return
+        if(run.agentKey.isNotEmpty()&&!agentEnabled)return
         if(!watchesReply(id)||run.pending)return
         if(url!=run.url){interrupt(id);return}
         val decision=loopDecision(run,SystemClock.elapsedRealtime(),phase,reply)
         if(decision.run!=run)runs[id]=decision.run
         if(!decision.send)return
         val token=run.token
-        val guard={runs[id]?.let{it.token==token&&it.pending&&it.status==LoopStatus.RUNNING&&SystemClock.elapsedRealtime()<it.deadline}==true}
+        val guard={runs[id]?.let{it.token==token&&it.pending&&it.status==LoopStatus.RUNNING&&(it.agentKey.isEmpty()||agentEnabled)&&SystemClock.elapsedRealtime()<it.deadline}==true}
         val message=if(run.agentKey.isNotEmpty())AgentLoopProtocol.wakeMessage(run.agentKey,run.count+1) else run.spec.message
         send(message,guard){error->
             val current=runs[id]
@@ -304,7 +321,7 @@ internal object SmartLoops{
         val r=runs[session.id]?:return false
         val now=SystemClock.elapsedRealtime()
         if(r.status!=LoopStatus.PAUSED||r.pending||r.url!=session.url||now>=r.deadline)return false
-        if(r.agentKey.isNotEmpty()&&r.note=="Page changed; verify chat before restarting")return false
+        if(r.agentKey.isNotEmpty()&&(!agentEnabled||r.note=="Page changed; verify chat before restarting"))return false
         if(r.agentKey.isNotEmpty()&&r.count>=r.spec.maxRuns&&!r.waitingForUser())return false
         runs[session.id]=if(r.waitingForUser())resumeAfterAgentUser(r,now)
             else if(r.agentKey.isNotEmpty())r.copy(status=LoopStatus.RUNNING,due=now,agentKey=UUID.randomUUID().toString().replace("-",""),agentWaiting=false,note="Agent waiting for setup",agentUserId="",agentUserAnswered=false,waitStarted=null)
