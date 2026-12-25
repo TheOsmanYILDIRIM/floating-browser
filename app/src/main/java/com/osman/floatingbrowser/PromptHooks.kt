@@ -71,13 +71,39 @@ internal object PromptHooks{
     var changed:(()->Unit)?=null
     private fun prefs(c:Context)=c.getSharedPreferences("prompt_hooks_v1",0)
     fun scope(url:String):String?{
-        if(recentChatKey(url)==null)return null
+        if(!NativeChatInput.allowed(url))return null
         val uri=java.net.URI(url)
-        return uri.host+uri.rawPath.trimEnd('/')
+        return uri.host+uri.rawPath.orEmpty().trimEnd('/').ifEmpty{"/"}
     }
     fun active(url:String):PromptNode?{
         val id=scope(url)?.let{activeIds[it]}?:return null
         return nodes.firstOrNull{it.id==id&&PromptHookEngine.hookAllowed(it.body)}
+    }
+    fun globalNodes()=nodes.filter{activeIds["global:"+it.id]==it.id&&PromptHookEngine.hookAllowed(it.body)}
+    fun isGlobal(id:String)=activeIds["global:"+id]==id
+    fun displayName(url:String):String?{
+        if(scope(url)==null)return null
+        val count=globalNodes().size
+        return listOfNotNull(if(count>0)tr("$count genel","$count global")else null,active(url)?.name).joinToString(" · ").ifEmpty{null}
+    }
+    fun plan(url:String,extraSuffix:String=""):PromptHookPlan{
+        if(scope(url)==null)return PromptHookPlan("","")
+        val plans=(globalNodes()+listOfNotNull(active(url))).distinctBy{it.id}.map{PromptHookEngine.plan(it.body,url)}
+        val prefix=plans.joinToString(""){it.prefix}
+        val suffix=plans.asReversed().joinToString(""){it.suffix}+extraSuffix
+        require(prefix.length+suffix.length<=16000){"Combined hooks too long"}
+        return PromptHookPlan(prefix,suffix)
+    }
+    fun activateGlobal(c:Context,id:String,enabled:Boolean):Boolean{
+        val key="global:"+id
+        val next=activeIds.toMutableMap()
+        if(!enabled)next.remove(key)else{
+            val node=nodes.firstOrNull{it.id==id&&PromptHookEngine.hookAllowed(it.body)}?:return false
+            if(key !in next&&next.size>=100)return false
+            if((globalNodes().filterNot{it.id==id}+node).sumOf{it.body.length}>7000)return false
+            next[key]=id
+        }
+        return persist(c,nodes.toList(),next)
     }
     fun load(c:Context){
         if(loaded)return
@@ -113,6 +139,7 @@ internal object PromptHooks{
     }
     fun delete(c:Context,id:String)=persist(c,nodes.filterNot{it.id==id},activeIds.filterValues{it!=id})
     fun activate(c:Context,url:String,id:String?):Boolean{
+        if(recentChatKey(url)==null)return false
         val key=scope(url)?:return false
         val next=activeIds.toMutableMap()
         if(id==null)next.remove(key)else{
@@ -149,7 +176,7 @@ internal object PromptHooks{
                     OutlinedTextField(name,{name=it.take(60)},label={Text(tr("Ad","Name"))},singleLine=true,modifier=Modifier.fillMaxWidth())
                     OutlinedTextField(body,{body=it.take(8000)},label={Text(tr("Prompt","Prompt"))},minLines=4,maxLines=12,modifier=Modifier.fillMaxWidth())
                     Text("{input} · {selected_text} · {clipboard} · {app} · {date}",fontSize=11.sp,color=Muted)
-                    Text(tr("Hook bu sohbette native ve web mesajlarına uygulanır. Düzenleme etkin hook'u kapatır.","Hook applies to native and web messages in this chat. Editing disables an active hook."),fontSize=11.sp,color=Muted)
+                    Text(tr("Genel hook tüm sohbetlerde, yerel hook bu sohbette uygulanır. Düzenleme etkin hook'u kapatır.","Global hooks apply to all chats; local hooks apply to this chat. Editing disables an active hook."),fontSize=11.sp,color=Muted)
                 }else if(current!=null){
                     Text(current.name,fontWeight=FontWeight.Bold,color=Accent)
                     Text(current.body,fontSize=13.sp)
@@ -166,7 +193,9 @@ internal object PromptHooks{
                         }
                         if(!PromptHookEngine.hookAllowed(current.body)&&!current.body.contains("{clipboard}"))Text(tr("Otomatik hook yalnız bir {input} alanı kullanabilir.","An automatic hook supports only one {input} placeholder."),fontSize=11.sp,color=Muted)
                         Text(tr("Otomatik hook: seçili metin ve pano okunmaz. Smart Loop komutları değişmez.","Automatic hooks do not read selections or clipboard. Smart Loop commands are unchanged."),fontSize=11.sp,color=Muted)
-                        Button(onClick={if(PromptHooks.activate(context,url,current.id)){notice=tr("Hook etkin","Hook enabled")}else notice=tr("Mevcut sohbeti veya şablonu kontrol et.","Check the chat or template.")},enabled=PromptHooks.scope(url)!=null&&PromptHookEngine.hookAllowed(current.body),modifier=Modifier.fillMaxWidth()){Text(tr("Bu sohbette Hook olarak kullan","Use as hook in this chat"))}
+                        Button(onClick={if(PromptHooks.activate(context,url,current.id)){notice=tr("Hook etkin","Hook enabled")}else notice=tr("Mevcut sohbeti veya şablonu kontrol et.","Check the chat or template.")},enabled=recentChatKey(url)!=null&&PromptHookEngine.hookAllowed(current.body),modifier=Modifier.fillMaxWidth()){Text(tr("Bu sohbette Hook olarak kullan","Use as hook in this chat"))}
+                        val global=PromptHooks.isGlobal(current.id)
+                        OutlinedButton(onClick={if(PromptHooks.activateGlobal(context,current.id,!global))notice=tr("Genel hook güncellendi","Global hook updated")else notice=tr("Genel hook sınırını veya şablonu kontrol et.","Check global hook limit or template.")},enabled=global||PromptHookEngine.hookAllowed(current.body),modifier=Modifier.fillMaxWidth()){Text(if(global)tr("Tüm sohbetlerde kapat","Disable in all chats")else tr("Tüm sohbetlerde sürekli kullan","Always use in all chats"))}
                         Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
                             TextButton(onClick={edit(current)}){Text(tr("Düzenle","Edit"))}
                             TextButton(onClick={edit(null);name=(current.name+tr(" kopya"," copy")).take(60);body=current.body}){Text(tr("Çoğalt","Duplicate"))}
@@ -174,6 +203,12 @@ internal object PromptHooks{
                         }
                     }
                 }else{
+                    val globals=PromptHooks.globalNodes()
+                    if(globals.isNotEmpty())Text(tr("Sürekli etkin · tüm sohbetler","Always active · all chats"),color=Accent,fontSize=12.sp)
+                    for(node in globals)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Text(node.name,modifier=Modifier.weight(1f).clickable{selected=node},maxLines=1,overflow=TextOverflow.Ellipsis)
+                        TextButton(onClick={if(!PromptHooks.activateGlobal(context,node.id,false))notice=tr("Kaydedilemedi","Could not save")}){Text(tr("Kapat","Off"))}
+                    }
                     if(active!=null)Surface(color=Panel,shape=RoundedCornerShape(10.dp)){
                         Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically){
                             Column(Modifier.weight(1f)){Text(tr("Etkin Hook","Active hook"),fontSize=11.sp,color=Muted);Text(active.name,color=Accent,maxLines=1,overflow=TextOverflow.Ellipsis)}
@@ -185,7 +220,7 @@ internal object PromptHooks{
                     if(PromptHooks.nodes.isEmpty())Text(tr("Bir prompt kaydet. Tek dokunuşla taslağa ekle veya bu sohbet için Hook yap.","Save a prompt. Insert it into the draft or enable it as a hook for this chat."),fontSize=12.sp,color=Muted)
                     for(node in PromptHooks.nodes.filter{it.name.contains(search,true)||it.body.contains(search,true)}){
                         Surface(color=Panel,shape=RoundedCornerShape(10.dp),modifier=Modifier.fillMaxWidth().clickable{selected=node;notice=""}){
-                            Column(Modifier.padding(10.dp)){Text(node.name,fontWeight=FontWeight.Medium);Text(node.body,fontSize=11.sp,color=Muted,maxLines=2,overflow=TextOverflow.Ellipsis)}
+                            Column(Modifier.padding(10.dp)){Text((if(PromptHooks.isGlobal(node.id))"✦ " else "")+node.name,fontWeight=FontWeight.Medium);Text(node.body,fontSize=11.sp,color=Muted,maxLines=2,overflow=TextOverflow.Ellipsis)}
                         }
                     }
                 }
