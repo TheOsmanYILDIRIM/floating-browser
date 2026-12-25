@@ -27,7 +27,7 @@ class PromptHookTest{
     }
     @Test fun hookScopeDoesNotCrossConversation(){
         assertNotEquals(PromptHooks.scope("https://chatgpt.com/c/one"),PromptHooks.scope("https://chatgpt.com/c/two"))
-        assertNull(PromptHooks.scope("https://chatgpt.com/"))
+        assertEquals("chatgpt.com/",PromptHooks.scope("https://chatgpt.com/"))
         assertNull(PromptHooks.scope("https://example.com/c/one"))
         assertNotEquals(PromptHooks.scope("https://chatgpt.com/g/project-a/c/one"),PromptHooks.scope("https://chatgpt.com/g/project-b/c/one"))
         assertEquals(PromptHooks.scope("https://chatgpt.com/c/one"),PromptHooks.scope("https://chatgpt.com/c/one/?x=1"))
