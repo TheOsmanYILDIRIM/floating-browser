@@ -212,7 +212,7 @@ class BrowserService:Service() {
         selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();PromptHooks.load(this);SmartLoops.load(this);LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
+    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -314,7 +314,7 @@ class BrowserService:Service() {
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
-    override fun onDestroy(){shuttingDown=true;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();RecentChatCache.clear();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){shuttingDown=true;PromptHooks.changed=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();RecentChatCache.clear();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -607,7 +607,7 @@ class BrowserService:Service() {
             val raw=nativeDraft.text.trim()
             if(raw.isEmpty())return
             val hook=PromptHooks.active(url)
-            val message=runCatching{if(hook==null)raw else PromptHookEngine.wrap(hook.body,raw,promptVariables(false)).trim()}.getOrElse{
+            val message=runCatching{if(hook==null)raw else PromptHookEngine.plan(hook.body,url).apply(raw)}.getOrElse{
                 nativeNotice=tr("Hook ile mesaj çok uzun veya geçersiz.","Message with hook is too long or invalid.");return
             }
             if(message.length>NativeChatInput.MAX_TEXT){nativeNotice=tr("Hook ile mesaj çok uzun.","Message with hook is too long.");return}
@@ -622,6 +622,22 @@ class BrowserService:Service() {
                     if(waitingAgent!=null)SmartLoops.userAnswered(s.id,url,waitingAgent)
                     nativeDraft=androidx.compose.ui.text.input.TextFieldValue("");nativeDraftUrl="";nativeNotice="";closeNativeComposer()
                 }else {nativeNotice=error;if(!nativeOpen&&attached)Toast.makeText(this@BrowserService,error,Toast.LENGTH_LONG).show()}
+            }
+        }
+        private var lastPromptConfig=""
+        fun syncPromptHook(force:Boolean=false){
+            val v=web
+            val url=v.url.orEmpty()
+            val scope=PromptHooks.scope(url)?:return
+            if(!attached||rendererUnresponsive)return
+            val hook=PromptHooks.active(url)
+            val plan=runCatching{hook?.let{PromptHookEngine.plan(it.body,url)}}.getOrNull()
+            val config=JSONObject().put("scope",scope).put("prefix",plan?.prefix.orEmpty()).put("suffix",plan?.suffix.orEmpty()).toString()
+            if(!force&&config==lastPromptConfig)return
+            lastPromptConfig=config
+            val epoch=pageEpoch
+            v.evaluateJavascript("typeof window.__floatingSetPromptHook==='function' && window.__floatingSetPromptHook("+config+")"){raw->
+                if(v===web&&epoch==pageEpoch&&lastPromptConfig==config&&raw!="true")lastPromptConfig=""
             }
         }
         private fun promptVariables(readClipboard:Boolean):Map<String,String>{
@@ -736,7 +752,7 @@ class BrowserService:Service() {
             val url=if(dead)s.url else recoveryPageUrl(old.url,s.url)
             closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest()
             mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();SmartLoops.interrupt(s.id)
-            pageEpoch++;resetHistoryClock();contextPasteId="";pollPending=false;quickSending=false;archiveSaving=false
+            pageEpoch++;lastPromptConfig="";resetHistoryClock();contextPasteId="";pollPending=false;quickSending=false;archiveSaving=false
             downloads.cancelAll();downloadAllowedUntil=0L;lastGesture=0L;previewTicket=""
             popupSource=null;popupParentId=null;popupRouting=false
             rendererUnresponsive=false;faviconSource=null
@@ -950,10 +966,11 @@ class BrowserService:Service() {
                     v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+(s.mode==Mode.MINI)+","+limited+") : null"){raw->
                         if(epoch==pageEpoch)pollPending=false
                         if(attached&&v===web&&epoch==pageEpoch){
-                            if(raw=="null"||raw==null) v.evaluateJavascript(script,null)
+                            if(raw=="null"||raw==null) v.evaluateJavascript(script){if(attached&&v===web&&epoch==pageEpoch)syncPromptHook(true)}
                             else runCatching{
                                 val o=JSONObject(raw)
                                 if(o.optString("url")==v.url){
+                                    syncPromptHook()
                                     val title=o.optString("title")
                                     if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService);PageLibrary.updateTitle(this@BrowserService,url.orEmpty(),s.title)}
                                     val phase=Phase.valueOf(o.getString("phase"))
@@ -1256,6 +1273,9 @@ class BrowserService:Service() {
                             val ok=chatHost(origin.host)&&handleContextMessage(o)
                             val ack=o.optString("ack")
                             if(ack.isNotBlank())reply.postMessage(ack+"|"+if(ok)"1" else "0")
+                        }else if(kind=="prompt-hook-error"){
+                            if(chatHost(origin.host)&&s.mode!=Mode.MINI&&o.optString("url")==view.url&&PromptHooks.active(view.url.orEmpty())!=null)
+                                Toast.makeText(this@BrowserService,tr("Hook eklenemedi; mesaj gönderilmedi. Taslağı kontrol et veya Hook’u kapat.","Could not apply hook; message was not sent. Check the draft or turn off the hook."),Toast.LENGTH_LONG).show()
                         }else if(o.optString("kind")=="media-error"){
                             val code=o.optString("code")
                             if(chatHost(origin.host)&&view===web&&s.mode!=Mode.MINI&&
@@ -1304,11 +1324,11 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();SmartLoops.interrupt(s.id);pageEpoch++;quickSending=false;resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();SmartLoops.interrupt(s.id);pageEpoch++;lastPromptConfig="";quickSending=false;resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         s.url=url;pageViewport.setBottomAnchor(chatHost(Uri.parse(url).host));BrowserState.store(this@BrowserService)
-                        PageLibrary.visit(this@BrowserService,url,view.title.orEmpty())
+                        PageLibrary.visit(this@BrowserService,url,view.title.orEmpty());syncPromptHook()
                     }
                 }
                 override fun onPageFinished(view:WebView,url:String?){
@@ -1316,7 +1336,7 @@ class BrowserService:Service() {
                         PageLibrary.visit(this@BrowserService,url,view.title.orEmpty())
                         resetSiteIcon(url)
                         if(s.siteIcon==null)receiveSiteIcon(view,view.favicon)
-                        if(supportedBridge(Uri.parse(url)))view.evaluateJavascript(script,null)
+                        if(supportedBridge(Uri.parse(url)))view.evaluateJavascript(script){if(view===web&&view.url==url)syncPromptHook(true)}
                     };CookieManager.getInstance().flush()
                 }
                 override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){

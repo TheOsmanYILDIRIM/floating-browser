@@ -13,6 +13,15 @@ class PromptHookTest{
         assertFalse(PromptHookEngine.hookAllowed("Read {clipboard}"))
         assertTrue(PromptHookEngine.hookAllowed("Read {input}"))
     }
+    @Test fun automaticHookPlanIsInsertionOnlyAndIdempotent(){
+        val url="https://chatgpt.com/c/one"
+        val p=PromptHookEngine.plan("Before {input} after",url)
+        assertEquals("Before Message after",p.apply("Message"))
+        assertEquals("Before Message after",p.apply("Before Message after"))
+        assertEquals("Instruction\n\nMessage",PromptHookEngine.plan("Instruction",url).apply("Message"))
+        assertFalse(PromptHookEngine.hookAllowed("{input} and {input}"))
+        assertEquals("chatgpt.com 2026-12-25\n\nMessage",PromptHookEngine.plan("{app} {date}",url,"2026-12-25").apply("Message"))
+    }
     @Test fun expandedTemplateCannotExceedMessageBudget(){
         assertTrue(runCatching{PromptHookEngine.render("{input}".repeat(100),mapOf("input" to "x".repeat(1000)))}.isFailure)
     }

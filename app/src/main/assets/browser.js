@@ -166,6 +166,91 @@
      return candidates.find(b=>visible(b)&&!b.disabled&&b.getAttribute?.("aria-disabled")!=="true"&&
        [b.getAttribute?.("data-testid"),b.getAttribute?.("aria-label")].some(label=>/^(send-button|send message|send prompt|gönder|mesaj gönder)$/i.test(label||"")))||null;
    }
+   // User-initiated web sends use the same scoped insertion-only hook as
+   // native sends. Never intercept fetch/XHR, credentials, or internal APIs.
+   let promptHook=null,hookReplay=null,replayingHook=false;
+   const hookScope=()=>location.hostname+route(location.href);
+   window.__floatingSetPromptHook=o=>{
+     if(!o||o.scope!==hookScope()||typeof o.prefix!=="string"||typeof o.suffix!=="string"||o.prefix.length+o.suffix.length>16000)return false;
+     promptHook=o.prefix||o.suffix?{scope:o.scope,prefix:o.prefix,suffix:o.suffix}:null;
+     return true;
+   };
+   const currentHook=()=>promptHook?.scope===hookScope()?promptHook:null;
+   const hookError=()=>{try{post({kind:"prompt-hook-error",url:location.href});}catch(_){}};
+   const stopIntent=ev=>{ev.preventDefault();ev.stopImmediatePropagation?.();};
+   function hookInsert(e,text,start){
+     if(!text)return true;
+     try{
+       if(e.tagName==="TEXTAREA"||e.tagName==="INPUT"){
+         const proto=e.tagName==="TEXTAREA"?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+         Object.getOwnPropertyDescriptor(proto,"value").set.call(e,start?text+e.value:e.value+text);
+         e.dispatchEvent(new Event("input",{bubbles:true}));
+         return true;
+       }
+       // Insert at a boundary instead of selecting all: preserve formatted
+       // paragraphs, links and attachments outside the composer.
+       e.focus({preventScroll:true});
+       const sel=window.getSelection(),range=document.createRange();
+       range.selectNodeContents(e);range.collapse(start);
+       sel.removeAllRanges();sel.addRange(range);
+       return document.execCommand("insertText",false,text);
+     }catch(_){return false;}
+   }
+   function prepareHook(e,plan){
+     const raw=String(e.value??e.innerText??e.textContent??"");
+     const pre=raw.trimStart().startsWith(plan.prefix)?"":plan.prefix;
+     const suf=raw.trimEnd().endsWith(plan.suffix)?"":plan.suffix;
+     const expected=(pre+raw+suf).trim();
+     if(!expected||expected.length>32000)return null;
+     if(!pre&&!suf)return {text:expected,changed:false};
+     // Preserve the original typing position when Enter means newline.
+     let saved=null,start=null,end=null;
+     try{
+       if(e.tagName==="TEXTAREA"||e.tagName==="INPUT"){start=e.selectionStart;end=e.selectionEnd;}
+       else {const sel=window.getSelection();if(sel?.rangeCount&&e.contains?.(sel.anchorNode))saved=sel.getRangeAt(0).cloneRange();}
+     }catch(_){}
+     const ok=hookInsert(e,suf,false)&&hookInsert(e,pre,true)&&draft(e)===expected;
+     try{
+       if(start!==null&&end!==null)e.setSelectionRange(start+pre.length,end+pre.length);
+       else if(saved){const sel=window.getSelection();sel.removeAllRanges();sel.addRange(saved);}
+     }catch(_){}
+     return ok?{text:expected,changed:true}:null;
+   }
+   function userHookIntent(ev,kind){
+     if(!ev.isTrusted||replayingHook)return;
+     if(quick?.state==="PREPARED"||quick?.state==="WAIT")return;
+     const plan=currentHook();if(!plan)return;
+     const e=composer();if(!e)return;
+     const button=sendButton(e);if(!button)return;
+     if(kind==="click"&&ev.target!==button&&!button.contains?.(ev.target))return;
+     if(kind==="submit"&&(ev.target!==e.closest?.("form")||(ev.submitter&&ev.submitter!==button)))return;
+     if(kind==="key"&&(ev.key!=="Enter"||ev.shiftKey||ev.ctrlKey||ev.altKey||ev.metaKey||ev.isComposing||ev.keyCode===229||(ev.target!==e&&!e.contains?.(ev.target))))return;
+     if(hookReplay){stopIntent(ev);return;}
+     const result=prepareHook(e,plan);
+     if(!result){stopIntent(ev);hookError();return;}
+     // Do not turn a newline into a send. ChatGPT decides what Enter does.
+     // Its normal click/submit handlers will see an already prepared draft.
+     if(kind==="key"||!result.changed)return;
+     stopIntent(ev);
+     const ticket={plan,e,url:location.href,text:result.text};
+     hookReplay=ticket;
+     setTimeout(()=>{
+       if(hookReplay!==ticket)return;
+       hookReplay=null;
+       if(currentHook()!==ticket.plan||location.href!==ticket.url||composer()!==ticket.e||draft(ticket.e)!==ticket.text||
+           ["BUSY","ACTION","ERROR"].includes(observed().state)||quick?.state==="PREPARED"||quick?.state==="WAIT"){
+         hookError();return;
+       }
+       const send=sendButton(ticket.e);if(!send){hookError();return;}
+       // One replay of the user's real send intent after editor state settles.
+       // No retry, no automatic sending just because a draft exists.
+       replayingHook=true;
+       try{send.click();}catch(_){hookError();}finally{replayingHook=false;}
+     },40);
+   }
+   document.addEventListener("click",ev=>userHookIntent(ev,"click"),true);
+   document.addEventListener("submit",ev=>userHookIntent(ev,"submit"),true);
+   document.addEventListener("keydown",ev=>userHookIntent(ev,"key"),true);
    function sameReply(expectedUrl,expectedRevision){
      return location.href===expectedUrl&&revision===expectedRevision&&last==="READY"&&
        !!completedSignature&&responseEvidence().signature===completedSignature&&observed().state==="IDLE";

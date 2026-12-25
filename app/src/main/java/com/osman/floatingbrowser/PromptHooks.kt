@@ -19,6 +19,15 @@ import java.util.UUID
 
 internal enum class PromptAction { INSERT, PREFIX, REPLACE }
 internal data class PromptNode(val id:String,val name:String,val body:String)
+internal data class PromptHookPlan(val prefix:String,val suffix:String){
+    fun apply(input:String):String{
+        val raw=input.trim()
+        if(raw.isEmpty())return (prefix+suffix).trim()
+        val start=if(raw.startsWith(prefix))"" else prefix
+        val end=if(raw.endsWith(suffix))"" else suffix
+        return (start+raw+end).trim()
+    }
+}
 internal object PromptHookEngine{
     val keys=setOf("input","selected_text","clipboard","app","date")
     private val tokens=Regex("\\{(input|selected_text|clipboard|app|date)\\}")
@@ -43,12 +52,23 @@ internal object PromptHookEngine{
             else rendered+"\n\n"+input
     }
     fun valid(name:String,body:String)=name.trim().length in 1..60&&body.isNotBlank()&&body.length<=8000
-    fun hookAllowed(body:String)=!body.contains("{clipboard}")
+    fun hookAllowed(body:String)=!body.contains("{clipboard}")&&Regex("\\{input\\}").findAll(body).count()<=1
+    // Automatic hooks are insertion-only wrappers so the web editor never
+    // needs to replace or flatten its existing rich content or attachments.
+    fun plan(body:String,url:String,date:String=java.time.LocalDate.now().toString()):PromptHookPlan{
+        require(hookAllowed(body))
+        val vars=mapOf("app" to java.net.URI(url).host.orEmpty(),"date" to date)
+        val index=body.indexOf("{input}")
+        if(index<0){val text=render(body,vars).trim();return PromptHookPlan(if(text.isEmpty())"" else text+"\n\n","")}
+        return PromptHookPlan(render(body.substring(0,index),vars).trimStart().takeUnless{it.isBlank()}.orEmpty(),
+            render(body.substring(index+7),vars).trimEnd().takeUnless{it.isBlank()}.orEmpty())
+    }
 }
 internal object PromptHooks{
     val nodes=mutableStateListOf<PromptNode>()
     private val activeIds=mutableStateMapOf<String,String>()
     private var loaded=false
+    var changed:(()->Unit)?=null
     private fun prefs(c:Context)=c.getSharedPreferences("prompt_hooks_v1",0)
     fun scope(url:String):String?{
         if(recentChatKey(url)==null)return null
@@ -79,7 +99,7 @@ internal object PromptHooks{
         val a=JSONArray();list.forEach{a.put(JSONObject().put("id",it.id).put("name",it.name).put("body",it.body))}
         val o=JSONObject();active.forEach{(k,v)->o.put(k,v)}
         if(!prefs(c).edit().putString("nodes",a.toString()).putString("active",o.toString()).commit())return false
-        nodes.clear();nodes.addAll(list);activeIds.clear();activeIds.putAll(active);return true
+        nodes.clear();nodes.addAll(list);activeIds.clear();activeIds.putAll(active);changed?.invoke();return true
     }
     fun save(c:Context,id:String?,name:String,body:String):Boolean{
         load(c)
@@ -129,13 +149,13 @@ internal object PromptHooks{
                     OutlinedTextField(name,{name=it.take(60)},label={Text(tr("Ad","Name"))},singleLine=true,modifier=Modifier.fillMaxWidth())
                     OutlinedTextField(body,{body=it.take(8000)},label={Text(tr("Prompt","Prompt"))},minLines=4,maxLines=12,modifier=Modifier.fillMaxWidth())
                     Text("{input} · {selected_text} · {clipboard} · {app} · {date}",fontSize=11.sp,color=Muted)
-                    Text(tr("Hook yalnız bu sohbetin native gönderimlerine uygulanır. Düzenleme etkin hook'u kapatır.","Hook applies only to native sends in this chat. Editing disables an active hook."),fontSize=11.sp,color=Muted)
+                    Text(tr("Hook bu sohbette native ve web mesajlarına uygulanır. Düzenleme etkin hook'u kapatır.","Hook applies to native and web messages in this chat. Editing disables an active hook."),fontSize=11.sp,color=Muted)
                 }else if(current!=null){
                     Text(current.name,fontWeight=FontWeight.Bold,color=Accent)
                     Text(current.body,fontSize=13.sp)
                     if(deleting)Text(tr("Bu şablon silinsin mi?","Delete this template?"),color=Accent)
                     else{
-                        val preview=runCatching{PromptHookEngine.wrap(current.body,draft,previewVariables())}.getOrElse{tr("Şablon çok uzun.","Template is too long.")}
+                        val preview=runCatching{if(PromptHookEngine.hookAllowed(current.body))PromptHookEngine.plan(current.body,url).apply(draft) else PromptHookEngine.wrap(current.body,draft,previewVariables())}.getOrElse{tr("Şablon çok uzun.","Template is too long.")}
                         Text(tr("Hook önizleme","Hook preview"),color=Accent,fontSize=12.sp)
                         Text(preview.take(4000),fontSize=12.sp,color=Muted)
                         if(current.body.contains("{clipboard}"))Text(tr("Pano yalnız Ekle/Başa/Değiştir işlemlerinde okunur. Otomatik hook için kullanılamaz.","Clipboard is read only for explicit Insert/Prefix/Replace. Not available in automatic hooks."),fontSize=11.sp,color=Muted)
@@ -144,6 +164,8 @@ internal object PromptHooks{
                                 OutlinedButton(onClick={onApply(current,action)},modifier=Modifier.weight(1f),contentPadding=PaddingValues(4.dp)){Text(label,fontSize=12.sp)}
                             }
                         }
+                        if(!PromptHookEngine.hookAllowed(current.body)&&!current.body.contains("{clipboard}"))Text(tr("Otomatik hook yalnız bir {input} alanı kullanabilir.","An automatic hook supports only one {input} placeholder."),fontSize=11.sp,color=Muted)
+                        Text(tr("Otomatik hook: seçili metin ve pano okunmaz. Smart Loop komutları değişmez.","Automatic hooks do not read selections or clipboard. Smart Loop commands are unchanged."),fontSize=11.sp,color=Muted)
                         Button(onClick={if(PromptHooks.activate(context,url,current.id)){notice=tr("Hook etkin","Hook enabled")}else notice=tr("Mevcut sohbeti veya şablonu kontrol et.","Check the chat or template.")},enabled=PromptHooks.scope(url)!=null&&PromptHookEngine.hookAllowed(current.body),modifier=Modifier.fillMaxWidth()){Text(tr("Bu sohbette Hook olarak kullan","Use as hook in this chat"))}
                         Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
                             TextButton(onClick={edit(current)}){Text(tr("Düzenle","Edit"))}
