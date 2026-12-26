@@ -4,14 +4,18 @@ const vm=require('node:vm');
 const fs=require('node:fs');
 const source=fs.readFileSync('app/src/main/assets/browser.js','utf8');
 function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=undefined){
- let state='IDLE',now=0,next=1,observer,periodic;
+ let state='IDLE',now=0,next=1,observer,periodic,agentUser=null;
  const timers=new Map(),out=[],mediaErrors=[];
  const el={getClientRects:()=>[{}],innerText:'network error'};
  const loc={hostname:'chatgpt.com',href:initialUrl,origin:'https://chatgpt.com'};
  class Anchor{click(){}}
  const w={FloatingBridge:{postMessage:v=>{const o=JSON.parse(v);if(o.kind==='phase')out.push(o.value);if(o.kind==='media-error')mediaErrors.push(o)}}};w.top=w;if(!bridge)delete w.FloatingBridge;
  const ctx={window:w,location:loc,navigator:{mediaDevices},HTMLAnchorElement:Anchor,
+  Date:{now:()=>now},
   document:{documentElement:{},addEventListener(){},querySelectorAll(s){
+   if(s==='[data-message-author-role]'&&agentUser&&state==='AGENT_REPLY'){
+     return [agentUser,{...el,innerText:'Working\n[FB_START:0123456789abcdef0123456789abcdef:WAKE:10]',textContent:'Working\n[FB_START:0123456789abcdef0123456789abcdef:WAKE:10]',getAttribute:k=>k==='data-message-author-role'?'assistant':k==='data-message-id'?'assistant-new':null,closest:()=>({querySelector:()=>el})}];
+   }
    if(s.includes('stop-button'))return state==='BUSY'?[el]:[];
    if(s==='[role="alert"]')return state==='ERROR'?[el]:[];
    if(s==='[role="dialog"] button')return state==='ACTION'?[{...el,innerText:'Confirm'}]:[];
@@ -27,7 +31,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,readReply:()=>w.__floatingReadReply(),prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
+ return{out,loc,mediaErrors,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com/c/1',prefix:'',suffix:'',agentKey:key}),agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
 test('only confirmed idle after active generation is ready',()=>{
  const f=fixture();assert.deepEqual(f.out,['IDLE']);f.change('BUSY');f.change('UNKNOWN');f.advance(2000);
@@ -70,6 +74,32 @@ test('new message-role transcript produces a completed reply once',()=>{
  assert.equal(f.readReply().revision,1);
  assert.equal(f.prepare('https://chatgpt.com/c/other',1,'Devam et'),'STALE');
  f.loc.href='https://chatgpt.com/c/2';f.tick();assert.equal(f.readReply(),null);
+});
+
+test('AI grant recognizes flattened marker and a stable turn id',()=>{
+ const key='0123456789abcdef0123456789abcdef',f=fixture();
+ f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+'] protocol',{'data-turn-id':'turn-1'});
+ f.change('BUSY');f.change('AGENT_REPLY');f.advance(1800);
+ const reply=f.readReply(key);assert.equal(reply.agentGrant,true);assert.equal(reply.userMessageId,'turn-1');
+ assert.equal(f.readReply('ffffffffffffffffffffffffffffffff').agentGrant,false);
+});
+test('AI terminal reply recovers without busy only after fresh matching grant',()=>{
+ const key='0123456789abcdef0123456789abcdef',f=fixture();
+ f.setAgent(key);f.agentUser('Task\n[FB_CAP:'+key+']\nprotocol');
+ f.change('AGENT_REPLY');assert.equal(f.readReply(key),null);
+ f.advance(1800);f.tick();const reply=f.readReply(key);
+ assert.equal(reply.agentGrant,true);assert.match(reply.userMessageId,/^content:/);
+ assert.equal(f.readReply(key).revision,reply.revision);
+});
+test('old grant visible before configuration is not a fresh completion',()=>{
+ const key='0123456789abcdef0123456789abcdef',f=fixture();
+ f.agentUser('Task [FB_CAP:'+key+'] protocol');f.change('AGENT_REPLY');f.setAgent(key);
+ f.advance(2500);f.tick();assert.equal(f.readReply(key),null);
+});
+test('terminal reply without matching grant cannot recover without busy',()=>{
+ const key='0123456789abcdef0123456789abcdef',f=fixture();
+ f.setAgent(key);f.agentUser('Task [FB_CAP:ffffffffffffffffffffffffffffffff] protocol');f.change('AGENT_REPLY');
+ f.advance(2500);f.tick();assert.equal(f.readReply(key),null);
 });
 
 function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
