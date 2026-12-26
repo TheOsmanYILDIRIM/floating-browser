@@ -119,7 +119,7 @@ internal object AgentLoopProtocol {
         val last=lines.lastOrNull()?:return null
         val prefix="[FB_START:"+key+":WAKE:"
         if(key.length!=32||!last.startsWith(prefix)||!last.endsWith("]")||lines.count{it.startsWith("[FB_START:") }!=1)return null
-        val converted=(lines.dropLast(1)+"[FB_AGENT:"+key+":0:WAKE:"+last.removePrefix(prefix)).joinToString("\n")
+        val converted=(lines.dropLast(1)+("[FB_AGENT:"+key+":0:WAKE:"+last.removePrefix(prefix))).joinToString("\n")
         return parse(converted,key,0)?.takeIf{it.action=="WAKE"}
     }
     fun capability(key:String)="""[FB_CAP:$key]
