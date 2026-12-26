@@ -13,8 +13,8 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  const ctx={window:w,location:loc,navigator:{mediaDevices},HTMLAnchorElement:Anchor,
   Date:{now:()=>now},
   document:{documentElement:{},addEventListener(){},querySelectorAll(s){
-   if(s==='[data-message-author-role]'&&agentUser&&state==='AGENT_REPLY'){
-     return [agentUser,{...el,innerText:'Working\n[FB_START:0123456789abcdef0123456789abcdef:WAKE:10]',textContent:'Working\n[FB_START:0123456789abcdef0123456789abcdef:WAKE:10]',getAttribute:k=>k==='data-message-author-role'?'assistant':k==='data-message-id'?'assistant-new':null,closest:()=>({querySelector:()=>el})}];
+   if(s==='[data-message-author-role]'&&agentUser&&['AGENT_REPLY','AGENT_REPLY_NO_TERMINAL'].includes(state)){
+     return [agentUser,{...el,innerText:'Working\n[FB_START:0123456789abcdef0123456789abcdef:WAKE:10]',textContent:'Working\n[FB_START:0123456789abcdef0123456789abcdef:WAKE:10]',getAttribute:k=>k==='data-message-author-role'?'assistant':k==='data-message-id'?'assistant-new':null,closest:()=>({querySelector:()=>state==='AGENT_REPLY'?el:null})}];
    }
    if(s.includes('stop-button'))return state==='BUSY'?[el]:[];
    if(s==='[role="alert"]')return state==='ERROR'?[el]:[];
@@ -90,6 +90,13 @@ test('AI terminal reply recovers without busy only after fresh matching grant',(
  f.advance(1800);f.tick();const reply=f.readReply(key);
  assert.equal(reply.agentGrant,true);assert.match(reply.userMessageId,/^content:/);
  assert.equal(f.readReply(key).revision,reply.revision);
+});
+test('AI exact command recovers with idle composer and no terminal controls',()=>{
+ const key='0123456789abcdef0123456789abcdef',f=fixture();
+ f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+'] protocol',{'data-turn-id':'turn-fresh'});
+ f.change('AGENT_REPLY_NO_TERMINAL');f.advance(4499);assert.equal(f.readReply(key),null);
+ f.advance(1);f.tick();const reply=f.readReply(key);
+ assert.equal(reply.agentGrant,true);assert.equal(reply.revision,1);
 });
 test('old grant visible before configuration is not a fresh completion',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
