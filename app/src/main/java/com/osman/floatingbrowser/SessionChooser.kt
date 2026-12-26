@@ -94,11 +94,7 @@ internal class SessionChooser(
     private val context:Context,private val wm:WindowManager,bounds:Rect,initial:List<SessionCard>,
     private val startShortcuts:Boolean,private val canAdd:()->Boolean,
     private val capture:(String)->ImageBitmap?,private val onDismiss:()->Unit,
-    private val onSelect:(String)->Unit,private val onRemove:(String)->Unit,private val onNew:(String)->Unit,
-    private val localChats:()->RecentChatSnapshot,
-    private val readChats:((List<RecentChat>)->Unit)->Unit,
-    private val onWebHistory:()->Unit,
-    private val onRecent:(String)->Unit,private val canOpenRecent:(String)->Boolean
+    private val onSelect:(String)->Unit,private val onRemove:(String)->Unit,private val onNew:(String)->Unit
 ){
     private val owner=ChooserOwner()
     private val cards=mutableStateListOf<SessionCard>().apply{addAll(initial)}
