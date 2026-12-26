@@ -512,5 +512,5 @@ function openCompact(ticket,turkish=true){
   }).catch(()=>{});
   status.textContent=cached?.coverage==="edges"?local("Önbellek: kaydırma alanının iki ucu tarandı; sunucudaki bütünlük garanti edilmez.","Cache: both scroll edges scanned; server completeness is not guaranteed."):cached?.coverage==="limited"?local("Önbellek boyut sınırına ulaştı; son tam mesajlar tutuluyor.","Cache limit reached; latest complete messages retained."):source.length?local("Geçmiş yalnız Tüm geçmişi tara ile yüklenir. Başlatılan tarama ikon modunda da sürer.","History loads only when you scan it. A started scan continues in mini mode."):local("Yüklenmiş sohbet mesajı bulunamadı; geçmişi taramayı deneyebilirsin.","No loaded messages found; try scanning history.");
 }
-window.__floatingChatTools={recentChats:()=>recentChatLinks(document,location.origin),openRecentSidebar:()=>openRecentSidebar(document),openRecentSearch:()=>openRecentSearch(document),open(which,ticket,turkish=true){if(which==="compact")openCompact(ticket,turkish);},close,cacheTick,setMini,markDirty,onPhase};
+window.__floatingChatTools={open(which,ticket,turkish=true){if(which==="compact")openCompact(ticket,turkish);},close,cacheTick,setMini,markDirty,onPhase};
 })();
