@@ -1722,9 +1722,19 @@ class BrowserService:Service() {
         }
         // The visual transition is scoped to the displayed session, never to a poll or
         // recomposition. Initial composition and switching to an already-ready tab stay still.
+        // Chat and automation are two independent channels. The page owns
+        // the halo and lower-right badge; the loop owns a square upper-left badge.
+        private fun dockPageColor(phase:Phase)=when(phase){
+            Phase.IDLE->Color(0xFF8996AA)
+            Phase.BUSY->Color(0xFF65ADFF)
+            Phase.READY->Color(0xFF75E29A)
+            Phase.ACTION->Color(0xFFFFC477)
+            Phase.ERROR->Color(0xFFFF7585)
+            Phase.UNKNOWN->Color(0xFF8996AA)
+        }
         @Composable private fun dockMotion(session:Session):Pair<Color,androidx.compose.runtime.State<Float>>{
             val phase=session.phase
-            val color by animateColorAsState(phaseColor(phase),animationSpec=tween(360),label="dock status tint")
+            val color by animateColorAsState(dockPageColor(phase),animationSpec=tween(360),label="dock status tint")
             var previous by remember(session.id){mutableStateOf(phase)}
             val motion=remember(session.id){Animatable(1f)}
             LaunchedEffect(session.id,phase){
@@ -1751,35 +1761,6 @@ class BrowserService:Service() {
                 val radius=d*(.70f+.16f*flow+.04f*pulse)
                 val corner=CornerRadius(d*(if(rounded).40f else .5f))
                 drawRoundRect(Color(0xFF10151C).copy(alpha=.93f),cornerRadius=corner)
-                if(task!=null){
-                    // Task color uses the original halo area, with no extra badge or layout.
-                    // Remove elapsed time clockwise from 12 o’clock. A thin edge arc
-                    // keeps the remaining fraction legible even on secondary icons.
-                    val tint=loopColor(task.status)
-                    val fraction=task.haloRemaining(phase,maxOf(clock?.value?:0L,SystemClock.elapsedRealtime()))
-                    val remaining=fraction?:1f
-                    val sweepAngle=360f*remaining
-                    val startAngle=-90f+360f*(1f-remaining)
-                    val stroke=(d*.075f).coerceAtLeast(1f)
-                    val inset=stroke/2f+1f
-                    val ringSize=Size((size.width-2f*inset).coerceAtLeast(1f),(size.height-2f*inset).coerceAtLeast(1f))
-                    drawOval(tint.copy(alpha=.13f),topLeft=Offset(inset,inset),size=ringSize,style=Stroke(stroke))
-                    if(remaining>0f){
-                        val halo=Brush.radialGradient(0f to tint.copy(alpha=.92f),.5f to tint.copy(alpha=.83f),.76f to tint.copy(alpha=.51f),1f to tint.copy(alpha=0f),center=center,radius=d*.73f)
-                        if(remaining>=1f)drawRoundRect(halo,cornerRadius=corner)
-                        else{
-                            val reach=size.width+size.height
-                            val sector=Path().apply{
-                                moveTo(center.x,center.y)
-                                arcTo(ComposeRect(center.x-reach,center.y-reach,center.x+reach,center.y+reach),startAngle,sweepAngle,false)
-                                close()
-                            }
-                            clipPath(sector){drawRoundRect(halo,cornerRadius=corner)}
-                        }
-                        drawArc(tint,startAngle,sweepAngle,false,topLeft=Offset(inset,inset),size=ringSize,style=Stroke(stroke))
-                    }
-                    return@Canvas
-                }
                 drawRoundRect(
                     brush=Brush.radialGradient(
                         0f to color.copy(alpha=.96f*strength),
@@ -1800,6 +1781,32 @@ class BrowserService:Service() {
                     0f to Color.White.copy(alpha=.32f*flash),
                     .55f to color.copy(alpha=.46f*flash),
                     1f to Color.Transparent,center=Offset(size.width*.38f,size.height*.36f),radius=d*.82f),cornerRadius=corner)
+                // A violet progress arc is present only while a loop is
+                // actually counting down; it never replaces the page halo.
+                val fraction=task?.haloRemaining(phase,maxOf(clock?.value?:0L,SystemClock.elapsedRealtime()))
+                if(fraction!=null){
+                    val stroke=(d*.065f).coerceAtLeast(1f)
+                    val inset=stroke/2f+1f
+                    val ringSize=Size((size.width-2f*inset).coerceAtLeast(1f),(size.height-2f*inset).coerceAtLeast(1f))
+                    val tint=loopColor(LoopStatus.RUNNING)
+                    drawOval(tint.copy(alpha=.30f),topLeft=Offset(inset,inset),size=ringSize,style=Stroke(stroke))
+                    if(fraction>0f)drawArc(tint,-90f+360f*(1f-fraction),360f*fraction,false,topLeft=Offset(inset,inset),size=ringSize,style=Stroke(stroke))
+                }
+            }
+        }
+        @Composable private fun DockLoopBadge(task:LoopRun,modifier:Modifier){
+            val tint=loopColor(task.status)
+            Box(modifier.background(Color(0xFF171321),RoundedCornerShape(4.dp)).border(1.dp,tint,RoundedCornerShape(4.dp)),contentAlignment=Alignment.Center){
+                Canvas(Modifier.fillMaxSize(.62f)){
+                    val w=size.width;val h=size.height;val stroke=(size.minDimension*.15f).coerceAtLeast(1f)
+                    fun line(x1:Float,y1:Float,x2:Float,y2:Float)=drawLine(tint,Offset(w*x1,h*y1),Offset(w*x2,h*y2),stroke,StrokeCap.Round)
+                    when(task.status){
+                        LoopStatus.RUNNING->drawPath(Path().apply{moveTo(w*.18f,h*.08f);lineTo(w*.92f,h*.5f);lineTo(w*.18f,h*.92f);close()},tint)
+                        LoopStatus.PAUSED->{line(.26f,.13f,.26f,.87f);line(.74f,.13f,.74f,.87f)}
+                        LoopStatus.DONE->{line(.1f,.5f,.4f,.8f);line(.4f,.8f,.9f,.2f)}
+                        LoopStatus.STOPPED->drawRect(tint,topLeft=Offset(w*.16f,h*.16f),size=Size(w*.68f,h*.68f))
+                    }
+                }
             }
         }
         @Composable private fun Mini(){
@@ -1838,7 +1845,8 @@ class BrowserService:Service() {
                                     scaleX=1f+.06f*pulse;scaleY=scaleX
                                 })
                                 else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(otherColor,CircleShape))
-                                if(task!=null&&other.phase in setOf(Phase.ACTION,Phase.ERROR))Box(Modifier.align(Alignment.BottomEnd).size((tiny*.25f).coerceAtLeast(5.dp)).background(otherColor,CircleShape))
+                                if(other.phase!=Phase.IDLE)Box(Modifier.align(Alignment.BottomEnd).size((tiny*.29f).coerceAtLeast(6.dp)).background(otherColor,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape))
+                                if(task!=null)DockLoopBadge(task,Modifier.align(Alignment.TopStart).size((tiny*.38f).coerceAtLeast(10.dp)))
                             }
                         }
                     }
@@ -1854,8 +1862,9 @@ class BrowserService:Service() {
                             val pulse=DockAttention.pulse(phase,motion.value)
                             scaleX=1f+.065f*pulse;scaleY=scaleX
                         })
-                        // The task occupies the existing halo; the page phase stays in the corner.
-                        // No text labels; the corner badge is a static vector glyph.
+                        if(task!=null)DockLoopBadge(task,Modifier.align(Alignment.TopStart).size(badge))
+                        // Normal chat completion is always green and round.
+                        // Automation completion is a separate square badge.
                         if(phase!=Phase.IDLE)Box(Modifier.align(Alignment.BottomEnd).size(badge)
                             .background(color,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape),
                             contentAlignment=Alignment.Center){
