@@ -27,7 +27,7 @@ internal data class AgentAssignment(val id:String,val role:String,val task:Strin
 internal enum class AgentWork { QUEUED, OPENING, HANDSHAKE, WORKING, WAITING, RECOVERING, BLOCKED, DONE, STOPPED }
 internal fun AgentWork.terminal()=this==AgentWork.DONE||this==AgentWork.STOPPED
 internal data class AgentWorker(val assignment:AgentAssignment,val window:String?=null,val state:AgentWork=AgentWork.QUEUED,
-    val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true)
+    val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true,val log:List<String> = emptyList(),val fresh:Boolean=false,val bootRetries:Int=0)
 internal data class AgentTeam(val root:String,val rootUrl:String,val project:String,val deadline:Long,val workers:List<AgentWorker>,val closed:Boolean=false){
     fun worker(id:String)=workers.firstOrNull{it.assignment.id==id}
     fun member(window:String)=workers.firstOrNull{it.window==window}

@@ -110,14 +110,14 @@ class MiniMonitorDeviceTest{
         assertEquals("true",eval("window.fixtureStart()"))
         await("expanded BUSY"){phase()==Phase.BUSY}
         main{requireNotNull(MonitorFixture.window).minimize()}
-        await("mini blue badge"){main{BrowserState.sessions.single().mode==Mode.MINI}&&phase()==Phase.BUSY&&colorCount(0xFF88AEFF.toInt())>=12}
+        await("mini blue badge"){main{BrowserState.sessions.single().mode==Mode.MINI}&&phase()==Phase.BUSY&&colorCount(0xFF65ADFF.toInt())>=12}
         assertEquals("true",eval("window.fixtureFinish()"))
-        await("mini native READY and green badge"){phase()==Phase.READY&&colorCount(0xFF6DE1B5.toInt())>=12}
+        await("mini native READY and green badge"){phase()==Phase.READY&&colorCount(0xFF75E29A.toInt())>=12}
         // Also start a new turn while the WebView is already minimized.
         assertEquals("true",eval("window.fixtureStart()"))
-        await("second mini BUSY and blue"){phase()==Phase.BUSY&&colorCount(0xFF88AEFF.toInt())>=12}
+        await("second mini BUSY and blue"){phase()==Phase.BUSY&&colorCount(0xFF65ADFF.toInt())>=12}
         assertEquals("true",eval("window.fixtureFinish()"))
-        await("second mini READY and green"){phase()==Phase.READY&&colorCount(0xFF6DE1B5.toInt())>=12}
+        await("second mini READY and green"){phase()==Phase.READY&&colorCount(0xFF75E29A.toInt())>=12}
         val original=main{requireNotNull(MonitorFixture.window).web}
         main{AppearanceSettings.save(c,AppearanceSettings.value.copy(miniOpacity=.10f))}
         SystemClock.sleep(300)
@@ -127,6 +127,14 @@ class MiniMonitorDeviceTest{
         }
         main{requireNotNull(MonitorFixture.window).minimize()}
         await("mini for long press"){main{BrowserState.sessions.single().mode==Mode.MINI}}
+        main{AppearanceSettings.save(c,AppearanceSettings.value.copy(miniOpacity=1f))}
+        await("read reply keeps actual READY but green is dismissed"){
+            phase()==Phase.READY&&colorCount(0xFF75E29A.toInt())<12
+        }
+        assertEquals("true",eval("window.fixtureStart()"))
+        await("new reply after acknowledgement starts blue"){phase()==Phase.BUSY&&colorCount(0xFF65ADFF.toInt())>=12}
+        assertEquals("true",eval("window.fixtureFinish()"))
+        await("new unread reply restores green"){phase()==Phase.READY&&colorCount(0xFF75E29A.toInt())>=12}
         bubbleTouch(ViewConfiguration.getLongPressTimeout().toLong()+150)
         await("long press opens overview"){panelText("Açık pencereler")}
         await("actual page thumbnail rendered"){hasPreview(inst.uiAutomation.rootInActiveWindow)}

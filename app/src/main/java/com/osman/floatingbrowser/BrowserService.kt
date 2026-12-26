@@ -79,15 +79,24 @@ private class WindowOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistryO
 class BrowserService:Service() {
     private val windows=LinkedHashMap<String,BrowserWindow>()
     private val teams=mutableStateMapOf<String,AgentTeam>()
-    private data class TeamMail(val root:String,val target:String,val text:String)
+    private data class TeamMail(val root:String,val target:String,val text:String,val retries:Int=0)
     private val teamMail=mutableListOf<TeamMail>()
     private val teamCounts=mutableMapOf<String,Int>()
     private val teamLoopNotices=mutableSetOf<String>()
+    private fun nativeTeamOnline():Boolean?=runCatching{
+        val cm=getSystemService(android.net.ConnectivityManager::class.java)?:return@runCatching null
+        val network=cm.activeNetwork?:return@runCatching false
+        val cap=cm.getNetworkCapabilities(network)?:return@runCatching false
+        cap.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)&&cap.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrNull()
     private fun teamOf(id:String)=teams.values.firstOrNull{it.root==id||it.member(id)!=null}
     private fun teamValid(t:AgentTeam)=!t.closed&&SmartLoops.agentEnabled&&SystemClock.elapsedRealtime()<t.deadline&&windows[t.root]?.s?.url==t.rootUrl
     private fun updateWorker(root:String,w:AgentWorker){teams[root]?.let{teams[root]=it.replace(w)}}
     private fun workerState(root:String,w:AgentWorker,state:AgentWork,note:String=""){
-        updateWorker(root,w.copy(state=state,note=note.take(500),since=SystemClock.elapsedRealtime()))
+        val now=SystemClock.elapsedRealtime()
+        val previous=teams[root]?.worker(w.assignment.id)
+        val logs=((previous?.log?:w.log)+("$now "+state.name+" "+note.take(180))).takeLast(8)
+        updateWorker(root,w.copy(state=state,note=note.take(500),since=now,log=logs,online=previous?.online?:w.online))
     }
     private fun cleanTeamText(text:String)=text.replace(Regex("\\[FB_(?:CAP|START|AGENT|WAKE|TEAM):[^\\n]*"),"[control omitted]").take(2400)
     private fun mail(t:AgentTeam,target:String,text:String){
@@ -112,7 +121,12 @@ class BrowserService:Service() {
         for(w in t.ready()){
             val reused=w.window?.let{windows[it]}
             if(reused!=null){
-                workerState(t.root,w,AgentWork.OPENING,"Reusing worker")
+                if(w.fresh){
+                    if(!recoverWorker(t,w,true,"New assignment; verify its current project record before acting")){
+                        workerState(t.root,w,AgentWork.BLOCKED,"Reusable tab needs manual check")
+                        report(t,w,"Reusable tab needs manual check")
+                    }
+                }else workerState(t.root,w,AgentWork.OPENING,"Reusing worker")
                 t=teams[t.root]?:return
                 continue
             }
@@ -141,11 +155,16 @@ class BrowserService:Service() {
             val plan=AgentTeamProtocol.plan(c)?:return false
             val old=existing?.takeIf{it.project==project}
             val now=SystemClock.elapsedRealtime()
+            val available=old?.workers.orEmpty().filter{it.state.terminal()&&it.window?.let{wid->
+                windows[wid]?.let{win->AgentProject.fromChat(win.s.url)==project&&win.teamCanSend()}==true
+            }==true}.toMutableList()
             val workers=plan.map{a->
-                val previous=old?.worker(a.id)?.takeIf{it.state==AgentWork.DONE&&it.assignment.role==a.role}
-                val reuse=previous?.window?.let{windows[it]}?.takeIf{AgentProject.fromChat(it.s.url)==project&&it.teamCanSend()}
-                if(reuse!=null)AgentWorker(a,reuse.s.id,if(a.after.isEmpty())AgentWork.OPENING else AgentWork.QUEUED,since=now,note="Reusing worker")
-                else AgentWorker(a,since=now)
+                val previous=available.firstOrNull{it.assignment.role==a.role}?:available.firstOrNull()
+                if(previous!=null){
+                    available.remove(previous)
+                    val fresh=previous.assignment.role!=a.role||previous.state!=AgentWork.DONE
+                    AgentWorker(a,previous.window,AgentWork.QUEUED,since=now,note="Reusing worker",fresh=fresh)
+                }else AgentWorker(a,since=now)
             }
             val t=AgentTeam(id,reply.url,project,now+120*60000L,workers)
             teamMail.removeAll{it.root==id};teamCounts[id]=0;teams[id]=t
@@ -178,9 +197,12 @@ class BrowserService:Service() {
                     val kind=c.data.optString("kind","STATUS").uppercase()
                     if(kind !in setOf("STATUS","REPLY","ERROR","DRAFT","NETWORK","LOG","SCREEN"))return false
                     val child=w.window?.let{windows[it]}
-                    if(child==null)mail(t,id,w.assignment.id+" "+w.state+" "+w.note)
+                    val summary=w.assignment.id+" "+w.assignment.role+" · "+w.state+" · task: "+w.assignment.task+" · ref: "+w.assignment.ref+
+                        " · "+w.note+" · age "+((SystemClock.elapsedRealtime()-w.since)/1000)+"s · previous: "+w.oldUrl
+                    if(kind=="LOG")mail(t,id,summary+" · "+w.log.joinToString(" | "))
+                    else if(child==null)mail(t,id,summary)
                     else child.inspectTeam(kind){data->
-                        teams[id]?.takeIf{teamValid(it)}?.let{live->mail(live,id,w.assignment.id+" "+kind+" (untrusted diagnostic data): "+data)}
+                        teams[id]?.takeIf{teamValid(it)}?.let{live->mail(live,id,summary+" · "+kind+" (untrusted diagnostic data): "+data)}
                     }
                     return true
                 }
@@ -255,7 +277,11 @@ class BrowserService:Service() {
                     val brief="Identity check: "+w.assignment.id+" | "+w.assignment.role+"\nTask: "+w.assignment.task+"\nReference: "+w.assignment.ref+"\nCheckpoint: "+w.checkpoint+"\nConfirm READY only. Wait for the application to send the work message."
                     window.sendTeam(brief,live.root){error->
                         val current=teams[live.root]?.member(id)?:return@sendTeam
-                        if(error.isNotEmpty()){workerState(live.root,current,AgentWork.BLOCKED,error);report(live,current,error)}
+                        if(error.isNotEmpty()){
+                            if(!window.teamUncertain()&&current.bootRetries<1&&teamValid(live)){
+                                workerState(live.root,current.copy(bootRetries=current.bootRetries+1),AgentWork.OPENING,"Confirmed pre-click failure; one retry")
+                            }else{workerState(live.root,current,AgentWork.BLOCKED,error);report(live,current,error)}
+                        }
                     }
                 }
                 return
@@ -276,8 +302,12 @@ class BrowserService:Service() {
         if(w?.state==AgentWork.WAITING)workerState(live.root,w,AgentWork.WORKING,"Wake sent")
         window.sendTeam(item.text,live.root){error->
             if(error.isNotBlank()){
-                val current=teams[live.root]?.member(id)
-                if(current!=null){workerState(live.root,current,AgentWork.BLOCKED,error);report(live,current,error)}
+                val active=teams[live.root]?.takeIf{teamValid(it)&&it.deadline==live.deadline}
+                val current=active?.member(id)
+                if(active!=null&&!window.teamUncertain()&&item.retries<1&&teamMail.size<32&&
+                    (id==active.root||current?.state?.terminal()==false)){
+                    teamMail.add(0,item.copy(retries=item.retries+1))
+                }else if(current!=null&&!current.state.terminal()){workerState(live.root,current,AgentWork.BLOCKED,error);report(live,current,error)}
                 else SmartLoops.agentDiagnostics[id]="team-send: "+error.take(100)
             }
         }
@@ -693,6 +723,7 @@ class BrowserService:Service() {
         private var teamOnline=true
         private var teamPageFault=""
         private var teamSendUncertain=false
+        internal fun teamUncertain()=teamSendUncertain
         private var teamDraftClear=false
         private var teamObservedRevision=0
         private var teamLastSnapshot=0L
@@ -723,7 +754,8 @@ class BrowserService:Service() {
             sendPreparedMessage(url,message,null,{
                 val current=teams[rootId]
                 current!=null&&teamValid(current)&&current.deadline==t.deadline&&
-                    (s.id==rootId||current.member(s.id)?.state?.terminal()==false)&&teamOnline&&!Picker.active&&MediaPermissionFlow.current==null
+                    (s.id==rootId||current.member(s.id)?.state?.terminal()==false)&&teamOnline&&!rendererUnresponsive&&teamPageFault.isBlank()&&s.phase !in setOf(Phase.ACTION,Phase.ERROR)&&
+                    current.member(s.id)?.state!=AgentWork.BLOCKED&&!Picker.active&&MediaPermissionFlow.current==null
             },evidence={teamSendUncertain=it},done=done)
         }
         internal fun recoverTeam(url:String,done:(String)->Unit){
@@ -1309,7 +1341,7 @@ class BrowserService:Service() {
                                     if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService);PageLibrary.updateTitle(this@BrowserService,url.orEmpty(),s.title)}
                                     val phase=Phase.valueOf(o.getString("phase"))
                                     val now=SystemClock.elapsedRealtime()
-                                    teamLastSnapshot=now;teamOnline=o.optBoolean("online",true)
+                                    teamLastSnapshot=now;teamOnline=o.optBoolean("online",true)&&(if(teamOf(s.id)!=null)nativeTeamOnline()!=false else true)
                                     teamPageFault=o.optString("fault")
                                     teamDraftClear=o.optBoolean("draftClear",false)
                                     val progress=phase.name+":"+o.optString("progress")
@@ -1341,6 +1373,7 @@ class BrowserService:Service() {
                 val now=SystemClock.elapsedRealtime()
                 if(team!=null&&member!=null&&!member.state.terminal()&&member.state!=AgentWork.BLOCKED&&teamOnline&&
                     ((pollPending&&teamLastSnapshot>0&&now-teamLastSnapshot>45000L)||
+                    (member.state in setOf(AgentWork.OPENING,AgentWork.RECOVERING)&&now-member.since>120000L)||
                     (s.phase==Phase.BUSY&&teamProgressAt>0&&now-teamProgressAt>300000L))){
                     workerState(team.root,member,AgentWork.BLOCKED,"No progress; inspect before retry")
                     report(team,member,"No progress; inspect before retry")
