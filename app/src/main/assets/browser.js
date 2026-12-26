@@ -154,9 +154,10 @@
        // an exact final protocol line plus a fresh grant and 4.5s stable
        // response is sufficient; arbitrary prose is not.
        const text=replyText(latestMessage()),finalLine=text.trimEnd().split(/\r?\n/).at(-1)||"";
-       const start="[FB_START:"+agentKey+":WAKE:";
-       const step="[FB_AGENT:"+agentKey+":";
-       const command=finalLine.startsWith(start)||finalLine.startsWith(step);
+       const start=finalLine.match(/^\[FB_START:([a-f0-9]{32}):WAKE:([0-9]{1,4})\]$/);
+       const step=finalLine.match(/^\[FB_AGENT:([a-f0-9]{32}):[0-9]{1,3}:(?:WAKE:([0-9]{1,4})|DONE|STOP|NEED_USER)\]$/);
+       const matched=start||step;
+       const command=!!matched&&matched[1]===agentKey&&(!matched[2]||Number(matched[2])>=10&&Number(matched[2])<=3600);
        if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser&&(o.terminal||state==="IDLE"&&command)){
          const candidate=ev.id+":"+o.signature+":"+finalLine;
          agentScanStatus+=":settling";
