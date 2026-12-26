@@ -135,7 +135,7 @@ class BrowserService:Service() {
             onSend={message,done->target.sendQuickReply(reply,message,done)})
         replyPopup=popup;replyPopupId=id
         if(!popup.show()){closeReplyPopup();Toast.makeText(this,tr("Yanıt penceresi açılamadı.","Could not open reply window."),Toast.LENGTH_SHORT).show()}
-        else downloadBar?.raise()
+        else {target.acknowledgeDock();downloadBar?.raise()}
     }
     private fun openDockSession(id:String){
         val target=windows[id]?:return
@@ -436,6 +436,27 @@ class BrowserService:Service() {
             private set
         private var readRevision=-1
         private var readUrl=""
+        private var dockReadRevision by mutableIntStateOf(0)
+        private var dockReplyRevision by mutableIntStateOf(0)
+        private var dockSeenTerminal by mutableStateOf("")
+        private fun chatVisible()=attached&&s.mode!=Mode.MINI&&focused&&!managerOpen&&!nativeOpen&&
+            !Picker.active&&MediaPermissionFlow.current==null&&!LoopLibraryVisibility.visible&&
+            getSystemService(PowerManager::class.java)?.isInteractive==true
+        internal fun acknowledgeDock(){
+            dockReadRevision=dockReplyRevision
+            SmartLoops.visibleRun(s)?.takeIf{it.status==LoopStatus.DONE||it.status==LoopStatus.STOPPED}?.let{
+                dockSeenTerminal=it.token+":"+it.status.name
+            }
+        }
+        private fun observeDock(phase:Phase,revision:Int){
+            if(phase==Phase.READY&&revision>0)dockReplyRevision=revision
+            if(chatVisible())acknowledgeDock()
+        }
+        internal fun dockPhase():Phase=if(s.phase==Phase.READY&&dockReplyRevision<=dockReadRevision)Phase.IDLE else s.phase
+        internal fun dockTask():LoopRun?=SmartLoops.visibleRun(s)?.takeUnless{
+            (it.status==LoopStatus.DONE||it.status==LoopStatus.STOPPED)&&dockSeenTerminal==it.token+":"+it.status.name
+        }
+        private fun resetDockRead(){dockReplyRevision=0;dockReadRevision=0;dockSeenTerminal=""}
         private var agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
         private val consumedAgentTurns=mutableSetOf<String>()
         private fun agentSuffix()=if(SmartLoops.agentEnabled)"\n\n"+AgentLoopProtocol.capability(agentCapabilityKey) else ""
@@ -762,7 +783,7 @@ class BrowserService:Service() {
             val url=if(dead)s.url else recoveryPageUrl(old.url,s.url)
             closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest()
             mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();SmartLoops.interrupt(s.id)
-            pageEpoch++;lastPromptConfig="";resetHistoryClock();contextPasteId="";pollPending=false;quickSending=false;archiveSaving=false
+            resetDockRead();pageEpoch++;lastPromptConfig="";resetHistoryClock();contextPasteId="";pollPending=false;quickSending=false;archiveSaving=false
             downloads.cancelAll();downloadAllowedUntil=0L;lastGesture=0L;previewTicket=""
             popupSource=null;popupParentId=null;popupRouting=false
             rendererUnresponsive=false;faviconSource=null
@@ -987,13 +1008,17 @@ class BrowserService:Service() {
                                     if(!quickSending)applyPhase(phase)
                                     val revision=o.optInt("revision")
                                     val currentUrl=o.optString("url")
+                                    if(!quickSending)observeDock(phase,revision)
                                     if(SmartLoops.agentEnabled&&NativeChatInput.allowed(currentUrl)&&!SmartLoops.active(s.id)&&(phase!=Phase.READY||revision<=0)){
                                         val status=o.optString("agentScanStatus","no-snapshot-status").take(100)
                                         SmartLoops.agentDiagnostics[s.id]="scan:"+status
                                     }
                                     if(phase==Phase.READY&&!quickSending&&(ReplySettings.value.mode==ReplyMode.POPUP||SmartLoops.watchesReply(s.id)||SmartLoops.agentEnabled&&NativeChatInput.allowed(currentUrl)))
                                         readCompletedReply(revision,currentUrl)
-                                    if(!quickSending)tickLoop(revision,currentUrl)
+                                    if(!quickSending){
+                                        tickLoop(revision,currentUrl)
+                                        if(chatVisible())acknowledgeDock()
+                                    }
                                 }
                             }
                         }
@@ -1081,6 +1106,7 @@ class BrowserService:Service() {
         fun activate(requestFocus:Boolean=true){
             showManager(false)
             if(s.mode==Mode.MINI)change(wasMode,requestFocus)else if(requestFocus)focus(this)
+            if(requestFocus&&chatVisible())acknowledgeDock()
         }
         fun isDockGestureActive()=miniActive
         fun deferDockExpansion(id:String):Boolean {
@@ -1340,9 +1366,10 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();SmartLoops.interrupt(s.id);pageEpoch++;lastPromptConfig="";quickSending=false;resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();SmartLoops.interrupt(s.id);resetDockRead();pageEpoch++;lastPromptConfig="";quickSending=false;resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
+                        if(s.url!=url)resetDockRead()
                         s.url=url;pageViewport.setBottomAnchor(chatHost(Uri.parse(url).host));BrowserState.store(this@BrowserService)
                         PageLibrary.visit(this@BrowserService,url,view.title.orEmpty());syncPromptHook()
                     }
@@ -1733,7 +1760,7 @@ class BrowserService:Service() {
             Phase.UNKNOWN->Color(0xFF8996AA)
         }
         @Composable private fun dockMotion(session:Session):Pair<Color,androidx.compose.runtime.State<Float>>{
-            val phase=session.phase
+            val phase=windows[session.id]?.dockPhase()?:session.phase
             val color by animateColorAsState(dockPageColor(phase),animationSpec=tween(360),label="dock status tint")
             var previous by remember(session.id){mutableStateOf(phase)}
             val motion=remember(session.id){Animatable(1f)}
@@ -1747,7 +1774,7 @@ class BrowserService:Service() {
             }
             return color to motion.asState()
         }
-        @Composable private fun DockAura(phase:Phase,color:Color,motion:androidx.compose.runtime.State<Float>,modifier:Modifier,rounded:Boolean,task:LoopRun?=null,clock:androidx.compose.runtime.State<Long>?=null){
+        @Composable private fun DockAura(phase:Phase,color:Color,motion:androidx.compose.runtime.State<Float>,modifier:Modifier,rounded:Boolean,task:LoopRun?=null,clock:androidx.compose.runtime.State<Long>?=null,actualPhase:Phase=phase){
             // Two inexpensive radial gradients, behind the site mark. No blur layer,
             // shadow, infinite animation or change to the measured input bounds.
             Canvas(modifier){
@@ -1783,7 +1810,7 @@ class BrowserService:Service() {
                     1f to Color.Transparent,center=Offset(size.width*.38f,size.height*.36f),radius=d*.82f),cornerRadius=corner)
                 // A violet progress arc is present only while a loop is
                 // actually counting down; it never replaces the page halo.
-                val fraction=task?.haloRemaining(phase,maxOf(clock?.value?:0L,SystemClock.elapsedRealtime()))
+                val fraction=task?.haloRemaining(actualPhase,maxOf(clock?.value?:0L,SystemClock.elapsedRealtime()))
                 if(fraction!=null){
                     val stroke=(d*.065f).coerceAtLeast(1f)
                     val inset=stroke/2f+1f
@@ -1834,30 +1861,31 @@ class BrowserService:Service() {
                         key(other.id){
                             val (otherColor,otherMotion)=dockMotion(other)
                             val tiny=with(density){position.size.toDp()}
-                            val task=SmartLoops.visibleRun(other)
-                            val description=miniTitle(other.title)+" · "+miniPhaseText(other.phase)+(task?.let{" · Smart Loop: "+runStatus(it)}?:"")
+                            val task=windows[other.id]?.dockTask()
+                            val otherPhase=windows[other.id]?.dockPhase()?:other.phase
+                            val description=miniTitle(other.title)+" · "+miniPhaseText(otherPhase)+(task?.let{" · Smart Loop: "+runStatus(it)}?:"")
                             Box(Modifier.absoluteOffset(x=with(density){position.left.toDp()},y=with(density){position.top.toDp()})
                                 .size(tiny).semantics{contentDescription=description},
                                 contentAlignment=Alignment.Center){
-                                DockAura(other.phase,otherColor,otherMotion,Modifier.matchParentSize(),false,task,clock)
+                                DockAura(otherPhase,otherColor,otherMotion,Modifier.matchParentSize(),false,task,clock,other.phase)
                                 if(other.siteIcon!=null)SiteMark(other,Modifier.fillMaxSize(.78f).graphicsLayer{
-                                    val pulse=DockAttention.pulse(other.phase,otherMotion.value)
+                                    val pulse=DockAttention.pulse(otherPhase,otherMotion.value)
                                     scaleX=1f+.06f*pulse;scaleY=scaleX
                                 })
                                 else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(otherColor,CircleShape))
-                                if(other.phase!=Phase.IDLE)Box(Modifier.align(Alignment.BottomEnd).size((tiny*.29f).coerceAtLeast(6.dp)).background(otherColor,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape))
+                                if(otherPhase!=Phase.IDLE)Box(Modifier.align(Alignment.BottomEnd).size((tiny*.29f).coerceAtLeast(6.dp)).background(otherColor,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape))
                                 if(task!=null)DockLoopBadge(task,Modifier.align(Alignment.TopStart).size((tiny*.38f).coerceAtLeast(10.dp)))
                             }
                         }
                     }
-                    val phase=current.phase
+                    val phase=windows[current.id]?.dockPhase()?:current.phase
                     val (color,motion)=key(current.id){dockMotion(current)}
                     val badge=(main*.28f).coerceIn(14.dp,32.dp)
-                    val task=SmartLoops.visibleRun(current)
+                    val task=windows[current.id]?.dockTask()
                     val description=miniTitle(current.title)+" · "+miniPhaseText(phase)+(task?.let{" · Smart Loop: "+runStatus(it)}?:"")
                     val position=geometry.icons.first()
                     Box(Modifier.absoluteOffset(x=with(density){position.left.toDp()},y=with(density){position.top.toDp()}).size(main).semantics{contentDescription=description}){
-                        DockAura(phase,color,motion,Modifier.matchParentSize(),true,task,clock)
+                        DockAura(phase,color,motion,Modifier.matchParentSize(),true,task,clock,current.phase)
                         SiteMark(current,Modifier.align(Alignment.Center).size(main*DockGeometry.MAIN_ICON_RATIO).graphicsLayer{
                             val pulse=DockAttention.pulse(phase,motion.value)
                             scaleX=1f+.065f*pulse;scaleY=scaleX
