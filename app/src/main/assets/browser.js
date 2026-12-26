@@ -38,7 +38,7 @@
    function messageBody(e){
      return e?.querySelector?.('[data-markdown-text-style],.markdown,[data-bubble-text]')||e;
    }
-   let completedSignature="",revision=0,quick=null,agentKey="",agentCandidate="",agentCandidateSince=0;
+   let completedSignature="",revision=0,quick=null,agentKey="",agentScope="",agentBaselineUser="",agentCandidate="",agentCandidateSince=0;
    // Do not depend on one ChatGPT DOM generation. A stable message/turn ID
    // is preferred; a deterministic content identity is a conservative
    // fallback (identical ID-less turns cannot launch twice).
@@ -114,8 +114,8 @@
        if(o.signature&&o.signature!==baseline)responseSeen=true;
        cancelReady();publish("BUSY");return;
      }
-     if(state==="ERROR"){agentCandidate="";busySeen=false;responseSeen=false;cancelReady();publish("ERROR");return;}
-     if(state==="ACTION"){agentCandidate="";cancelReady();publish("ACTION");return;}
+     if(state==="ERROR"){agentCandidate="";agentBaselineUser=grantIdentity(latestUser());busySeen=false;responseSeen=false;cancelReady();publish("ERROR");return;}
+     if(state==="ACTION"){agentCandidate="";agentBaselineUser=grantIdentity(latestUser());cancelReady();publish("ACTION");return;}
      if(busySeen&&o.signature&&o.signature!==baseline)responseSeen=true;
      const fallback=state==="UNKNOWN"&&responseSeen&&!!o.signature;
      if(busySeen&&(state==="IDLE"||fallback)){
@@ -140,9 +140,9 @@
      // A very short reply can finish between polling/mutation callbacks.
      // Recover ONLY a capability-bearing user turn, with terminal controls,
      // a stable assistant signature and no busy/action/error state.
-     if(!busySeen&&state==="IDLE"&&o.terminal&&o.signature&&o.signature!==completedSignature&&agentKey){
+     if(!busySeen&&state==="IDLE"&&o.terminal&&o.signature&&o.signature!==completedSignature&&agentKey&&agentScope===hookScope()){
        const ev=agentEvidence(agentKey);
-       if(ev.grant||ev.continuation){
+       if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser){
          const candidate=ev.id+":"+o.signature;
          if(agentCandidate!==candidate){agentCandidate=candidate;agentCandidateSince=Date.now();}
          else if(Date.now()-agentCandidateSince>=1800){
@@ -252,7 +252,10 @@
    window.__floatingSetPromptHook=o=>{
      if(!o||o.scope!==hookScope()||typeof o.prefix!=="string"||typeof o.suffix!=="string"||o.prefix.length+o.suffix.length>16000)return false;
      const nextKey=/^[a-f0-9]{32}$/.test(o.agentKey||"")?o.agentKey:"";
-     if(nextKey!==agentKey){agentKey=nextKey;agentCandidate="";}
+     if(nextKey!==agentKey||agentScope!==o.scope){
+       agentKey=nextKey;agentScope=o.scope;agentCandidate="";
+       agentBaselineUser=grantIdentity(latestUser());
+     }
      if(promptHook?.scope===o.scope&&promptHook.prefix===o.prefix&&promptHook.suffix===o.suffix)return true;
      promptHook=o.prefix||o.suffix?{scope:o.scope,prefix:o.prefix,suffix:o.suffix}:null;
      return true;
