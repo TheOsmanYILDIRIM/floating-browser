@@ -47,6 +47,9 @@ class Session(val id: String = UUID.randomUUID().toString(), start: String = "ht
     var desktop by mutableStateOf(false)
     var opacity by mutableFloatStateOf(1f)
     var error by mutableStateOf("")
+    var agentParent by mutableStateOf("")
+    var agentAlias by mutableStateOf("")
+    var agentRole by mutableStateOf("")
 }
 data class WindowAutomation(val minimizeOutside:Boolean=true,val expandOnReady:Boolean=true) {
     fun outside(mode:Mode,menuOpen:Boolean):Mode? =
@@ -202,12 +205,13 @@ object BrowserState {
         val p=c.getSharedPreferences("sessions",0)
         dockPosition=Position(p.getFloat("dockX",1f),p.getFloat("dockY",.35f))
     }
-    private fun encode(items:List<Session>):String {
+    internal fun encode(items:List<Session>):String {
         val a=JSONArray()
         items.forEach { s -> a.put(JSONObject().apply {
             put("lastUsed",s.lastUsed);put("id",s.id); put("url",s.url); put("title",s.title); put("mode",s.mode.name); put("restoreMode",s.restoreMode.name)
             put("mx",s.mini.x);put("my",s.mini.y);put("fx",s.floating.x);put("fy",s.floating.y)
             put("w",s.width);put("h",s.height);put("zoom",s.zoom);put("desktop",s.desktop);put("opacity",s.opacity)
+            put("agentParent",s.agentParent);put("agentAlias",s.agentAlias);put("agentRole",s.agentRole)
         }) }
         return a.toString()
     }
@@ -227,7 +231,7 @@ object BrowserState {
     fun resumeCandidates(c:Context):List<Session> = orderedSessions(restore(c).ifEmpty{
         decode(c.getSharedPreferences("sessions",0).getString("savedWorkspace","[]"))
     })
-    private fun decode(raw:String?):List<Session> = runCatching{
+    internal fun decode(raw:String?):List<Session> = runCatching{
         val a=JSONArray(raw?:"[]")
         (0 until a.length()).map { i -> val o=a.getJSONObject(i)
             Session(o.getString("id"),o.getString("url")).apply {
@@ -238,6 +242,9 @@ object BrowserState {
                 width=o.optDouble("w",.9).toFloat();height=o.optDouble("h",.7).toFloat()
                 zoom=PageZoom.clamp(o.optInt("zoom",100)); desktop=o.optBoolean("desktop")
                 opacity=o.optDouble("opacity",1.0).toFloat().coerceIn(.45f,1f)
+                agentParent=o.optString("agentParent").take(128)
+                agentAlias=o.optString("agentAlias").take(2)
+                agentRole=o.optString("agentRole").take(48)
             }
         }
     }.getOrDefault(emptyList())

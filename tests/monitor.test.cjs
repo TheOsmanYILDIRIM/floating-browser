@@ -127,9 +127,12 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  const visible=()=>[{}];
  const reply={id:"a1",getClientRects:visible,getAttribute:attrs({"data-message-role":"assistant"}),innerText:"Yeni cevap",textContent:"Yeni cevap"};
  const user={id:"u2",getClientRects:visible,getAttribute:attrs({"data-message-role":"user"}),innerText:"",textContent:""};
- let attachment=false,buttonEnabled=true,sendMode="normal",insertMode="normal";
- const send={getClientRects:visible,get disabled(){return !buttonEnabled},getAttribute:attrs({"data-testid":"composer-submit-button","aria-label":"Send message"}),click(){clicks++;if(sendMode==="no-op")return;if(sendMode==="different"){user.innerText=user.textContent="Different";editor.innerText="";state="sent";return}if(sendMode==="hidden"){editor.innerText="";state="busy";return}if(sendMode==="silent"){editor.innerText="";state="idle";return}user.innerText=user.textContent=editor.innerText;editor.innerText="";state="sent"}};
- const area={querySelectorAll:()=>[send],querySelector:()=>attachment?{}:null};
+ let attachment=false,buttonEnabled=true,sendMode="normal",insertMode="normal",projectForm=false,submits=0;
+ const send={getClientRects:visible,get disabled(){return !buttonEnabled},getAttribute:k=>projectForm?({"data-composer-primary-action":"","type":"submit","aria-label":"Gönder"}[k]??null):({"data-testid":"composer-submit-button","aria-label":"Send message"}[k]??null),click(){clicks++;if(sendMode==="no-op")return;if(sendMode==="different"){user.innerText=user.textContent="Different";editor.innerText="";state="sent";return}if(sendMode==="hidden"){editor.innerText="";state="busy";return}if(sendMode==="silent"){editor.innerText="";state="idle";return}user.innerText=user.textContent=editor.innerText;editor.innerText="";state="sent"}};
+ const area={querySelectorAll:()=>[send],querySelector:()=>attachment?{}:null,
+   getAttribute:k=>projectForm?({"data-composer-placement":"home","data-chatgpt-composer":""}[k]??null):null,
+   requestSubmit(button){assert.equal(button,send);submits++;if(sendMode==="no-op")return;user.innerText=user.textContent=editor.innerText;editor.innerText="";state="sent"}};
+
  let editor={tagName:"DIV",getClientRects:visible,getAttribute:attrs({}),innerText:"",focus(){},closest:()=>area};
  const errors=[];
  const w={FloatingBridge:{postMessage(v){const o=JSON.parse(v);if(o.kind==="prompt-hook-error")errors.push(o.reason)}}};w.top=w;
@@ -137,7 +140,8 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  const doc={documentElement:{},title:"Test",addEventListener(name,fn){(listeners[name]??=[]).push(fn)},createRange(){return {selectNodeContents(){},collapse(start){this.start=start}}},querySelectorAll(s){
    if(s==="[data-message-role]")return state==="idle"||state==="busy"?[]:state==="sent"?[reply,user]:[reply];
    if(s.includes("stop-button"))return state==="busy"?[{getClientRects:visible}]:[];
-   if(s.includes("prompt-textarea"))return [editor];
+   if(s.includes("prompt-textarea"))return !projectForm||s.includes('form[data-chatgpt-composer]')?[editor]:[];
+   if(projectForm&&s.includes('form[data-chatgpt-composer]')&&s.includes('contenteditable'))return [editor];
    return [];
  },execCommand(cmd,ui,text){if(cmd!=="insertText")return false;insertions++;editor.innerText=boundary===null?text:boundary?text+editor.innerText:editor.innerText+text;boundary=null;
    if(insertMode==="hook-paragraphs"){const lines=editor.innerText.split("\n");editor.nodeType=1;editor.childNodes=lines.map(line=>({nodeType:1,tagName:"P",childNodes:line?[{nodeType:3,nodeValue:line}]:[{nodeType:1,tagName:"BR",childNodes:[]}]}));editor.innerText=lines.join("\n\n");return false;}
@@ -152,7 +156,7 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  if(initial==="ready"){state="busy";w.__floatingPhase();state="reply";w.__floatingPhase();advance(1800);}else{state=initial;w.__floatingPhase();}
  const r=w.__floatingReadReply();
  function intent(kind,target,extra={}){let stopped=false,prevented=false;const ev={target,isTrusted:true,...extra,preventDefault(){prevented=true},stopImmediatePropagation(){stopped=true}};for(const fn of listeners[kind]||[]){fn(ev);if(stopped)break}if(!prevented&&(kind==="click"||kind==="submit"))send.click();return prevented}
- return {r,w,get editor(){return editor},replaceEditor(text=editor.innerText){editor={...editor,innerText:text,childNodes:undefined}},errors,loc,user,click:()=>intent("click",send),submit:()=>intent("submit",area,{submitter:send}),key:(extra={})=>intent("keydown",editor,{key:"Enter",...extra}),setAttachment(v){attachment=v},setButton(v){buttonEnabled=v},setSendMode(v){sendMode=v},setInsertMode(v){insertMode=v},change(v){state=v;w.__floatingPhase()},advance,counts:()=>({clicks,insertions}),prepare:(msg)=>w.__floatingQuickPrepare(loc.href,r.revision,msg)};
+ return {r,w,get editor(){return editor},replaceEditor(text=editor.innerText){editor={...editor,innerText:text,childNodes:undefined}},errors,loc,user,setProjectForm(v){projectForm=v},submissions:()=>submits,click:()=>intent("click",send),submit:()=>intent("submit",area,{submitter:send}),key:(extra={})=>intent("keydown",editor,{key:"Enter",...extra}),setAttachment(v){attachment=v},setButton(v){buttonEnabled=v},setSendMode(v){sendMode=v},setInsertMode(v){insertMode=v},change(v){state=v;w.__floatingPhase()},advance,counts:()=>({clicks,insertions}),prepare:(msg)=>w.__floatingQuickPrepare(loc.href,r.revision,msg)};
 }
 test("quick send verifies exact draft and clicks only once",()=>{
  const f=sendFixture();assert.equal(f.r.text,"Yeni cevap");assert.equal(f.prepare("Devam et"),"PREPARED");
@@ -700,4 +704,25 @@ test("project-home rich link rejects different target, nondecorative widget and 
    assert.equal(f.w.__floatingQuickCommit("project-first"),"STALE");
    assert.deepEqual(f.counts(),{clicks:0,insertions:1});
  }
+});
+
+test("actual project home form without editor id submits short identity exactly once",()=>{
+ const home="https://chatgpt.com/g/g-p-fixture/project",f=sendFixture("idle",home),key="a".repeat(32);
+ f.setProjectForm(true);
+ const msg="[FB_TEAM_EVENT] Identity check: A1 | Test\n[FB_CAP:"+key+"]\nDo not execute a task yet. Reply with only the exact final line below. Wait for the work message.\n[FB_TEAM:"+key+":READY:{}]";
+ assert.equal(f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-fixture/project",prefix:"",suffix:"",agentKey:key}),true);
+ assert.equal(f.w.__floatingNativePrepare(home,msg,"identity"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("identity"),"WAIT");
+ assert.equal(f.w.__floatingQuickCommit("identity"),"STALE");
+ assert.equal(f.w.__floatingQuickStatus("identity"),"SENT");
+ assert.equal(f.submissions(),1);assert.deepEqual(f.counts(),{clicks:0,insertions:1});
+});
+test("uncertain home form submission never falls back to click",()=>{
+ const home="https://chatgpt.com/g/g-p-fixture/project",f=sendFixture("idle",home);
+ f.setProjectForm(true);f.setSendMode("no-op");
+ assert.equal(f.w.__floatingNativePrepare(home,"Identity check","identity"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("identity"),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus("identity"),"WAIT");
+ assert.equal(f.w.__floatingQuickCommit("identity"),"STALE");
+ assert.equal(f.submissions(),1);assert.equal(f.counts().clicks,0);
 });

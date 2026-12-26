@@ -93,4 +93,29 @@ class SmartAgentsTest {
         assertTrue(teamMayRetry(false,0));assertFalse(teamMayRetry(false,1));assertFalse(teamMayRetry(true,0))
         assertFalse(t.replace(old.copy(state=AgentWork.STOPPED)).allows("root",chat+"root",parse("DONE")!!))
     }
+
+    @Test fun savedAgentTabsKeepGroupingWithoutRestartingTasks(){
+        val root=Session("root","https://chatgpt.com/g/g-p-test/c/main")
+        val a=Session("a","https://chatgpt.com/g/g-p-test/project").apply{agentParent=root.id;agentAlias="A1";agentRole="Test"}
+        val b=Session("b","https://chatgpt.com/g/g-p-test/c/worker").apply{agentParent=root.id;agentAlias="A2";agentRole="Research"}
+        val other=Session("other","https://chatgpt.com/g/g-p-other/c/worker").apply{agentParent=root.id}
+        val restored=BrowserState.decode(BrowserState.encode(listOf(root,a,b,other)))
+        assertEquals(listOf("a","b"),agentGroupMembers("root",restored).map{it.id})
+        assertEquals("root",agentGroupRoot(restored[1],restored))
+        assertEquals("other",agentGroupRoot(restored[3],restored))
+        assertEquals("a",agentGroupRoot(restored[1],restored.drop(1)))
+        assertEquals("A1",restored[1].agentAlias)
+        assertEquals("Test",restored[1].agentRole)
+        assertEquals(Phase.UNKNOWN,restored[1].phase)
+        assertFalse(BrowserState.encode(restored).contains("FB_CAP"))
+    }
+    @Test fun identityHandshakeContainsNoTaskReferenceOrFullHook(){
+        val assignment=AgentAssignment("A1","Test","Verify source","https://github.com/example/project",emptySet())
+        val message=agentIdentityMessage(key,assignment)
+        assertTrue(message.contains("[FB_CAP:"+key+"]"))
+        assertTrue(message.endsWith("[FB_TEAM:"+key+":READY:{}]"))
+        assertFalse(message.contains(assignment.task))
+        assertFalse(message.contains(assignment.ref))
+        assertTrue(message.length<400)
+    }
 }

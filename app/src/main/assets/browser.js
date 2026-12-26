@@ -319,6 +319,17 @@
      return candidates.find(b=>visible(b)&&!b.disabled&&b.getAttribute?.("aria-disabled")!=="true"&&
        [b.getAttribute?.("data-testid"),b.getAttribute?.("aria-label")].some(label=>/^(send-button|send message|send prompt|gönder|mesaj gönder)$/i.test(label||"")))||null;
    }
+   function dispatchVerifiedSend(editor,button){
+     const form=editor.closest?.("form");
+     if(form?.getAttribute?.("data-composer-placement")==="home"&&
+        form.getAttribute?.("data-chatgpt-composer")!=null&&
+        button.getAttribute?.("data-composer-primary-action")!=null&&
+        button.getAttribute?.("type")==="submit"&&typeof form.requestSubmit==="function"){
+       // Standard HTML form submission with the actual submitter. Do not
+       // fall back to a second click if the first submission is uncertain.
+       form.requestSubmit(button);
+     }else button.click();
+   }
    // User-initiated web sends use the same scoped insertion-only hook as
    // native sends. Never intercept fetch/XHR, credentials, or internal APIs.
    let promptHook=null,hookReplay=null,replayingHook=false;
@@ -326,6 +337,9 @@
    window.__floatingSetPromptHook=o=>{
      if(!o||o.scope!==hookScope()||typeof o.prefix!=="string"||typeof o.suffix!=="string"||o.prefix.length+o.suffix.length>16000)return false;
      const nextKey=/^[a-f0-9]{32}$/.test(o.agentKey||"")?o.agentKey:"";
+     // A native configuration refresh may precede the first scan after a
+     // project-home redirect. Preserve the verified first-send transition.
+     if(nextKey===agentKey&&agentKey&&agentScope!==o.scope)scan();
      if(nextKey!==agentKey||agentScope!==o.scope){
        agentKey=nextKey;agentScope=o.scope;agentCandidate="";
        agentBaselineUser=grantIdentity(latestUser());
@@ -442,7 +456,7 @@
        hookReplay=null;
        // Exactly one click through the same verified control as native Write.
        replayingHook=true;
-       try{send.click();}catch(_){hookError("click-failed");}finally{replayingHook=false;}
+       try{dispatchVerifiedSend(current,send);}catch(_){hookError("click-failed");}finally{replayingHook=false;}
      }
      setTimeout(replay,40);
    }
@@ -570,7 +584,7 @@
      const button=sendButton(e);
      if(!button)return "WAIT_BUTTON";
      quick.state="WAIT";quick.clickedAt=Date.now();
-     try{button.click();}catch(_){quick.state="FAILED";return "CLICK_FAILED";}
+     try{dispatchVerifiedSend(e,button);}catch(_){quick.state="FAILED";return "CLICK_FAILED";}
      return "WAIT";
    };
    window.__floatingQuickStatus=(token="")=>{
