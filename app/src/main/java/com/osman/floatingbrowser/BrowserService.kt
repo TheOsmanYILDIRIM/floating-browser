@@ -536,6 +536,7 @@ class BrowserService:Service() {
                         (url+"|"+reply.userMessageId) in consumedAgentTurns->"already-consumed"
                         SmartLoops.startFromReply(s,reply,grantKey)->{
                             consumedAgentTurns.add(url+"|"+reply.userMessageId)
+                            Toast.makeText(this@BrowserService,tr("Smart Loop başladı · "+command.seconds+" sn","Smart Loop started · "+command.seconds+" s"),Toast.LENGTH_SHORT).show()
                             "started"
                         }
                         else->"blocked:chat-or-run"
@@ -1009,9 +1010,15 @@ class BrowserService:Service() {
                                     if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService);PageLibrary.updateTitle(this@BrowserService,url.orEmpty(),s.title)}
                                     val phase=Phase.valueOf(o.getString("phase"))
                                     if(!quickSending)applyPhase(phase)
-                                    if(phase==Phase.READY&&!quickSending&&(ReplySettings.value.mode==ReplyMode.POPUP||SmartLoops.watchesReply(s.id)||SmartLoops.agentEnabled&&NativeChatInput.allowed(url.orEmpty())))
-                                        readCompletedReply(o.optInt("revision"),url.orEmpty())
-                                    if(!quickSending)tickLoop(o.optInt("revision"),url.orEmpty())
+                                    val revision=o.optInt("revision")
+                                    val currentUrl=o.optString("url")
+                                    if(SmartLoops.agentEnabled&&NativeChatInput.allowed(currentUrl)&&!SmartLoops.active(s.id)&&(phase!=Phase.READY||revision<=0)){
+                                        val status=o.optString("agentScanStatus","no-snapshot-status").take(100)
+                                        SmartLoops.agentDiagnostics[s.id]="scan:"+status
+                                    }
+                                    if(phase==Phase.READY&&!quickSending&&(ReplySettings.value.mode==ReplyMode.POPUP||SmartLoops.watchesReply(s.id)||SmartLoops.agentEnabled&&NativeChatInput.allowed(currentUrl)))
+                                        readCompletedReply(revision,currentUrl)
+                                    if(!quickSending)tickLoop(revision,currentUrl)
                                 }
                             }
                         }
