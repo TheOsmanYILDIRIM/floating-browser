@@ -118,16 +118,10 @@ class MainActivity:ComponentActivity() {
                                 var listTab by remember{mutableStateOf(0)}
                                 var showAll by remember(listTab){mutableStateOf(false)}
                                 Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                                    FilterChip(selected=listTab==0,onClick={listTab=0},label={Text(tr("Son sohbetler","Recent chats"))})
-                                    FilterChip(selected=listTab==1,onClick={listTab=1},label={Text(ui("Geçmiş"))})
-                                    FilterChip(selected=listTab==2,onClick={listTab=2},label={Text(tr("Görevler","Tasks"))})
+                                    FilterChip(selected=listTab==0,onClick={listTab=0},label={Text(ui("Geçmiş"))})
+                                    FilterChip(selected=listTab==1,onClick={listTab=1},label={Text(tr("Görevler","Tasks"))})
                                 }
                                 if(listTab==0){
-                                    val items=recentChatRows(RecentChatCache.rows+localRecentChats(PageLibrary.history),address).take(30)
-                                    items.take(if(showAll)30 else 5).forEach{entry->WorkspaceListRow(entry.title){openLibrary(entry.url)}}
-                                    if(items.size>5)TextButton(onClick={showAll=!showAll}){Text(if(showAll)tr("Daha az","Show less")else tr("Daha fazla","Show more"))}
-                                    TextButton(onClick={if(allowed){dispatch("history");moveTaskToBack(true)}else requestOverlay()}){Text(tr("ChatGPT sohbet ara","Search ChatGPT chats"))}
-                                }else if(listTab==1){
                                     val history=newTabHistory(PageLibrary.history,address,30)
                                     history.take(if(showAll)30 else 5).forEach{entry->WorkspaceListRow(entry.title){openLibrary(entry.url)}}
                                     if(history.size>5)TextButton(onClick={showAll=!showAll}){Text(if(showAll)tr("Daha az","Show less")else tr("Daha fazla","Show more"))}
