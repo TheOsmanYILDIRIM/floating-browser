@@ -111,9 +111,7 @@ class BrowserService:Service() {
             onDismiss={closeSessionChooser()},
             onSelect={id->closeSessionChooser();selectWindow(id)},
             onRemove={id->windows[id]?.let{remove(it)}},
-            onNew={url->closeSessionChooser();add(Session(start=url))},
-            localChats={RecentChatSnapshot()},readChats={done->done(emptyList())},onWebHistory={},
-            onRecent={},canOpenRecent={false})
+            onNew={url->closeSessionChooser();add(Session(start=url))})
         sessionChooser=chooser
         if(!chooser.show())closeSessionChooser() else downloadBar?.raise()
     }
