@@ -517,11 +517,31 @@ class BrowserService:Service() {
                             (0 until minOf(a?.length()?:0,12)).map{a!!.optString(it).take(160)},o.optString("userMessageId").take(128))
                     }
                 }.getOrNull()
-                if(reply==null||reply.text.isBlank()){if(SmartLoops.agentEnabled&&NativeChatInput.allowed(url)||SmartLoops.watchesReply(s.id))readRevision=-1;return@evaluateJavascript}
+                if(reply==null||reply.text.isBlank()){
+                    if(SmartLoops.agentEnabled)SmartLoops.agentDiagnostics[s.id]="reply-not-readable"
+                    if(SmartLoops.agentEnabled&&NativeChatInput.allowed(url)||SmartLoops.watchesReply(s.id))readRevision=-1
+                    return@evaluateJavascript
+                }
                 completedReply=reply
                 val grant=runCatching{JSONObject(raw?:"null").optBoolean("agentGrant")}.getOrDefault(false)
-                if(SmartLoops.agentEnabled&&grantKey==agentCapabilityKey&&grant&&reply.userMessageId.isNotBlank()&&consumedAgentTurns.size<10000&&consumedAgentTurns.add(url+"|"+reply.userMessageId)){
-                    SmartLoops.startFromReply(s,reply,grantKey)
+                if(SmartLoops.agentEnabled&&grantKey==agentCapabilityKey){
+                    val status=runCatching{JSONObject(raw?:"null").optString("agentGrantStatus","unknown")}.getOrDefault("unknown")
+                    val command=AgentLoopProtocol.parseStart(reply.text,grantKey)
+                    val diagnostic=when{
+                        reply.truncated->"truncated"
+                        !grant->"grant:"+status
+                        command==null->"no-start-command"
+                        reply.userMessageId.isBlank()->"no-user-id"
+                        consumedAgentTurns.size>=10000->"turn-limit"
+                        (url+"|"+reply.userMessageId) in consumedAgentTurns->"already-consumed"
+                        SmartLoops.startFromReply(s,reply,grantKey)->{
+                            consumedAgentTurns.add(url+"|"+reply.userMessageId)
+                            "started"
+                        }
+                        else->"blocked:chat-or-run"
+                    }
+                    SmartLoops.agentDiagnostics[s.id]=diagnostic
+                    android.util.Log.i("FloatingSmartLoop","reply revision="+revision+" result="+diagnostic)
                 }
                 if(SmartLoops.watchesReply(s.id))tickLoop(revision,url)
                 else if(s.mode==Mode.MINI&&ReplySettings.value.mode==ReplyMode.POPUP)showReplyPopup(s.id,reply,true)
@@ -645,7 +665,8 @@ class BrowserService:Service() {
             val scope=PromptHooks.scope(url)?:return
             if(!attached||rendererUnresponsive)return
             val plan=runCatching{PromptHooks.plan(url,agentSuffix())}.getOrElse{return}
-            val config=JSONObject().put("scope",scope).put("prefix",plan.prefix).put("suffix",plan.suffix).toString()
+            val config=JSONObject().put("scope",scope).put("prefix",plan.prefix).put("suffix",plan.suffix)
+                .put("agentKey",if(SmartLoops.agentEnabled)agentCapabilityKey else "").toString()
             if(!force&&config==lastPromptConfig)return
             lastPromptConfig=config
             val epoch=pageEpoch
