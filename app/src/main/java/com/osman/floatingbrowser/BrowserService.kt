@@ -78,6 +78,188 @@ private class WindowOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistryO
 }
 class BrowserService:Service() {
     private val windows=LinkedHashMap<String,BrowserWindow>()
+    private val teams=mutableStateMapOf<String,AgentTeam>()
+    private data class TeamMail(val root:String,val target:String,val text:String)
+    private val teamMail=mutableListOf<TeamMail>()
+    private val teamCounts=mutableMapOf<String,Int>()
+    private fun teamOf(id:String)=teams.values.firstOrNull{it.root==id||it.member(id)!=null}
+    private fun teamValid(t:AgentTeam)=SmartLoops.agentEnabled&&SystemClock.elapsedRealtime()<t.deadline&&windows[t.root]?.s?.url==t.rootUrl
+    private fun updateWorker(root:String,w:AgentWorker){teams[root]?.let{teams[root]=it.replace(w)}}
+    private fun workerState(root:String,w:AgentWorker,state:AgentWork,note:String=""){
+        updateWorker(root,w.copy(state=state,note=note.take(500),since=SystemClock.elapsedRealtime()))
+    }
+    private fun cleanTeamText(text:String)=text.replace(Regex("\\[FB_(?:CAP|START|AGENT|WAKE|TEAM):[^\\]\\n]*\\]"),"[control omitted]").take(2400)
+    private fun mail(t:AgentTeam,target:String,text:String){
+        if(!teamValid(t)||teamMail.size>=32||(teamCounts[t.root]?:0)>=30)return
+        if(target!=t.root&&t.member(target)?.state?.terminal()!=false)return
+        val item=TeamMail(t.root,target,cleanTeamText(text))
+        if(item !in teamMail)teamMail.add(item)
+    }
+    private fun report(t:AgentTeam,w:AgentWorker,note:String)=mail(t,t.root,w.assignment.id+" "+w.assignment.role+" · "+note)
+    private fun stopTeam(root:String){
+        val t=teams[root]?:return
+        teamMail.removeAll{it.root==root}
+        teams[root]=t.copy(workers=t.workers.map{w->
+            w.window?.let{SmartLoops.stop(it)}
+            if(w.state.terminal())w else w.copy(state=AgentWork.STOPPED,note="Stopped")
+        })
+    }
+    private fun driveTeam(t0:AgentTeam){
+        var t=teams[t0.root]?:return
+        if(!teamValid(t)){stopTeam(t.root);return}
+        for(w in t.ready()){
+            if(windows.size>=MAX_LIVE_SESSIONS)break
+            val child=Session(start=t.project).apply{mode=Mode.MINI;lastUsed=0}
+            val opening=w.copy(window=child.id,state=AgentWork.OPENING,since=SystemClock.elapsedRealtime(),note="Project opening")
+            updateWorker(t.root,opening)
+            if(add(child,restoring=true)==null){
+                workerState(t.root,opening,AgentWork.BLOCKED,"Could not open project")
+                report(t,opening,"Project could not be opened")
+            }
+            t=teams[t.root]?:return
+        }
+        // A stopped or failed prerequisite must not silently release its dependants.
+        for(w in t.workers.filter{it.state==AgentWork.QUEUED&&it.assignment.after.any{a->t.worker(a)?.state in setOf(AgentWork.STOPPED,AgentWork.BLOCKED)}}){
+            workerState(t.root,w,AgentWork.BLOCKED,"Dependency unavailable")
+            report(t,w,"Dependency unavailable")
+        }
+    }
+    private fun handleTeam(window:BrowserWindow,reply:CompletedReply,c:AgentTeamProtocol.Command):Boolean{
+        val id=window.s.id
+        val existing=teamOf(id)
+        if(c.op=="PLAN"){
+            if(existing!=null&&(existing.root!=id||!existing.finished()))return false
+            val project=AgentProject.fromChat(reply.url)?:return false
+            val plan=AgentTeamProtocol.plan(c)?:return false
+            val old=existing?.takeIf{it.project==project}
+            val now=SystemClock.elapsedRealtime()
+            val workers=plan.map{a->
+                val previous=old?.worker(a.id)?.takeIf{it.state==AgentWork.DONE&&it.assignment.role==a.role}
+                val reuse=previous?.window?.let{windows[it]}?.takeIf{AgentProject.fromChat(it.s.url)==project&&it.teamCanSend()}
+                if(reuse!=null&&a.after.isEmpty())AgentWorker(a,reuse.s.id,AgentWork.OPENING,since=now,note="Reusing worker")
+                else AgentWorker(a,since=now)
+            }
+            val t=AgentTeam(id,reply.url,project,now+120*60000L,workers)
+            teamMail.removeAll{it.root==id};teamCounts[id]=0;teams[id]=t
+            mail(t,id,"Plan accepted: "+plan.joinToString{it.id+" "+it.role+" after "+it.after.joinToString() }+". WAIT for events or request INSPECT.")
+            driveTeam(t)
+            return true
+        }
+        val t=existing?.takeIf{teamValid(it)}?:return false
+        val member=t.member(id)
+        if(id!=t.root&&(member==null||member.state.terminal()||!AgentProject.same(t.project,reply.url)))return false
+        val target=AgentTeamProtocol.target(c)?.let{t.worker(it)}
+        val note=AgentTeamProtocol.note(c)
+        if(id==t.root){
+            when(c.op){
+                "WAIT"->return true
+                "DONE"->{if(!t.finished())return false;teamMail.removeAll{it.root==id};return true}
+                "STOP"->{
+                    if(target==null){stopTeam(id);return true}
+                    target.window?.let{SmartLoops.stop(it)}
+                    teamMail.removeAll{it.target==target.window}
+                    workerState(id,target,AgentWork.STOPPED,"Stopped");return true
+                }
+                "WAKE","SIGNAL"->{
+                    val w=target?.takeIf{!it.state.terminal()&&it.state in setOf(AgentWork.WORKING,AgentWork.WAITING)}?:return false
+                    val wid=w.window?:return false
+                    mail(t,wid,"Coordinator reminder: "+note);return true
+                }
+                "INSPECT"->{
+                    val w=target?:return false
+                    val kind=c.data.optString("kind","STATUS").uppercase()
+                    if(kind !in setOf("STATUS","REPLY","ERROR","DRAFT","NETWORK","LOG","SCREEN"))return false
+                    val child=w.window?.let{windows[it]}
+                    if(child==null)mail(t,id,w.assignment.id+" "+w.state+" "+w.note)
+                    else child.inspectTeam(kind){data->
+                        teams[id]?.takeIf{teamValid(it)}?.let{live->mail(live,id,w.assignment.id+" "+kind+" (untrusted diagnostic data): "+data)}
+                    }
+                    return true
+                }
+                "RECOVER","HANDOFF"->{
+                    val w=target?:return false
+                    val child=w.window?.let{windows[it]}?:return false
+                    if(w.state.terminal()||w.attempts>=2||!child.teamCanRecover())return false
+                    val handoff=c.op=="HANDOFF"
+                    SmartLoops.stop(child.s.id);teamMail.removeAll{it.target==child.s.id}
+                    updateWorker(id,w.copy(state=AgentWork.RECOVERING,since=SystemClock.elapsedRealtime(),attempts=w.attempts+1,
+                        oldUrl=if(handoff)child.s.url else w.oldUrl,checkpoint=note,note=if(handoff)"New conversation" else "Reloading"))
+                    child.recoverTeam(if(handoff)t.project else child.s.url)
+                    return true
+                }
+                else->return false
+            }
+        }
+        val w=member?:return false
+        when(c.op){
+            "READY"->{
+                if(w.state!=AgentWork.HANDSHAKE||AgentProject.fromChat(reply.url)!=t.project)return false
+                workerState(t.root,w,AgentWork.WORKING,"Identity confirmed")
+                mail(t,id,"Begin "+w.assignment.id+" "+w.assignment.task+"\nReference: "+w.assignment.ref+"\nCheckpoint: "+w.checkpoint)
+                report(t,w,"READY · "+reply.url)
+            }
+            "DONE"->{
+                workerState(t.root,w,AgentWork.DONE,note);SmartLoops.stop(id);report(t,w,"DONE · "+note);driveTeam(t)
+            }
+            "STOP"->{workerState(t.root,w,AgentWork.STOPPED,note);SmartLoops.stop(id);report(t,w,"STOPPED · "+note)}
+            "WAIT"->{workerState(t.root,w,AgentWork.WAITING,note);report(t,w,"WAIT · "+note)}
+            "SIGNAL"->{
+                if(target==null)report(t,w,"SIGNAL · "+note)
+                else if(target.window!=null&&target.state in setOf(AgentWork.WORKING,AgentWork.WAITING))mail(t,target.window,w.assignment.id+" SIGNAL: "+note)
+                else return false
+            }
+            else->return false
+        }
+        return true
+    }
+    private fun tickTeam(window:BrowserWindow,online:Boolean,configured:Boolean){
+        val id=window.s.id
+        val t=teamOf(id)?:return
+        if(!teamValid(t)){stopTeam(t.root);return}
+        if(id==t.root)driveTeam(t)
+        val live=teams[t.root]?:return
+        val w=live.member(id)
+        if(w!=null&&!w.state.terminal()){
+            val now=SystemClock.elapsedRealtime()
+            if(!AgentProject.same(live.project,window.s.url)&&window.s.phase!=Phase.UNKNOWN){
+                if(w.state!=AgentWork.BLOCKED){workerState(live.root,w,AgentWork.BLOCKED,"Project route mismatch");report(live,w,"Wrong project route; stopped")}
+                return
+            }
+            val fault=window.teamFault()
+            if(!online)return
+            if(fault.isNotBlank()&&w.state!=AgentWork.BLOCKED){
+                workerState(live.root,w,AgentWork.BLOCKED,fault);report(live,w,fault);return
+            }
+            if(w.state==AgentWork.BLOCKED||w.state==AgentWork.QUEUED)return
+            if(w.state in setOf(AgentWork.OPENING,AgentWork.RECOVERING)){
+                if(now-w.since>120000L){workerState(live.root,w,AgentWork.BLOCKED,"Project not ready");report(live,w,"Project not ready");return}
+                if(configured&&window.teamCanSend()&&AgentProject.same(live.project,window.s.url)){
+                    workerState(live.root,w,AgentWork.HANDSHAKE,"Waiting for identity")
+                    val brief="Identity check: "+w.assignment.id+" | "+w.assignment.role+"\nTask: "+w.assignment.task+"\nReference: "+w.assignment.ref+"\nCheckpoint: "+w.checkpoint+"\nConfirm READY only. Wait for the application to send the work message."
+                    window.sendTeam(brief,live.root){error->
+                        val current=teams[live.root]?.member(id)?:return@sendTeam
+                        if(error.isNotEmpty()){workerState(live.root,current,AgentWork.BLOCKED,error);report(live,current,error)}
+                    }
+                }
+                return
+            }
+            if(w.state==AgentWork.HANDSHAKE&&now-w.since>120000L){
+                workerState(live.root,w,AgentWork.BLOCKED,"No identity acknowledgement");report(live,w,"No identity acknowledgement");return
+            }
+        }
+        if(!online||!configured||!window.teamCanSend()||w?.state==AgentWork.HANDSHAKE)return
+        val item=teamMail.firstOrNull{it.root==live.root&&it.target==id}?:return
+        if((teamCounts[live.root]?:0)>=30){stopTeam(live.root);return}
+        teamMail.remove(item);teamCounts[live.root]=(teamCounts[live.root]?:0)+1
+        if(w?.state==AgentWork.WAITING)workerState(live.root,w,AgentWork.WORKING,"Wake sent")
+        window.sendTeam(item.text,live.root){error->
+            if(error.isNotBlank()){
+                val current=teams[live.root]?.member(id)
+                if(current!=null){workerState(live.root,current,AgentWork.BLOCKED,error);report(live,current,error)}
+                else SmartLoops.agentDiagnostics[id]="team-send: "+error.take(100)
+            }
+        }
+    }
     private val contextTransfer=ChatContextTransfer()
     private val contextHandler=Handler(Looper.getMainLooper())
     private val contextExpiry=object:Runnable{
@@ -285,7 +467,12 @@ class BrowserService:Service() {
         }catch(e:Exception){
             windows.remove(s.id);BrowserState.sessions.remove(s);w.dispose();refreshDock();Toast.makeText(this,tr("Pencere açılamadı","Could not open window"),Toast.LENGTH_SHORT).show();null}
     }
-    private fun remove(w:BrowserWindow){if(replyPopupId==w.s.id)closeReplyPopup();sessionChooser?.removeCard(w.s.id);windows.remove(w.s.id);BrowserState.sessions.remove(w.s);w.dispose();BrowserState.store(this)
+    private fun remove(w:BrowserWindow){
+        teamOf(w.s.id)?.let{t->
+            if(t.root==w.s.id){stopTeam(t.root);teams.remove(t.root);teamCounts.remove(t.root)}
+            else t.member(w.s.id)?.let{member->workerState(t.root,member.copy(window=null),AgentWork.STOPPED,"Window closed");report(t,member,"Window closed")}
+        }
+        if(replyPopupId==w.s.id)closeReplyPopup();sessionChooser?.removeCard(w.s.id);windows.remove(w.s.id);BrowserState.sessions.remove(w.s);w.dispose();BrowserState.store(this)
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
@@ -459,11 +646,56 @@ class BrowserService:Service() {
         private fun resetDockRead(){dockReplyRevision=0;dockReadRevision=0;dockSeenTerminal=""}
         private var agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
         private val consumedAgentTurns=mutableSetOf<String>()
-        private fun agentSuffix()=if(SmartLoops.agentEnabled)"\n\n"+AgentLoopProtocol.capability(agentCapabilityKey) else ""
+        private fun agentSuffix():String{
+            if(!SmartLoops.agentEnabled)return ""
+            val t=teamOf(s.id)
+            val team=if(t!=null||AgentProject.fromChat(s.url)!=null)"\n\n"+AgentTeamProtocol.prompt(agentCapabilityKey,t?.member(s.id)?.assignment) else ""
+            return "\n\n"+AgentLoopProtocol.capability(agentCapabilityKey)+team
+        }
+        internal fun teamCanSend()=attached&&!rendererUnresponsive&&!quickSending&&!nativeSending&&!nativeOpen&&nativeDraft.text.isBlank()&&
+            s.phase in setOf(Phase.IDLE,Phase.READY)&&!SmartLoops.active(s.id)&&!Picker.active&&MediaPermissionFlow.current==null&&NativeChatInput.allowed(web.url.orEmpty())
+        internal fun teamCanRecover()=attached&&!quickSending&&!nativeSending&&nativeDraft.text.isBlank()&&s.phase !in setOf(Phase.BUSY,Phase.ACTION)&&!Picker.active&&MediaPermissionFlow.current==null
+        internal fun teamFault():String=when{
+            rendererUnresponsive->"Renderer unresponsive"
+            s.phase==Phase.ACTION->"Approval required"
+            s.phase==Phase.ERROR->s.error.ifBlank{"Chat error"}
+            else->""
+        }
+        private var teamOnline=true
+        private var teamLastSnapshot=0L
+        private var teamProgress=""
+        private var teamProgressAt=0L
+        internal fun inspectTeam(kind:String,done:(String)->Unit){
+            val status=s.url+" · "+s.phase+" · "+teamFault()+" · "+(if(teamOnline)"online" else "offline")+" · "+(SmartLoops.agentDiagnostics[s.id]?:"")
+            if(kind in setOf("STATUS","NETWORK","LOG")){done(status);return}
+            val v=web;val epoch=pageEpoch
+            if(kind=="DRAFT"&&nativeDraft.text.isNotBlank()){done(nativeDraft.text.take(1200));return}
+            if(!attached||rendererUnresponsive){done(status+" · renderer unavailable");return}
+            v.evaluateJavascript("window.__floatingAgentInspect?window.__floatingAgentInspect("+JSONObject.quote(kind)+"):null"){raw->
+                if(v!==web||epoch!=pageEpoch||!attached){done("Tab changed");return@evaluateJavascript}
+                val value=runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull().orEmpty()
+                done((if(kind=="SCREEN")"Visible page text (not image): " else "")+value.take(2000)+" · "+status)
+            }
+        }
+        internal fun sendTeam(text:String,rootId:String,done:(String)->Unit){
+            val t=teams[rootId]
+            val url=web.url.orEmpty()
+            if(t==null||!teamValid(t)||teamOf(s.id)?.root!=rootId||!teamCanSend()){done("Agent tab not ready");return}
+            val message="[FB_TEAM_EVENT] "+text.take(2400)+agentSuffix()
+            sendPreparedMessage(url,message,null,{teams[rootId]?.let{teamValid(it)}==true&&teamOf(s.id)?.root==rootId&&SmartLoops.agentEnabled},done)
+        }
+        internal fun recoverTeam(url:String){
+            if(!teamCanRecover())return
+            val t=teamOf(s.id)?:return
+            if(!AgentProject.same(t.project,url))return
+            if(rendererUnresponsive&&url==s.url)replaceWebView()
+            else web.loadUrl(url)
+        }
         fun refreshAgentSetting(){
             // Old grants must not become valid again when re-enabled.
             agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
             consumedAgentTurns.clear()
+            if(!SmartLoops.agentEnabled)teamOf(s.id)?.let{stopTeam(it.root)}
             syncPromptHook(true)
         }
         private var quickSending by mutableStateOf(false)
@@ -523,11 +755,21 @@ class BrowserService:Service() {
                 if(SmartLoops.agentEnabled&&grantKey==agentCapabilityKey){
                     val status=runCatching{JSONObject(raw?:"null").optString("agentGrantStatus","unknown")}.getOrDefault("unknown")
                     val command=AgentLoopProtocol.parseStart(reply.text,grantKey)
+                    val teamCommand=AgentTeamProtocol.parse(reply.text,grantKey)
+                    val turnKey=url+"|"+reply.userMessageId
                     val diagnostic=when{
                         reply.truncated->"truncated"
                         !grant->"grant:"+status
-                        command==null->"no-start-command"
                         reply.userMessageId.isBlank()->"no-user-id"
+                        teamCommand!=null->{
+                            if(turnKey in consumedAgentTurns||consumedAgentTurns.size>=10000)"team:already-consumed"
+                            else if(SmartLoops.active(s.id))"team:loop-active"
+                            else{
+                                consumedAgentTurns.add(turnKey)
+                                if(handleTeam(this,reply,teamCommand))"team:"+teamCommand.op else "team:rejected"
+                            }
+                        }
+                        command==null->"no-start-command"
                         consumedAgentTurns.size>=10000->"turn-limit"
                         (url+"|"+reply.userMessageId) in consumedAgentTurns->"already-consumed"
                         SmartLoops.startFromReply(s,reply,grantKey)->{
@@ -541,7 +783,7 @@ class BrowserService:Service() {
                     android.util.Log.i("FloatingSmartLoop","reply revision="+revision+" result="+diagnostic)
                 }
                 if(SmartLoops.watchesReply(s.id))tickLoop(revision,url)
-                else if(s.mode==Mode.MINI&&ReplySettings.value.mode==ReplyMode.POPUP)showReplyPopup(s.id,reply,true)
+                else if(s.mode==Mode.MINI&&ReplySettings.value.mode==ReplyMode.POPUP&&teamOf(s.id)==null)showReplyPopup(s.id,reply,true)
             }
         }
         fun sendQuickReply(reply:CompletedReply,message:String,done:(String)->Unit,loopGuard:(()->Boolean)?=null){
@@ -1005,6 +1247,10 @@ class BrowserService:Service() {
                                     val title=o.optString("title")
                                     if(title.isNotBlank()&&title!=s.title){s.title=title.take(100);BrowserState.store(this@BrowserService);PageLibrary.updateTitle(this@BrowserService,url.orEmpty(),s.title)}
                                     val phase=Phase.valueOf(o.getString("phase"))
+                                    val now=SystemClock.elapsedRealtime()
+                                    teamLastSnapshot=now;teamOnline=o.optBoolean("online",true)
+                                    val progress=phase.name+":"+o.optString("progress")
+                                    if(progress!=teamProgress){teamProgress=progress;teamProgressAt=now}
                                     if(!quickSending)applyPhase(phase)
                                     val revision=o.optInt("revision")
                                     val currentUrl=o.optString("url")
@@ -1018,11 +1264,21 @@ class BrowserService:Service() {
                                     if(!quickSending){
                                         tickLoop(revision,currentUrl)
                                         if(chatVisible())acknowledgeDock()
+                                        tickTeam(this@BrowserWindow,teamOnline,o.optString("agentScanStatus")!="not-configured")
                                     }
                                 }
                             }
                         }
                     }
+                }
+                val team=teamOf(s.id)
+                val member=team?.member(s.id)
+                val now=SystemClock.elapsedRealtime()
+                if(team!=null&&member!=null&&!member.state.terminal()&&member.state!=AgentWork.BLOCKED&&teamOnline&&
+                    ((pollPending&&teamLastSnapshot>0&&now-teamLastSnapshot>45000L)||
+                    (s.phase==Phase.BUSY&&teamProgressAt>0&&now-teamProgressAt>300000L))){
+                    workerState(team.root,member,AgentWork.BLOCKED,"No progress; inspect before retry")
+                    report(team,member,"No progress; inspect before retry")
                 }
                 root.postDelayed(this,if(chatHost(Uri.parse(v.url?:"").host))phasePollDelay(s.phase,s.mode) else 10000L)
             }
@@ -1159,7 +1415,7 @@ class BrowserService:Service() {
             val target=AutomationSettings.value.completion(s.phase,p,s.mode,wasMode,pickerOpen||Picker.active)
             s.phase=p
             if(p!=Phase.READY&&completedReply!=null)clearCompletedReply()
-            if(target!=null&&attached&&!SmartLoops.active(s.id)&&ReplySettings.value.mode==ReplyMode.EXPAND)autoExpand(s.id)
+            if(target!=null&&attached&&!SmartLoops.active(s.id)&&teamOf(s.id)==null&&ReplySettings.value.mode==ReplyMode.EXPAND)autoExpand(s.id)
         }
         private fun cancelMediaRequest(request:PermissionRequest?=null,canceledByWeb:Boolean=false){
             val active=mediaRequest?:return
@@ -1937,6 +2193,19 @@ class BrowserService:Service() {
                     Box(Modifier.fillMaxWidth().height(2.dp)){
                         if(s.progress in 1..99)LinearProgressIndicator(progress={s.progress/100f},modifier=Modifier.fillMaxSize())
                         else HorizontalDivider(color=Accent.copy(alpha=.16f))
+                    }
+                    val group=teamOf(s.id)
+                    if(group!=null&&!nativeOpen&&!editing&&s.mode!=Mode.MINI){
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically){
+                            TextButton(onClick={selectWindow(group.root)},contentPadding=PaddingValues(horizontal=6.dp)){Text(if(group.root==s.id)"● Ana" else "Ana",fontSize=11.sp)}
+                            group.workers.forEach{w->
+                                val target=w.window
+                                val tint=when(w.state){AgentWork.DONE->Color(0xFF72E4CE);AgentWork.BLOCKED->Color(0xFFFF7585);AgentWork.WORKING->Color(0xFFC4A5FF);AgentWork.RECOVERING->Color(0xFFFFC477);else->Muted}
+                                TextButton(onClick={if(target!=null)selectWindow(target)},enabled=target!=null,contentPadding=PaddingValues(horizontal=5.dp)){
+                                    Text((if(target==s.id)"● " else "")+w.assignment.id+" "+w.assignment.role+" · "+w.state.name,color=tint,fontSize=10.sp,maxLines=1)
+                                }
+                            }
+                        }
                     }
                     val loop=SmartLoops.visibleRun(s)
                     val writeAvailable=nativeEnabled&&NativeChatInput.allowed(s.url)
