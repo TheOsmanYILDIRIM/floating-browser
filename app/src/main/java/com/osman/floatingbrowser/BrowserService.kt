@@ -90,7 +90,7 @@ class BrowserService:Service() {
         cap.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)&&cap.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }.getOrNull()
     private fun teamOf(id:String)=teams.values.firstOrNull{it.root==id||it.member(id)!=null}
-    private fun teamValid(t:AgentTeam)=!t.closed&&SmartLoops.agentEnabled&&SystemClock.elapsedRealtime()<t.deadline&&windows[t.root]?.s?.url==t.rootUrl
+    private fun teamValid(t:AgentTeam)=t.active(SystemClock.elapsedRealtime(),SmartLoops.agentEnabled,windows[t.root]?.s?.url)
     private fun updateWorker(root:String,w:AgentWorker){teams[root]?.let{teams[root]=it.replace(w)}}
     private fun workerState(root:String,w:AgentWorker,state:AgentWork,note:String=""){
         val now=SystemClock.elapsedRealtime()
@@ -173,8 +173,8 @@ class BrowserService:Service() {
             return true
         }
         val t=existing?.takeIf{teamValid(it)}?:return false
+        if(!t.allows(id,reply.url,c))return false
         val member=t.member(id)
-        if(id!=t.root&&(member==null||member.state.terminal()||!AgentProject.same(t.project,reply.url)))return false
         val target=AgentTeamProtocol.target(c)?.let{t.worker(it)}
         val note=AgentTeamProtocol.note(c)
         if(id==t.root){
@@ -278,7 +278,7 @@ class BrowserService:Service() {
                     window.sendTeam(brief,live.root){error->
                         val current=teams[live.root]?.member(id)?:return@sendTeam
                         if(error.isNotEmpty()){
-                            if(!window.teamUncertain()&&current.bootRetries<1&&teamValid(live)){
+                            if(teamMayRetry(window.teamUncertain(),current.bootRetries)&&teamValid(live)){
                                 workerState(live.root,current.copy(bootRetries=current.bootRetries+1),AgentWork.OPENING,"Confirmed pre-click failure; one retry")
                             }else{workerState(live.root,current,AgentWork.BLOCKED,error);report(live,current,error)}
                         }
@@ -295,7 +295,7 @@ class BrowserService:Service() {
                 workerState(live.root,w,AgentWork.BLOCKED,"No identity acknowledgement");report(live,w,"No identity acknowledgement");return
             }
         }
-        if(!online||!configured||!window.teamCanSend()||w?.state==AgentWork.HANDSHAKE)return
+        if(!online||!configured||!window.teamCanSend()||!live.canDeliver(id))return
         val item=teamMail.firstOrNull{it.root==live.root&&it.target==id}?:return
         if((teamCounts[live.root]?:0)>=30){stopTeam(live.root);return}
         teamMail.remove(item);teamCounts[live.root]=(teamCounts[live.root]?:0)+1
@@ -304,7 +304,7 @@ class BrowserService:Service() {
             if(error.isNotBlank()){
                 val active=teams[live.root]?.takeIf{teamValid(it)&&it.deadline==live.deadline}
                 val current=active?.member(id)
-                if(active!=null&&!window.teamUncertain()&&item.retries<1&&teamMail.size<32&&
+                if(active!=null&&teamMayRetry(window.teamUncertain(),item.retries)&&teamMail.size<32&&
                     (id==active.root||current?.state?.terminal()==false)){
                     teamMail.add(0,item.copy(retries=item.retries+1))
                 }else if(current!=null&&!current.state.terminal()){workerState(live.root,current,AgentWork.BLOCKED,error);report(live,current,error)}

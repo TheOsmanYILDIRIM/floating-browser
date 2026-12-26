@@ -102,7 +102,14 @@
    function scan(){
      if(url!==location.href){
        const changed=route(url)!==route(location.href);
-       const sameTurn=busySeen&&(route(url)==="/"||(!/\/c\//.test(route(url))&&/\/c\//.test(route(location.href))));
+       const destination=manualDestination(url,location.href);
+       const sameTurn=busySeen&&destination;
+       // Preserve a fresh capability through the verified first send's project-home redirect.
+       if(changed&&destination&&agentScope===location.hostname+route(url)&&quick?.manual&&
+          quick.url===url&&["WAIT","SENT"].includes(quick.state)&&
+          quick.text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")){
+         agentScope=hookScope();
+       }
        url=location.href;
        if(changed&&!sameTurn){busySeen=false;responseSeen=false;baseline="";completedSignature="";last="";agentCandidate="";cancelReady();}
      }

@@ -43,4 +43,52 @@ class SmartAgentsTest {
         assertNull(plan("""{"agents":[{"id":"A1","role":"Code","task":"x","ref":"https://evil.test/a/b"}]}"""))
         assertNull(plan("""{"agents":[{"id":"A1","role":"Code","task":"x","after":["A3"]}]}"""))
     }
+
+    @Test fun fourChatScenarioChecksLiveCommandGatesAndDependencyOrder(){
+        val project="https://chatgpt.com/g/g-p-one/project"
+        val chat=project.removeSuffix("/project")+"/c/"
+        val assignments=plan("""{"agents":[{"id":"A1","role":"Code","task":"Implement"},{"id":"A2","role":"Research","task":"Check"},{"id":"A3","role":"Review","task":"Review","after":["A1","A2"]}]}""")!!
+        var t=AgentTeam("root",chat+"root",project,1000,assignments.map{AgentWorker(it,window=it.id)})
+        fun step(id:String,state:AgentWork){t=t.replace(t.worker(id)!!.copy(state=state))}
+        fun allowed(id:String,op:String,payload:String="{}",url:String=chat+id)=t.allows(id,url,parse(op,payload)!!)
+        assertEquals(listOf("A1","A2"),t.ready().map{it.assignment.id})
+        assertFalse(allowed("A1","DONE"))
+        step("A1",AgentWork.HANDSHAKE);step("A2",AgentWork.HANDSHAKE)
+        assertFalse(allowed("A1","DONE"));assertFalse(t.canDeliver("A1"))
+        assertTrue(allowed("A1","READY"));assertTrue(allowed("A2","READY"))
+        assertFalse(allowed("A1","READY",url="https://chatgpt.com/g/g-p-other/c/A1"))
+        step("A1",AgentWork.WORKING);step("A2",AgentWork.WORKING)
+        assertTrue(allowed("A1","SIGNAL","""{"id":"A2"}"""))
+        assertFalse(allowed("A1","SIGNAL","""{"id":"A1"}"""))
+        assertFalse(allowed("A1","INSPECT","""{"id":"A2"}"""))
+        assertFalse(allowed("root","STOP","""{"id":"A9"}"""))
+        assertTrue(allowed("root","INSPECT","""{"id":"A1","kind":"LOG"}"""))
+        assertFalse(allowed("root","DONE"))
+        assertTrue(allowed("A1","DONE"));step("A1",AgentWork.DONE)
+        assertFalse(t.canDeliver("A1"));assertFalse(t.ready().any{it.assignment.id=="A3"})
+        assertTrue(allowed("A2","DONE"));step("A2",AgentWork.DONE)
+        assertEquals(listOf("A3"),t.ready().map{it.assignment.id})
+        step("A3",AgentWork.HANDSHAKE);assertTrue(allowed("A3","READY"))
+        step("A3",AgentWork.WORKING);assertTrue(allowed("A3","DONE"))
+        step("A3",AgentWork.DONE);assertTrue(allowed("root","DONE"))
+        assertFalse(t.copy(closed=true).allows("root",chat+"root",parse("WAIT")!!))
+    }
+    @Test fun offlineHandoffApprovalAndRetryBoundaries(){
+        val project="https://chatgpt.com/g/g-p-one/project"
+        val chat=project.removeSuffix("/project")+"/c/"
+        val a=AgentAssignment("A1","Code","Implement","",emptySet())
+        val old=AgentWorker(a,"child",AgentWork.WAITING,online=false)
+        val t=AgentTeam("root",chat+"root",project,1000,listOf(old))
+        assertFalse(t.canDeliver("child"));assertTrue(t.copy(workers=listOf(old.copy(online=true))).canDeliver("child"))
+        assertTrue(t.active(999,true,chat+"root"))
+        assertFalse(t.active(1000,true,chat+"root"));assertFalse(t.active(999,false,chat+"root"));assertFalse(t.active(999,true,chat+"elsewhere"))
+        val recovering=old.copy(state=AgentWork.HANDSHAKE,online=true,oldUrl=chat+"old",attempts=1,checkpoint="commit abc")
+        val resumed=t.replace(recovering)
+        assertFalse(resumed.allows("child",chat+"old",parse("READY")!!))
+        assertTrue(resumed.allows("child",chat+"new",parse("READY")!!))
+        assertFalse(resumed.allows("root",chat+"root",parse("HANDOFF","""{"id":"A1"}""")!!).not())
+        assertFalse(resumed.replace(recovering.copy(attempts=2)).allows("root",chat+"root",parse("RECOVER","""{"id":"A1"}""")!!))
+        assertTrue(teamMayRetry(false,0));assertFalse(teamMayRetry(false,1));assertFalse(teamMayRetry(true,0))
+        assertFalse(t.replace(old.copy(state=AgentWork.STOPPED)).allows("root",chat+"root",parse("DONE")!!))
+    }
 }

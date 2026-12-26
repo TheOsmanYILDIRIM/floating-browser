@@ -4,7 +4,7 @@ const vm=require('node:vm');
 const fs=require('node:fs');
 const source=fs.readFileSync('app/src/main/assets/browser.js','utf8');
 function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=undefined){
- let state='IDLE',now=0,next=1,observer,periodic,agentUser=null;
+ let state='IDLE',now=0,next=1,observer,periodic,agentUser=null,agentResponse=null;
  const timers=new Map(),out=[],mediaErrors=[];
  const el={getClientRects:()=>[{}],innerText:'network error'};
  const loc={hostname:'chatgpt.com',href:initialUrl,origin:'https://chatgpt.com'};
@@ -14,7 +14,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
   Date:{now:()=>now},
   document:{documentElement:{},addEventListener(){},querySelectorAll(s){
    if(s==='[data-message-author-role]'&&agentUser&&['AGENT_REPLY','AGENT_REPLY_NO_TERMINAL','AGENT_TEAM_REPLY'].includes(state)){
-     const response=state==='AGENT_TEAM_REPLY'?'Ready\n[FB_TEAM:0123456789abcdef0123456789abcdef:READY:{}]':'Working\n[FB_START:0123456789abcdef0123456789abcdef:WAKE:10]';
+     const response=agentResponse??(state==='AGENT_TEAM_REPLY'?'Ready\n[FB_TEAM:0123456789abcdef0123456789abcdef:READY:{}]':'Working\n[FB_START:0123456789abcdef0123456789abcdef:WAKE:10]');
      return [agentUser,{...el,innerText:response,textContent:response,getAttribute:k=>k==='data-message-author-role'?'assistant':k==='data-message-id'?'assistant-new':null,closest:()=>({querySelector:()=>state==='AGENT_REPLY'?el:null})}];
    }
    if(s.includes('stop-button'))return state==='BUSY'?[el]:[];
@@ -32,7 +32,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com/c/1',prefix:'',suffix:'',agentKey:key}),agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
+ return{out,loc,mediaErrors,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
 test('only confirmed idle after active generation is ready',()=>{
  const f=fixture();assert.deepEqual(f.out,['IDLE']);f.change('BUSY');f.change('UNKNOWN');f.advance(2000);
@@ -569,4 +569,61 @@ test("web hook never replays after bounded readiness timeout",()=>{
  f.setButton(true);f.advance(3000);assert.equal(f.counts().clicks,0);
  assert.equal(f.editor.innerText,"Before Message");
  f.click();assert.equal(f.counts().clicks,1);assert.equal(f.counts().insertions,1);
+});
+
+test("four isolated chat contexts recognize only their own fresh team turns",()=>{
+ const project="https://chatgpt.com/g/g-p-team/c/";
+ const keys=["a","b","c","d"].map(v=>v.repeat(32));
+ const tabs=keys.map((key,i)=>{const f=fixture(project+i);assert.equal(f.setAgent(key),true);return f});
+ const deliver=(i,op,payload,turn)=>{
+   const f=tabs[i],key=keys[i];
+   f.agentUser("Task [FB_CAP:"+key+"] protocol",{"data-turn-id":turn});
+   f.agentResponse("[FB_TEAM:"+key+":"+op+":"+JSON.stringify(payload)+"]");
+   f.change("BUSY");f.change("AGENT_TEAM_REPLY");f.advance(1800);
+   const reply=f.readReply(key);assert.ok(reply);assert.equal(reply.agentGrant,true);
+   for(const other of keys.filter(k=>k!==key))assert.equal(f.readReply(other).agentGrant,false);
+   assert.equal(reply.url,project+i);assert.equal(reply.userMessageId,turn);
+   return reply;
+ };
+ const plan=deliver(0,"PLAN",{agents:[{id:"A1",role:"Code",task:"Implement"},{id:"A2",role:"Research",task:"Check"},{id:"A3",role:"Review",task:"Review",after:["A1","A2"]}]},"plan");
+ assert.equal(tabs[1].readReply(keys[1]),null);
+ deliver(1,"READY",{},"ready-1");deliver(2,"READY",{},"ready-2");
+ assert.equal(tabs[3].readReply(keys[3]),null);
+ deliver(1,"DONE",{note:"commit"},"done-1");
+ assert.equal(tabs[0].readReply(keys[0]).revision,plan.revision);
+ deliver(2,"DONE",{note:"sources"},"done-2");
+ deliver(3,"READY",{},"ready-3");deliver(3,"DONE",{note:"review"},"done-3");
+ deliver(0,"DONE",{},"root-done");
+ tabs[3].loc.href="https://chatgpt.com/g/g-p-other/c/x";tabs[3].tick();
+ assert.equal(tabs[3].readReply(keys[3]),null);
+});
+test("first project send permits only its own project destination and never duplicates",()=>{
+ const home="https://chatgpt.com/g/g-p-team/project";
+ const key="a".repeat(32);
+ const text="Identity check A1\n[FB_CAP:"+key+"] protocol";
+ const f=sendFixture("idle",home);
+ assert.equal(f.w.__floatingNativePrepare(home,text,"boot"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("boot"),"WAIT");
+ f.loc.href="https://chatgpt.com/g/g-p-team/c/worker";
+ assert.equal(f.w.__floatingQuickStatus("boot"),"SENT");
+ assert.deepEqual(f.counts(),{clicks:1,insertions:1});
+ const other=sendFixture("idle",home);
+ assert.equal(other.w.__floatingNativePrepare(home,text,"boot"),"PREPARED");
+ assert.equal(other.w.__floatingQuickCommit("boot"),"WAIT");
+ other.loc.href="https://chatgpt.com/g/g-p-other/c/worker";
+ assert.equal(other.w.__floatingQuickStatus("boot"),"UNCERTAIN");
+ assert.deepEqual(other.counts(),{clicks:1,insertions:1});
+});
+test("team message delivery isolates drafts and uncertain sends between tabs",()=>{
+ const a=sendFixture("idle","https://chatgpt.com/g/g-p-team/c/a"),b=sendFixture("idle","https://chatgpt.com/g/g-p-team/c/b");
+ a.editor.innerText="user draft";
+ assert.equal(a.w.__floatingNativePrepare(a.loc.href,"Wake","a"),"DRAFT_EXISTS");
+ b.setSendMode("no-op");
+ assert.equal(b.w.__floatingNativePrepare(b.loc.href,"Wake","b"),"PREPARED");
+ assert.equal(b.w.__floatingQuickCommit("b"),"WAIT");
+ assert.equal(b.w.__floatingQuickCommit("b"),"STALE");
+ assert.notEqual(b.w.__floatingQuickStatus("b"),"SENT");
+ assert.deepEqual(b.counts(),{clicks:1,insertions:1});
+ assert.deepEqual(a.counts(),{clicks:0,insertions:0});
+ assert.equal(a.editor.innerText,"user draft");
 });

@@ -34,7 +34,37 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
     fun replace(worker:AgentWorker)=copy(workers=workers.map{if(it.assignment.id==worker.assignment.id)worker else it})
     fun ready()=if(closed)emptyList() else workers.filter{it.state==AgentWork.QUEUED&&it.assignment.after.all{dependency->worker(dependency)?.state==AgentWork.DONE}}
     fun finished()=workers.all{it.state.terminal()}
+    fun active(now:Long,enabled:Boolean,currentRootUrl:String?)= !closed&&enabled&&now<deadline&&currentRootUrl==rootUrl
+    fun canDeliver(window:String)=window==root||member(window)?.let{it.online&&it.state in setOf(AgentWork.WORKING,AgentWork.WAITING)}==true
+    fun allows(sender:String,url:String,c:AgentTeamProtocol.Command):Boolean{
+        if(closed||c.op=="PLAN")return false
+        val targetId=c.data.optString("id")
+        val target=if(targetId.isBlank())null else worker(targetId)?:return false
+        if(sender==root){
+            if(url!=rootUrl)return false
+            return when(c.op){
+                "WAIT"->target==null
+                "DONE"->target==null&&workers.all{it.state==AgentWork.DONE}
+                "STOP"->true
+                "WAKE","SIGNAL"->target?.state in setOf(AgentWork.WORKING,AgentWork.WAITING)
+                "INSPECT"->target!=null
+                "RECOVER","HANDOFF"->target!=null&&!target.state.terminal()&&target.attempts<2
+                else->false
+            }
+        }
+        val w=member(sender)?:return false
+        if(AgentProject.fromChat(url)!=project||w.state.terminal())return false
+        return when(c.op){
+            "READY"->target==null&&w.state==AgentWork.HANDSHAKE&&(w.oldUrl.isBlank()||url!=w.oldUrl)
+            "STOP"->target==null&&w.state!=AgentWork.QUEUED
+            "DONE","WAIT"->target==null&&w.state in setOf(AgentWork.WORKING,AgentWork.WAITING)
+            "SIGNAL"->w.state in setOf(AgentWork.WORKING,AgentWork.WAITING)&&
+                (target==null||target.window!=sender&&target.state in setOf(AgentWork.WORKING,AgentWork.WAITING))
+            else->false
+        }
+    }
 }
+internal fun teamMayRetry(uncertain:Boolean,attempts:Int)=!uncertain&&attempts<1
 internal object AgentTeamProtocol {
     private val keyPattern=Regex("[a-f0-9]{32}")
     private val aliases=setOf("A1","A2","A3")
