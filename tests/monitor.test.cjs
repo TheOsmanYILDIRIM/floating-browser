@@ -121,7 +121,7 @@ test('terminal reply without matching grant cannot recover without busy',()=>{
 
 function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  let state="idle",time=0,id=0,clicks=0,insertions=0;
- const timers=new Map(),listeners={};let boundary=null;
+ const timers=new Map(),listeners={};let boundary=null,selectionTarget=null;
  const loc={hostname:"chatgpt.com",href:initialUrl,origin:"https://chatgpt.com"};
  const attrs=(obj)=>k=>obj[k]??null;
  const visible=()=>[{}];
@@ -136,14 +136,16 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  let editor={tagName:"DIV",getClientRects:visible,getAttribute:attrs({}),innerText:"",focus(){},closest:()=>area};
  const errors=[];
  const w={FloatingBridge:{postMessage(v){const o=JSON.parse(v);if(o.kind==="prompt-hook-error")errors.push(o.reason)}}};w.top=w;
- w.getSelection=()=>({removeAllRanges(){boundary=null},addRange(r){boundary=r.start},rangeCount:0});
- const doc={documentElement:{},title:"Test",addEventListener(name,fn){(listeners[name]??=[]).push(fn)},createRange(){return {selectNodeContents(){},collapse(start){this.start=start}}},querySelectorAll(s){
+ // Model a full DOM Range separately from a collapsed start/end caret.
+ w.getSelection=()=>({removeAllRanges(){boundary=null;selectionTarget=null},addRange(r){selectionTarget=r.target;boundary=r.collapsed?r.start:"all"},rangeCount:selectionTarget?1:0});
+ const doc={documentElement:{},title:"Test",addEventListener(name,fn){(listeners[name]??=[]).push(fn)},createRange(){return {target:null,collapsed:false,selectNodeContents(target){this.target=target;this.collapsed=false},collapse(start){this.collapsed=true;this.start=start}}},querySelectorAll(s){
    if(s==="[data-message-role]")return state==="idle"||state==="busy"?[]:state==="sent"?[reply,user]:[reply];
    if(s.includes("stop-button"))return state==="busy"?[{getClientRects:visible}]:[];
    if(s.includes("prompt-textarea"))return !projectForm||s.includes('form[data-chatgpt-composer]')?[editor]:[];
    if(projectForm&&s.includes('form[data-chatgpt-composer]')&&s.includes('contenteditable'))return [editor];
    return [];
- },execCommand(cmd,ui,text){if(cmd!=="insertText")return false;insertions++;editor.innerText=boundary===null?text:boundary?text+editor.innerText:editor.innerText+text;boundary=null;
+ },execCommand(cmd,ui,text){if(cmd!=="insertText")return false;insertions++;if(selectionTarget)assert.equal(selectionTarget,editor);
+   editor.innerText=boundary===null||boundary==="all"&&insertMode!=="selection-ignored"?text:boundary===true?text+editor.innerText:editor.innerText+text;boundary=null;selectionTarget=null;
    if(insertMode==="hook-paragraphs"){const lines=editor.innerText.split("\n");editor.nodeType=1;editor.childNodes=lines.map(line=>({nodeType:1,tagName:"P",childNodes:line?[{nodeType:3,nodeValue:line}]:[{nodeType:1,tagName:"BR",childNodes:[]}]}));editor.innerText=lines.join("\n\n");return false;}
    if(insertMode==="paragraphs"){const lines=text.split("\n");editor.nodeType=1;editor.childNodes=lines.map(line=>({nodeType:1,tagName:"P",childNodes:line?[{nodeType:3,nodeValue:line}]:[{nodeType:1,tagName:"BR",childNodes:[]}]}));editor.innerText=lines.join("\n\n");}
    if(insertMode==="false-but-inserted")return false;
@@ -792,4 +794,15 @@ test("attachment or edit arriving after agent insertion prevents sending",()=>{
    assert.equal(f.w.__floatingQuickCommit("new"),"STALE");
    assert.equal(f.counts().clicks,0);
  }
+});
+
+test("agent never sends when an editor ignores full selection and appends instead",()=>{
+ const home="https://chatgpt.com/g/g-p-fixture/project",key="a".repeat(32),f=sendFixture("idle",home);
+ const msg="[FB_TEAM_EVENT] Test\n[FB_CAP:"+key+"]";
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-fixture/project",prefix:"",suffix:"",agentKey:key});
+ f.editor.innerText="Old draft";f.setInsertMode("selection-ignored");
+ assert.equal(f.w.__floatingAgentPrepare(home,msg,"new"),"PREPARED");
+ assert.equal(f.editor.innerText,"Old draft"+msg);
+ assert.equal(f.w.__floatingQuickCommit("new"),"WAIT_INSERT");
+ assert.equal(f.counts().clicks,0);
 });
