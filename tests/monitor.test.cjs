@@ -130,8 +130,9 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  let attachment=false,buttonEnabled=true,sendMode="normal",insertMode="normal";
  const send={getClientRects:visible,get disabled(){return !buttonEnabled},getAttribute:attrs({"data-testid":"composer-submit-button","aria-label":"Send message"}),click(){clicks++;if(sendMode==="no-op")return;if(sendMode==="different"){user.innerText=user.textContent="Different";editor.innerText="";state="sent";return}if(sendMode==="hidden"){editor.innerText="";state="busy";return}if(sendMode==="silent"){editor.innerText="";state="idle";return}user.innerText=user.textContent=editor.innerText;editor.innerText="";state="sent"}};
  const area={querySelectorAll:()=>[send],querySelector:()=>attachment?{}:null};
- const editor={tagName:"DIV",getClientRects:visible,getAttribute:attrs({}),innerText:"",focus(){},closest:()=>area};
- const w={};w.top=w;
+ let editor={tagName:"DIV",getClientRects:visible,getAttribute:attrs({}),innerText:"",focus(){},closest:()=>area};
+ const errors=[];
+ const w={FloatingBridge:{postMessage(v){const o=JSON.parse(v);if(o.kind==="prompt-hook-error")errors.push(o.reason)}}};w.top=w;
  w.getSelection=()=>({removeAllRanges(){boundary=null},addRange(r){boundary=r.start},rangeCount:0});
  const doc={documentElement:{},title:"Test",addEventListener(name,fn){(listeners[name]??=[]).push(fn)},createRange(){return {selectNodeContents(){},collapse(start){this.start=start}}},querySelectorAll(s){
    if(s==="[data-message-role]")return state==="idle"||state==="busy"?[]:state==="sent"?[reply,user]:[reply];
@@ -151,7 +152,7 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  if(initial==="ready"){state="busy";w.__floatingPhase();state="reply";w.__floatingPhase();advance(1800);}else{state=initial;w.__floatingPhase();}
  const r=w.__floatingReadReply();
  function intent(kind,target,extra={}){let stopped=false,prevented=false;const ev={target,isTrusted:true,...extra,preventDefault(){prevented=true},stopImmediatePropagation(){stopped=true}};for(const fn of listeners[kind]||[]){fn(ev);if(stopped)break}if(!prevented&&(kind==="click"||kind==="submit"))send.click();return prevented}
- return {r,w,editor,loc,user,click:()=>intent("click",send),submit:()=>intent("submit",area,{submitter:send}),key:(extra={})=>intent("keydown",editor,{key:"Enter",...extra}),setAttachment(v){attachment=v},setButton(v){buttonEnabled=v},setSendMode(v){sendMode=v},setInsertMode(v){insertMode=v},change(v){state=v;w.__floatingPhase()},advance,counts:()=>({clicks,insertions}),prepare:(msg)=>w.__floatingQuickPrepare(loc.href,r.revision,msg)};
+ return {r,w,get editor(){return editor},replaceEditor(text=editor.innerText){editor={...editor,innerText:text,childNodes:undefined}},errors,loc,user,click:()=>intent("click",send),submit:()=>intent("submit",area,{submitter:send}),key:(extra={})=>intent("keydown",editor,{key:"Enter",...extra}),setAttachment(v){attachment=v},setButton(v){buttonEnabled=v},setSendMode(v){sendMode=v},setInsertMode(v){insertMode=v},change(v){state=v;w.__floatingPhase()},advance,counts:()=>({clicks,insertions}),prepare:(msg)=>w.__floatingQuickPrepare(loc.href,r.revision,msg)};
 }
 test("quick send verifies exact draft and clicks only once",()=>{
  const f=sendFixture();assert.equal(f.r.text,"Yeni cevap");assert.equal(f.prepare("Devam et"),"PREPARED");
@@ -626,4 +627,41 @@ test("team message delivery isolates drafts and uncertain sends between tabs",()
  assert.deepEqual(b.counts(),{clicks:1,insertions:1});
  assert.deepEqual(a.counts(),{clicks:0,insertions:0});
  assert.equal(a.editor.innerText,"user draft");
+});
+
+test("long combined hook survives changed paragraph separators and editor replacement",()=>{
+ const f=sendFixture("idle"),key="a".repeat(32);
+ const prefix="[KURAL] Asıl isteği çöz.\n\n";
+ const suffix="\n\n[FB_CAP:"+key+"]\nFloating Browser AI Smart Loop: "+("Kontrol et. ".repeat(80))+"\n\nSmart Agents: "+JSON.stringify({agents:[{id:"A1",role:"Code",task:"Test [x] (y) {z} $5"}]});
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/c/1",prefix,suffix,agentKey:key});
+ const original="Mesajı yolla.\nİkinci satır.";
+ f.editor.innerText=original;assert.equal(f.click(),true);
+ const rendered=prefix.replace(/\n+/g,"\n")+original+suffix.replace(/\n+/g,"\n");
+ f.replaceEditor(rendered);
+ f.advance(40);
+ assert.deepEqual(f.errors,[]);assert.equal(f.user.innerText,rendered);
+ assert.deepEqual(f.counts(),{clicks:1,insertions:2});
+ f.advance(3000);assert.equal(f.counts().clicks,1);
+});
+test("formatted hook retry does not insert a second copy",()=>{
+ const f=sendFixture("idle"),prefix="Rule\n\n",suffix="\n\n[FB_CAP:"+"b".repeat(32)+"]\n\nProtocol";
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/c/1",prefix,suffix});
+ f.editor.innerText="Rule\nMessage\n[FB_CAP:"+"b".repeat(32)+"]\nProtocol";
+ const expected=f.editor.innerText;f.click();f.advance(3000);
+ assert.equal(f.user.innerText,expected);assert.deepEqual(f.counts(),{clicks:1,insertions:0});
+});
+test("hook must never send if original draft changes during editor replacement",()=>{
+ const f=sendFixture("idle");
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/c/1",prefix:"Rule\n\n",suffix:"\n\nProtocol"});
+ f.editor.innerText="line one\n\nline two";f.click();
+ f.replaceEditor("Rule\nline one\nline two\nProtocol");
+ f.advance(3000);assert.equal(f.counts().clicks,0);assert.deepEqual(f.errors,["draft-changed"]);
+});
+test("hook accepts ProseMirror trailing break without treating it as a user newline",()=>{
+ const f=sendFixture("idle");
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/c/1",prefix:"",suffix:"\n\nProtocol"});
+ f.editor.innerText="Message";f.editor.nodeType=1;
+ f.editor.childNodes=[{nodeType:1,tagName:"P",childNodes:[{nodeType:3,nodeValue:"Message"},{nodeType:1,tagName:"BR",getAttribute:k=>k==="class"?"ProseMirror-trailingBreak":null}]}];
+ f.click();f.replaceEditor("Message\nProtocol");f.advance(40);
+ assert.equal(f.user.innerText,"Message\nProtocol");assert.deepEqual(f.errors,[]);
 });

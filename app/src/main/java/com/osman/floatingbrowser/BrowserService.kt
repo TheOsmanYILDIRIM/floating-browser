@@ -1670,8 +1670,16 @@ class BrowserService:Service() {
                             val ack=o.optString("ack")
                             if(ack.isNotBlank())reply.postMessage(ack+"|"+if(ok)"1" else "0")
                         }else if(kind=="prompt-hook-error"){
-                            if(chatHost(origin.host)&&s.mode!=Mode.MINI&&o.optString("url")==view.url&&NativeChatInput.allowed(view.url.orEmpty()))
-                                Toast.makeText(this@BrowserService,tr("Hook eklenemedi; mesaj gönderilmedi. Taslağı kontrol et veya Hook’u kapat.","Could not apply hook; message was not sent. Check the draft or turn off the hook."),Toast.LENGTH_LONG).show()
+                            if(chatHost(origin.host)&&view===web&&s.mode!=Mode.MINI&&o.optString("url")==view.url&&NativeChatInput.allowed(view.url.orEmpty())){
+                                val reason=o.optString("reason").takeIf{it in setOf("size","draft-mismatch","draft-changed","context-changed","button-timeout","click-failed")}.orEmpty()
+                                android.util.Log.i("FloatingPromptHook","send stopped: "+reason)
+                                val message=when(reason){
+                                    "button-timeout"->tr("Hook hazır; gönder düğmesi hazır olmadı. Tekrar gönder.","Hook ready; send button not ready. Try sending again.")
+                                    "draft-changed","context-changed"->tr("Taslak veya sohbet değişti; gönderim durduruldu.","Draft or chat changed; sending stopped.")
+                                    else->tr("Hook doğrulanamadı; mesaj gönderilmedi. Taslağı kontrol et.","Hook could not be verified; message was not sent. Check the draft.")
+                                }
+                                Toast.makeText(this@BrowserService,message,Toast.LENGTH_LONG).show()
+                            }
                         }else if(o.optString("kind")=="media-error"){
                             val code=o.optString("code")
                             if(chatHost(origin.host)&&view===web&&s.mode!=Mode.MINI&&

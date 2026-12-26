@@ -272,7 +272,7 @@
      function read(node){
        if(node.nodeType===3)return node.nodeValue||"";
        if(node.nodeType!==1)return null;
-       if(node.tagName==="BR")return "\n";
+       if(node.tagName==="BR")return /(?:^|\s)ProseMirror-trailingBreak(?:\s|$)/.test(node.getAttribute?.("class")||"")?"":"\n";
        // Only known text/paragraph markup. Do not guess at embedded content.
        if(node!==root&&!["P","DIV","SPAN","B","STRONG","I","EM","U","S","CODE","A"].includes(node.tagName))return null;
        const children=Array.from(node.childNodes||[]);
@@ -318,7 +318,7 @@
      return true;
    };
    const currentHook=()=>promptHook?.scope===hookScope()?promptHook:null;
-   const hookError=()=>{try{post({kind:"prompt-hook-error",url:location.href});}catch(_){}};
+   const hookError=reason=>{try{post({kind:"prompt-hook-error",url:location.href,reason});}catch(_){}};
    const stopIntent=ev=>{ev.preventDefault();ev.stopImmediatePropagation?.();};
    function hookInsert(e,text,start){
      if(!text)return true;
@@ -338,13 +338,36 @@
        return document.execCommand("insertText",false,text);
      }catch(_){return false;}
    }
+   // Allow only the inserted wrapper's paragraph separators to vary.
+   // Preserve the original user text, including its internal whitespace.
+   function hookBoundary(value,part,start){
+     const text=String(part).replace(/\r\n?/g,"\n").replace(/\u00a0/g," ");
+     const edge=start?text.trimStart():text.trimEnd();
+     if(!edge)return 0;
+     if(start?value.startsWith(edge):value.endsWith(edge))return edge.length;
+     const escape=s=>s.replace(/[.*+?^$(){}|[\]\\]/g,"\\$&");
+     const pattern=edge.split(/\n+/).map(escape).join("\\n+");
+     const hit=(start?new RegExp("^"+pattern):new RegExp(pattern+"$")).exec(value);
+     return hit?hit[0].length:-1;
+   }
+   function hookDraftMatches(e,result){
+     if(nativeDraftMatches(e,result.text))return true;
+     const candidates=[nativeText(draft(e)),nativeText(editorPlainText(e))];
+     return candidates.some(value=>{
+       const left=hookBoundary(value,result.pre,true),right=hookBoundary(value,result.suf,false);
+       return left>=0&&right>=0&&left+right<=value.length&&
+         nativeText(value.slice(left,value.length-right))===nativeText(result.raw);
+     });
+   }
    function prepareHook(e,plan){
      const raw=String(e.value??editorPlainText(e)??e.innerText??e.textContent??"");
-     const pre=raw.trimStart().startsWith(plan.prefix)?"":plan.prefix;
-     const suf=raw.trimEnd().endsWith(plan.suffix)?"":plan.suffix;
+     const normalized=nativeText(raw);
+     const pre=hookBoundary(normalized,plan.prefix,true)>=0?"":plan.prefix;
+     const suf=hookBoundary(normalized,plan.suffix,false)>=0?"":plan.suffix;
      const expected=(pre+raw+suf).trim();
      if(!expected||expected.length>32000)return null;
-     if(!pre&&!suf)return {text:expected,changed:false};
+     const result={text:expected,raw,pre,suf,changed:!!(pre||suf)};
+     if(!result.changed)return result;
      // Preserve the original typing position when Enter means newline.
      let saved=null,start=null,end=null;
      try{
@@ -358,7 +381,7 @@
        if(start!==null&&end!==null)e.setSelectionRange(start+pre.length,end+pre.length);
        else if(saved){const sel=window.getSelection();sel.removeAllRanges();sel.addRange(saved);}
      }catch(_){}
-     return {text:expected,changed:true};
+     return result;
    }
    function userHookIntent(ev,kind){
      if(!ev.isTrusted||replayingHook)return;
@@ -371,37 +394,38 @@
      if(kind==="key"&&(ev.key!=="Enter"||ev.shiftKey||ev.ctrlKey||ev.altKey||ev.metaKey||ev.isComposing||ev.keyCode===229||(ev.target!==e&&!e.contains?.(ev.target))))return;
      if(hookReplay){stopIntent(ev);return;}
      const result=prepareHook(e,plan);
-     if(!result){stopIntent(ev);hookError();return;}
+     if(!result){stopIntent(ev);hookError("size");return;}
      // Do not turn a newline into a send. ChatGPT decides what Enter does.
      // Its normal click/submit handlers will see an already prepared draft.
      if(kind==="key"){
-       if(!nativeDraftMatches(e,result.text)){stopIntent(ev);hookError();}
+       if(!hookDraftMatches(composer()||e,result)){stopIntent(ev);hookError("draft-mismatch");}
        return;
      }
      if(!result.changed)return;
      stopIntent(ev);
-     const ticket={plan,e,url:location.href,text:result.text,attempts:0,matched:nativeDraftMatches(e,result.text)};
+     const ticket={plan,url:location.href,result,attempts:0,matched:hookDraftMatches(composer()||e,result)};
      hookReplay=ticket;
      function replay(){
        if(hookReplay!==ticket)return;
-       const fail=()=>{hookReplay=null;hookError();};
-       if(currentHook()!==ticket.plan||location.href!==ticket.url||composer()!==ticket.e||
+       const fail=reason=>{hookReplay=null;hookError(reason);};
+       if(currentHook()!==ticket.plan||location.href!==ticket.url||
            ["BUSY","ACTION","ERROR"].includes(observed().state)||quick?.state==="PREPARED"||quick?.state==="WAIT"){
-         fail();return;
+         fail("context-changed");return;
        }
-       const matched=nativeDraftMatches(ticket.e,ticket.text);
-       // Once verified, a changed draft is a cancellation, not an insertion retry.
-       if(ticket.matched&&!matched){fail();return;}
+       // A replaced composer must independently match the full draft.
+       const current=composer();
+       const matched=!!current&&hookDraftMatches(current,ticket.result);
+       if(current&&ticket.matched&&!matched){fail("draft-changed");return;}
        ticket.matched=ticket.matched||matched;
-       const send=matched?sendButton(ticket.e):null;
+       const send=matched?sendButton(current):null;
        if(!send){
-         if(++ticket.attempts>=17){fail();return;}
+         if(++ticket.attempts>=17){fail(matched?"button-timeout":"draft-mismatch");return;}
          setTimeout(replay,150);return;
        }
        hookReplay=null;
        // Exactly one click through the same verified control as native Write.
        replayingHook=true;
-       try{send.click();}catch(_){hookError();}finally{replayingHook=false;}
+       try{send.click();}catch(_){hookError("click-failed");}finally{replayingHook=false;}
      }
      setTimeout(replay,40);
    }
