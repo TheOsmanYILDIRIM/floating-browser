@@ -32,7 +32,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
+ return{out,loc,mediaErrors,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
 test('only confirmed idle after active generation is ready',()=>{
  const f=fixture();assert.deepEqual(f.out,['IDLE']);f.change('BUSY');f.change('UNKNOWN');f.advance(2000);
@@ -725,4 +725,33 @@ test("uncertain home form submission never falls back to click",()=>{
  assert.equal(f.w.__floatingQuickStatus("identity"),"WAIT");
  assert.equal(f.w.__floatingQuickCommit("identity"),"STALE");
  assert.equal(f.submissions(),1);assert.equal(f.counts().clicks,0);
+});
+
+test("fresh document after project submission confirms only the exact pending identity",()=>{
+ const key="0123456789abcdef0123456789abcdef",source="https://chatgpt.com/g/g-p-fixture/project",dest="https://chatgpt.com/g/g-p-fixture/c/created-42";
+ const message="[FB_TEAM_EVENT] Identity check: A1 | Test\nAttempt: unique-42\n[FB_CAP:"+key+"]\nWait.\n[FB_TEAM:"+key+":READY:{}]";
+ const ticket={source,key,message};
+ // A separate JS runtime represents the full document navigation; no
+ // quick-send state, previous grant baseline, or busy transition survives.
+ const f=fixture(dest);
+ f.agentUser(message,{"data-message-id":"u-new"});f.agentResponse("[FB_TEAM:"+key+":READY:{}]");
+ f.change("AGENT_TEAM_REPLY");f.setAgent(key);
+ assert.equal(f.identity(ticket),null);f.advance(4499);assert.equal(f.identity(ticket),null);
+ f.advance(1);const proof=f.identity(ticket);assert.equal(proof.id,"u-new");assert.equal(proof.text,"[FB_TEAM:"+key+":READY:{}]");
+});
+test("identity confirmation refuses old attempt, changed project, extra command and approval",()=>{
+ const key="0123456789abcdef0123456789abcdef",source="https://chatgpt.com/g/g-p-fixture/project",dest="https://chatgpt.com/g/g-p-fixture/c/created-42";
+ const message="Identity\nAttempt: new\n[FB_CAP:"+key+"]";
+ const ticket={source,key,message};
+ for(const item of [
+   {url:dest,user:message.replace("new","old"),reply:"[FB_TEAM:"+key+":READY:{}]"},
+   {url:dest.replace("g-p-fixture","g-p-other"),user:message,reply:"[FB_TEAM:"+key+":READY:{}]"},
+   {url:dest,user:message,reply:"[FB_TEAM:"+key+":READY:{}]\n[FB_TEAM:"+key+":DONE:{}]"},
+   {url:dest.replace("created-42","new"),user:message,reply:"[FB_TEAM:"+key+":READY:{}]"}
+ ]){
+   const f=fixture(item.url);f.agentUser(item.user,{"data-message-id":"u"});f.agentResponse(item.reply);f.change("AGENT_TEAM_REPLY");f.setAgent(key);
+   assert.equal(f.identity(ticket),null);f.advance(6000);assert.equal(f.identity(ticket),null);
+ }
+ const f=fixture(dest);f.setAgent(key);f.agentUser(message,{"data-message-id":"u"});f.agentResponse("[FB_TEAM:"+key+":READY:{}]");f.change("AGENT_TEAM_REPLY");
+ f.identity(ticket);f.advance(5000);f.change("ACTION");assert.equal(f.identity(ticket),null);
 });

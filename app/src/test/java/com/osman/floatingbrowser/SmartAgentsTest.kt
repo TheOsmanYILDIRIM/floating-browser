@@ -111,11 +111,21 @@ class SmartAgentsTest {
     }
     @Test fun identityHandshakeContainsNoTaskReferenceOrFullHook(){
         val assignment=AgentAssignment("A1","Test","Verify source","https://github.com/example/project",emptySet())
-        val message=agentIdentityMessage(key,assignment)
+        val message=agentIdentityMessage(key,assignment,"unique-attempt")
         assertTrue(message.contains("[FB_CAP:"+key+"]"))
         assertTrue(message.endsWith("[FB_TEAM:"+key+":READY:{}]"))
         assertFalse(message.contains(assignment.task))
         assertFalse(message.contains(assignment.ref))
         assertTrue(message.length<400)
+    }
+
+    @Test fun identityTicketOnlyAcceptsEstablishedSameProjectBeforeDeadline(){
+        val home="https://chatgpt.com/g/g-p-test/project"
+        val ticket=AgentIdentityTicket(home,home,key,"unique identity",1000L)
+        assertTrue(ticket.accepts("https://chatgpt.com/g/g-p-test/c/created",999L))
+        assertFalse(ticket.accepts(home,999L))
+        assertFalse(ticket.accepts("https://chatgpt.com/g/g-p-test/c/new",999L))
+        assertFalse(ticket.accepts("https://chatgpt.com/g/g-p-other/c/created",999L))
+        assertFalse(ticket.accepts("https://chatgpt.com/g/g-p-test/c/created",1000L))
     }
 }

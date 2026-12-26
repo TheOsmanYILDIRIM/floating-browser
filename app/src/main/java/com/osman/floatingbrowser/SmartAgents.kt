@@ -73,8 +73,11 @@ internal fun agentGroupRoot(session:Session,sessions:List<Session>):String{
     return if(AgentProject.same(project,session.url))parent.id else session.id
 }
 internal fun agentGroupMembers(root:String,sessions:List<Session>)=sessions.filter{it.id!=root&&agentGroupRoot(it,sessions)==root}
-internal fun agentIdentityMessage(key:String,a:AgentAssignment):String=
-    "[FB_TEAM_EVENT] Identity check: "+a.id+" | "+a.role+"\n[FB_CAP:"+key+"]\nDo not execute a task yet. Reply with only the exact final line below. Wait for the work message.\n[FB_TEAM:"+key+":READY:{}]"
+internal fun agentIdentityMessage(key:String,a:AgentAssignment,attempt:String):String=
+    "[FB_TEAM_EVENT] Identity check: "+a.id+" | "+a.role+"\nAttempt: "+attempt+"\n[FB_CAP:"+key+"]\nDo not execute a task yet. Reply with only the exact final line below. Wait for the work message.\n[FB_TEAM:"+key+":READY:{}]"
+internal data class AgentIdentityTicket(val source:String,val project:String,val key:String,val message:String,val deadline:Long){
+    fun accepts(url:String,now:Long)=now<deadline&&AgentProject.fromChat(url)==project&&NativeChatInput.destination(source,url)
+}
 internal object AgentTeamProtocol {
     private val keyPattern=Regex("[a-f0-9]{32}")
     private val aliases=setOf("A1","A2","A3")

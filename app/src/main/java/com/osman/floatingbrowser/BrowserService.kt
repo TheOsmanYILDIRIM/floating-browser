@@ -284,8 +284,10 @@ class BrowserService:Service() {
                     workerState(live.root,w,AgentWork.HANDSHAKE,"Waiting for identity")
                     window.sendTeam("",live.root,identity=w.assignment){error->
                         val current=teams[live.root]?.member(id)?:return@sendTeam
-                        if(error.isNotEmpty()){
-                            if(teamMayRetry(window.teamUncertain(),current.bootRetries)&&teamValid(live)){
+                        if(error.isNotEmpty()&&current.state==AgentWork.HANDSHAKE){
+                            if(window.teamUncertain()&&window.hasPendingIdentity()){
+                                workerState(live.root,current,AgentWork.HANDSHAKE,"Send uncertain; checking exact identity reply without retry")
+                            }else if(teamMayRetry(window.teamUncertain(),current.bootRetries)&&teamValid(live)){
                                 workerState(live.root,current.copy(bootRetries=current.bootRetries+1),AgentWork.OPENING,"Confirmed pre-click failure; one retry")
                             }else{workerState(live.root,current,AgentWork.BLOCKED,error);report(live,current,error)}
                         }
@@ -734,6 +736,40 @@ class BrowserService:Service() {
         private var teamPageFault=""
         private var teamSendUncertain=false
         private var teamSendDiagnostic=""
+        private var pendingIdentity:AgentIdentityTicket?=null
+        private var identityInFlight=false
+        internal fun hasPendingIdentity()=pendingIdentity!=null
+        private fun identityPollArgument(url:String):String{
+            val ticket=pendingIdentity?:return "null"
+            val team=teamOf(s.id)
+            if(team==null||!teamValid(team)||team.member(s.id)?.state!=AgentWork.HANDSHAKE||
+                ticket.key!=agentCapabilityKey||SystemClock.elapsedRealtime()>=ticket.deadline){
+                pendingIdentity=null;return "null"
+            }
+            if(identityInFlight||!ticket.accepts(url,SystemClock.elapsedRealtime()))return "null"
+            return JSONObject().put("source",ticket.source).put("message",ticket.message).put("key",ticket.key).toString()
+        }
+        private fun acceptIdentityProof(o:JSONObject,url:String){
+            val ticket=pendingIdentity?:return
+            val t=teamOf(s.id)?:return
+            if(identityInFlight||quickSending||!teamValid(t)||ticket.key!=agentCapabilityKey||
+                !ticket.accepts(url,SystemClock.elapsedRealtime())||t.member(s.id)?.state!=AgentWork.HANDSHAKE||
+                s.phase in setOf(Phase.BUSY,Phase.ACTION,Phase.ERROR)||teamPageFault.isNotBlank()||!teamOnline)return
+            val proof=o.optJSONObject("identity")?:return
+            val id=proof.optString("id").take(128)
+            val text=proof.optString("text")
+            if(id.isBlank()||text!="[FB_TEAM:"+ticket.key+":READY:{}]")return
+            val turn=url+"|"+id
+            if(turn in consumedAgentTurns||consumedAgentTurns.size>=10000)return
+            val command=AgentTeamProtocol.parse(text,ticket.key)?:return
+            val reply=CompletedReply(url,0,text,false,emptyList(),id)
+            if(handleTeam(this,reply,command)){
+                consumedAgentTurns.add(turn)
+                pendingIdentity=null;teamSendUncertain=false
+                teamSendDiagnostic="identity: confirmed"
+                SmartLoops.agentDiagnostics[s.id]="team:READY"
+            }
+        }
         internal fun teamUncertain()=teamSendUncertain
         private var teamDraftClear=false
         private var teamObservedRevision=0
@@ -761,13 +797,23 @@ class BrowserService:Service() {
             val t=teams[rootId]
             val url=web.url.orEmpty()
             if(t==null||!teamValid(t)||teamOf(s.id)?.root!=rootId||!teamCanSend()){done("Agent tab not ready");return}
-            val message=if(identity!=null)agentIdentityMessage(agentCapabilityKey,identity) else "[FB_TEAM_EVENT] "+text.take(2400)+agentSuffix()
+            val message=if(identity!=null)agentIdentityMessage(agentCapabilityKey,identity,java.util.UUID.randomUUID().toString()) else "[FB_TEAM_EVENT] "+text.take(2400)+agentSuffix()
+            if(identity!=null){
+                pendingIdentity=AgentIdentityTicket(url,t.project,agentCapabilityKey,message,SystemClock.elapsedRealtime()+120000L)
+                identityInFlight=true
+            }
             sendPreparedMessage(url,message,null,{
                 val current=teams[rootId]
                 current!=null&&teamValid(current)&&current.deadline==t.deadline&&
                     (s.id==rootId||current.member(s.id)?.state?.terminal()==false)&&teamOnline&&!rendererUnresponsive&&teamPageFault.isBlank()&&s.phase !in setOf(Phase.ACTION,Phase.ERROR)&&
                     current.member(s.id)?.state!=AgentWork.BLOCKED&&!Picker.active&&MediaPermissionFlow.current==null
-            },evidence={teamSendUncertain=it},done=done)
+            },evidence={teamSendUncertain=it}){error->
+                if(identity!=null){
+                    identityInFlight=false
+                    if(error.isNotEmpty()&&!teamSendUncertain)pendingIdentity=null
+                }
+                done(error)
+            }
         }
         internal fun recoverTeam(url:String,done:(String)->Unit){
             val t=teamOf(s.id)
@@ -865,7 +911,8 @@ class BrowserService:Service() {
                         !grant->"grant:"+status
                         reply.userMessageId.isBlank()->"no-user-id"
                         teamCommand!=null->{
-                            if(turnKey in consumedAgentTurns||consumedAgentTurns.size>=10000)"team:already-consumed"
+                            if(teamCommand.op=="READY"&&pendingIdentity!=null)"team:identity-proof-pending"
+                            else if(turnKey in consumedAgentTurns||consumedAgentTurns.size>=10000)"team:already-consumed"
                             else if(SmartLoops.active(s.id))"team:loop-active"
                             else{
                                 consumedAgentTurns.add(turnKey)
@@ -1344,7 +1391,8 @@ class BrowserService:Service() {
                     val power=getSystemService(PowerManager::class.java)
                     // No automatic history scan; the snapshot only expires cached rows.
                     val limited=power?.isPowerSaveMode!=false||power?.isInteractive!=true
-                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+(s.mode==Mode.MINI)+","+limited+") : null"){raw->
+                    val identityArg=identityPollArgument(url.orEmpty())
+                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+(s.mode==Mode.MINI)+","+limited+","+identityArg+") : null"){raw->
                         if(epoch==pageEpoch)pollPending=false
                         if(attached&&v===web&&epoch==pageEpoch){
                             if(raw=="null"||raw==null) v.evaluateJavascript(script){if(attached&&v===web&&epoch==pageEpoch)syncPromptHook(true)}
@@ -1365,6 +1413,7 @@ class BrowserService:Service() {
                                     val revision=o.optInt("revision")
                                     teamObservedRevision=revision
                                     val currentUrl=o.optString("url")
+                                    if(!quickSending)acceptIdentityProof(o,currentUrl)
                                     if(!quickSending)observeDock(phase,revision)
                                     if(SmartLoops.agentEnabled&&NativeChatInput.allowed(currentUrl)&&!SmartLoops.active(s.id)&&(phase!=Phase.READY||revision<=0)){
                                         val status=o.optString("agentScanStatus","no-snapshot-status").take(100)

@@ -182,7 +182,30 @@
      publish(state);
    }
    window.__floatingPhase=()=>{scan();return last||"UNKNOWN";};
-   window.__floatingSnapshot=(mini=false,limited=false)=>{
+   let identityCandidate="",identitySince=0;
+   function identityEvidence(ticket){
+     const reset=()=>{identityCandidate="";identitySince=0;return null;};
+     if(!ticket||typeof ticket.source!=="string"||typeof ticket.message!=="string"||
+        !/^[a-f0-9]{32}$/.test(ticket.key||"")||ticket.key!==agentKey||
+        !manualDestination(ticket.source,location.href)||
+        !/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href)))return reset();
+     const state=observed();
+     if(!["IDLE","UNKNOWN"].includes(state.state)||agentFault())return reset();
+     const user=latestUser(),reply=latestMessage(),grant=agentEvidence(ticket.key);
+     if(!grant.grant||!grant.id||!user||!reply)return reset();
+     // This is a native-generated, nonce-bearing identity message, not a
+     // general draft. Permit rendering whitespace only; every token must match.
+     const canonical=x=>String(x??"").replace(/\s+/g," ").trim();
+     const body=messageBody(user);
+     if(![body?.innerText,body?.textContent].some(v=>typeof v==="string"&&canonical(v)===canonical(ticket.message)))return reset();
+     const text=replyText(reply).trim();
+     if(text!=="[FB_TEAM:"+ticket.key+":READY:{}]"||!state.signature)return reset();
+     const candidate=location.href+"|"+grant.id+"|"+state.signature+"|"+ticket.message;
+     if(identityCandidate!==candidate){identityCandidate=candidate;identitySince=Date.now();return null;}
+     if(Date.now()-identitySince<(state.terminal?1800:4500))return null;
+     return {id:grant.id,text};
+   }
+   window.__floatingSnapshot=(mini=false,limited=false,identity=null)=>{
      scan();
      let title=document.title||"ChatGPT";
      if(/^ChatGPT$/i.test(title.trim())){
@@ -191,7 +214,7 @@
        if(label)title=label;
      }
      try{window.__floatingChatTools?.cacheTick(mini,last||"UNKNOWN",limited);}catch(_){}
-     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:agentKey?responseEvidence().signature:"",fault:agentKey?agentFault():"",draftClear:agentKey?agentDraftClear():false};
+     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:agentKey?responseEvidence().signature:"",fault:agentKey?agentFault():"",draftClear:agentKey?agentDraftClear():false,identity:identityEvidence(identity)};
    };
    function mediaAttachments(e){
      const links=Array.from(e?.querySelectorAll?.('a[href]')||[]);
