@@ -38,7 +38,33 @@
    function messageBody(e){
      return e?.querySelector?.('[data-markdown-text-style],.markdown,[data-bubble-text]')||e;
    }
-   let completedSignature="",revision=0,quick=null;
+   let completedSignature="",revision=0,quick=null,agentKey="",agentCandidate="",agentCandidateSince=0;
+   // Do not depend on one ChatGPT DOM generation. A stable message/turn ID
+   // is preferred; a deterministic content identity is a conservative
+   // fallback (identical ID-less turns cannot launch twice).
+   function grantIdentity(user){
+     if(!user)return "";
+     const turn=user.closest?.('[data-message-id],[data-turn-id],article[data-turn],section[data-turn]');
+     const inner=user.querySelector?.('[data-message-id]');
+     const id=user.getAttribute?.("data-message-id")||inner?.getAttribute?.("data-message-id")||
+       turn?.getAttribute?.("data-message-id")||user.getAttribute?.("data-turn-id")||turn?.getAttribute?.("data-turn-id")||user.id||turn?.id;
+     if(id)return String(id).slice(0,128);
+     const value=userText(user);if(!value)return "";
+     let hash=2166136261;for(let i=0;i<value.length;i++)hash=Math.imul(hash^value.charCodeAt(i),16777619);
+     return "content:"+value.length+":"+(hash>>>0).toString(16);
+   }
+   function agentEvidence(key){
+     if(!/^[a-f0-9]{32}$/.test(key))return {grant:false,kind:"disabled",id:""};
+     const user=latestUser();if(!user)return {grant:false,kind:"no-user",id:""};
+     const id=grantIdentity(user);
+     const marker="[FB_CAP:"+key+"]";
+     const wake="[FB_WAKE:"+key+":";
+     const body=messageBody(user);
+     const texts=[body?.innerText,body?.textContent,user.innerText,user.textContent].filter(v=>typeof v==="string");
+     const grant=texts.some(v=>v.split(/\s+/).includes(marker));
+     const continuation=texts.some(v=>v.trimStart().startsWith(wake));
+     return {grant:grant&&!!id,continuation:continuation&&!!id,kind:!id?"no-id":grant?"matched":continuation?"wake":"no-grant",id};
+   }
    function responseEvidence(){
      const e=latestMessage();
      if(!e||role(e)!=="assistant")return {signature:"",terminal:false};
@@ -67,7 +93,7 @@
        const changed=route(url)!==route(location.href);
        const sameTurn=busySeen&&(route(url)==="/"||(!/\/c\//.test(route(url))&&/\/c\//.test(route(location.href))));
        url=location.href;
-       if(changed&&!sameTurn){busySeen=false;responseSeen=false;baseline="";completedSignature="";last="";cancelReady();}
+       if(changed&&!sameTurn){busySeen=false;responseSeen=false;baseline="";completedSignature="";last="";agentCandidate="";cancelReady();}
      }
      const o=observed(),state=o.state;
      // Remember a real busy transition even if native polling misses the stop button.
@@ -105,6 +131,21 @@
        return;
      }
      cancelReady();
+     // A very short reply can finish between polling/mutation callbacks.
+     // Recover ONLY a capability-bearing user turn, with terminal controls,
+     // a stable assistant signature and no busy/action/error state.
+     if(!busySeen&&state==="IDLE"&&o.terminal&&o.signature&&o.signature!==completedSignature&&agentKey){
+       const ev=agentEvidence(agentKey);
+       if(ev.grant||ev.continuation){
+         const candidate=ev.id+":"+o.signature;
+         if(agentCandidate!==candidate){agentCandidate=candidate;agentCandidateSince=Date.now();}
+         else if(Date.now()-agentCandidateSince>=1800){
+           completedSignature=o.signature;baseline=o.signature;revision++;agentCandidate="";publish("READY");return;
+         }
+         return;
+       }
+     }
+     agentCandidate="";
      if(last==="READY"&&(state==="IDLE"||state==="UNKNOWN"))return;
      if(!busySeen&&state==="IDLE")baseline=o.signature;
      publish(state);
@@ -141,10 +182,9 @@
      const body=messageBody(e);
      const text=(body.innerText||body.textContent||"").trim();
      if(!text)return null;
-     const user=latestUser();
-     const userMessageId=String(user?.getAttribute?.("data-message-id")||"").slice(0,128);
-     const agentGrant=!!userMessageId&&/^[a-f0-9]{32}$/.test(agentKey)&&userText(user).split(/\r?\n/).some(line=>line.trim()==="[FB_CAP:"+agentKey+"]");
-     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant};
+     const user=latestUser(),grant=agentEvidence(agentKey);
+     const userMessageId=String(user?.getAttribute?.("data-message-id")||grant.id||"").slice(0,128);
+     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentGrantStatus:grant.kind};
    };
    window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
      scan();
@@ -205,6 +245,8 @@
    const hookScope=()=>location.hostname+route(location.href);
    window.__floatingSetPromptHook=o=>{
      if(!o||o.scope!==hookScope()||typeof o.prefix!=="string"||typeof o.suffix!=="string"||o.prefix.length+o.suffix.length>16000)return false;
+     const nextKey=/^[a-f0-9]{32}$/.test(o.agentKey||"")?o.agentKey:"";
+     if(nextKey!==agentKey){agentKey=nextKey;agentCandidate="";}
      if(promptHook?.scope===o.scope&&promptHook.prefix===o.prefix&&promptHook.suffix===o.suffix)return true;
      promptHook=o.prefix||o.suffix?{scope:o.scope,prefix:o.prefix,suffix:o.suffix}:null;
      return true;
