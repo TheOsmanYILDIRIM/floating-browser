@@ -27,12 +27,12 @@ internal data class AgentAssignment(val id:String,val role:String,val task:Strin
 internal enum class AgentWork { QUEUED, OPENING, HANDSHAKE, WORKING, WAITING, RECOVERING, BLOCKED, DONE, STOPPED }
 internal fun AgentWork.terminal()=this==AgentWork.DONE||this==AgentWork.STOPPED
 internal data class AgentWorker(val assignment:AgentAssignment,val window:String?=null,val state:AgentWork=AgentWork.QUEUED,
-    val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="")
-internal data class AgentTeam(val root:String,val rootUrl:String,val project:String,val deadline:Long,val workers:List<AgentWorker>){
+    val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true)
+internal data class AgentTeam(val root:String,val rootUrl:String,val project:String,val deadline:Long,val workers:List<AgentWorker>,val closed:Boolean=false){
     fun worker(id:String)=workers.firstOrNull{it.assignment.id==id}
     fun member(window:String)=workers.firstOrNull{it.window==window}
     fun replace(worker:AgentWorker)=copy(workers=workers.map{if(it.assignment.id==worker.assignment.id)worker else it})
-    fun ready()=workers.filter{it.state==AgentWork.QUEUED&&it.assignment.after.all{dependency->worker(dependency)?.state==AgentWork.DONE}}
+    fun ready()=if(closed)emptyList() else workers.filter{it.state==AgentWork.QUEUED&&it.assignment.after.all{dependency->worker(dependency)?.state==AgentWork.DONE}}
     fun finished()=workers.all{it.state.terminal()}
 }
 internal object AgentTeamProtocol {
@@ -46,13 +46,13 @@ internal object AgentTeamProtocol {
         val prefix="[FB_TEAM:"+key+":"
         val last=lines.lastOrNull()?:return null
         if(last.length>3500||!last.startsWith(prefix)||!last.endsWith("]")||
-            lines.count{it.startsWith("[FB_TEAM:")}!=1||
+            lines.count{it.startsWith("[FB_TEAM:")}!=1||lines.any{it.startsWith("[FB_START:")||it.startsWith("[FB_AGENT:")}||
             lines.dropLast(1).count{it.trimStart().startsWith("\u0060\u0060\u0060")||it.trimStart().startsWith("~~~")}%2!=0)return null
         val raw=last.removePrefix(prefix).dropLast(1)
         val op=raw.substringBefore(":")
         if(op !in ops||!raw.contains(":"))return null
         val payload=raw.substringAfter(":")
-        return runCatching{val data=JSONObject(payload);Command(op,data)}.getOrNull()
+        return runCatching{val reader=org.json.JSONTokener(payload);val data=reader.nextValue() as JSONObject;require(reader.nextClean()=='\u0000');Command(op,data)}.getOrNull()
     }
     private fun validRef(value:String):Boolean{
         if(value.isEmpty())return true

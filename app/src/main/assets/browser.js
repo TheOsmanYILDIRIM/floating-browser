@@ -184,7 +184,7 @@
        if(label)title=label;
      }
      try{window.__floatingChatTools?.cacheTick(mini,last||"UNKNOWN",limited);}catch(_){}
-     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:navigator.onLine!==false,progress:agentKey?responseEvidence().signature:""};
+     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:agentKey?responseEvidence().signature:"",fault:agentKey?agentFault():"",draftClear:agentKey?agentDraftClear():false};
    };
    function mediaAttachments(e){
      const links=Array.from(e?.querySelectorAll?.('a[href]')||[]);
@@ -233,6 +233,21 @@
      return null;
    }
    const draft=e=>(e?.value??e?.innerText??e?.textContent??"").trim();
+   function agentDraftClear(){
+     const e=composer();
+     if(!e)return false;
+     const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]')||document;
+     return !draft(e)&&!area.querySelector?.('[data-testid="attachment-preview"],[data-testid="file-preview"],[data-testid="upload-preview"],[data-testid="file-attachment"],[data-testid="remove-attachment"],input[type="file"][value]:not([value=""])');
+   }
+   window.__floatingAgentDraftClear=agentDraftClear;
+   function agentFault(){
+     const value=all('[role="alert"],[role="dialog"],[data-testid="conversation-error"]').map(e=>e.innerText||"").join(" ").slice(0,2000);
+     if(/conversation (?:is too long|has reached|length limit)|maximum length for this conversation|sohbet.{0,40}(?:uzunluk sınır|çok uzun|maksimum uzunluk)/i.test(value))return "CONTEXT_LIMIT";
+     if(/(?:usage|rate|message|daily) limit|too many requests|kullanım sınır|mesaj sınır/i.test(value))return "USAGE_LIMIT";
+     if(/network error|connection lost|bağlantı hatası|ağ hatası/i.test(value))return "NETWORK";
+     if(observed().state==="ACTION")return "APPROVAL";
+     return "";
+   }
    // Read only the active tab, on explicit coordinator request. No history scan.
    window.__floatingAgentInspect=kind=>{
      const e=latestMessage();
