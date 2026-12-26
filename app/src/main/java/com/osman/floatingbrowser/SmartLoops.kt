@@ -209,6 +209,7 @@ internal object LoopLibraryVisibility {
 internal object SmartLoops{
     val templates=mutableStateListOf<LoopTemplate>()
     val runs=mutableStateMapOf<String,LoopRun>()
+    val agentDiagnostics=mutableStateMapOf<String,String>()
     var agentEnabled by mutableStateOf(false)
         private set
     var agentSettingChanged:(()->Unit)?=null
@@ -218,6 +219,7 @@ internal object SmartLoops{
         if(agentEnabled==enabled)return true
         if(!prefs(c).edit().putBoolean("agent_global_enabled",enabled).commit())return false
         agentEnabled=enabled
+        agentDiagnostics.clear()
         if(!enabled)runs.entries.toList().forEach{(id,run)->
             if(run.agentKey.isNotEmpty()&&(run.status==LoopStatus.RUNNING||run.status==LoopStatus.PAUSED||run.pending))
                 runs[id]=run.copy(status=LoopStatus.STOPPED,agentWaiting=false,waitStarted=null,note="Stopped by user")
@@ -334,5 +336,5 @@ internal object SmartLoops{
             runs[id]=it.copy(token=UUID.randomUUID().toString(),status=LoopStatus.PAUSED,pending=false,note="Page changed; verify chat before restarting")
         }
     }
-    fun stopAll(){runs.clear()}
+    fun stopAll(){runs.clear();agentDiagnostics.clear()}
 }
