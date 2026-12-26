@@ -20,15 +20,15 @@ Open the latest successful **ARM64 release** workflow and download the `floating
 | --- | --- |
 | Floating windows | Move, resize, expand and minimize up to four live WebView sessions. |
 | Mini dock | Site icons, color-coded ChatGPT status and arc-shaped secondary tabs. |
-| AI chat tools | Native message composer, quick replies, recent chats, manual history scan, raw/compact TXT export and context transfer. |
+| AI chat tools | Native message composer, quick replies, manual transcript scan, raw/compact TXT export and context transfer. |
 | Downloads | Stream binary and browser-generated Blob files with progress, diagnostics and media previews. |
 | Offline library | Favorites, local history, MHTML snapshots and Downloads export. |
 | Workspace | Save all sessions and exit; restore URLs and window settings later. |
 | Appearance | Page zoom, window size, opacity, native dark WebView theme, Turkish and English UI selected from device language. |
 
-## Recent conversations and Smart Loop
+## Workspace and Smart Loop
 
-The home screen and new-tab chooser share shortcut labels and recent chats. The chooser reads up to 30 already-mounted conversation links from the existing ChatGPT WebView, with a two-second UI timeout and local browser history fallback. Use **Search ChatGPT chats** to open the site's own search, then **Capture recent chats** from the menu when results are visible. No temporary WebView or private endpoint is used. The account list is session-memory only.
+The home screen and new-tab chooser share shortcuts and ordinary local browser history. The unreliable native ChatGPT account-history list, search shortcuts and capture bridge were removed. ChatGPT's own history, current conversation export and context transfer are unaffected.
 
 **Smart Loop** runs bounded, explicitly started message loops in an existing ChatGPT conversation. It waits for a confirmed completed reply, checks a RE2-compatible regex, and sends only through the existing verified composer path. The main app has a compact template library with clipboard import, edit, duplicate, JSON export and the copyable AI prompt. Start tasks directly in the floating window or new-tab Tasks panel. Version 2 templates may include `ask` to request specific launch-time overrides (v1 templates still import); overrides never modify the stored template. Tasks stop on app exit; they are not silently restarted after a crash. An uncertain send, action/error state or navigation pauses the task. Timing is best effort while the live WebView is running; no guarantee of background execution or exact alarm timing.
 
