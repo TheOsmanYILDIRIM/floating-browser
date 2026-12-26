@@ -1994,7 +1994,7 @@ class BrowserService:Service() {
             dockShown=mode==Mode.MINI&&dockHost(s.id)
             val dockItems=dockSessions()
             val grouped=dockItems.any{agentDockLabel(it)!=null}
-            dockGeometry=DockGeometry.create(dp(AppearanceSettings.value.miniSize),dp(if(grouped)39 else 28),dp(3),dockItems.size,w,h)
+            dockGeometry=DockGeometry.create(dp(AppearanceSettings.value.miniSize),dp(if(grouped)39 else 28),dp(3),dockItems.size,w,h,separate=grouped)
             val permissionUi=MediaPermissionFlow.current!=null||Picker.active||LoopLibraryVisibility.visible
             // Keep the input window opaque to WindowManager; only its drawn badge is translucent.
             lp.alpha=if(permissionUi)0f else if(dockShown)1f else if(mode==Mode.MINI)0f else s.opacity
@@ -2403,7 +2403,7 @@ class BrowserService:Service() {
                                     scaleX=1f+.06f*pulse;scaleY=scaleX
                                 })
                                 else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(otherColor,CircleShape))
-                                if(otherPhase!=Phase.IDLE)Box(Modifier.align(if(role==null)Alignment.BottomEnd else Alignment.BottomStart).size((tiny*.23f).coerceAtLeast(6.dp)).background(otherColor,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape))
+                                if(otherPhase!=Phase.IDLE)Box(Modifier.align(if(role==null)Alignment.BottomEnd else Alignment.BottomStart).size((tiny*(if(role==null).29f else .23f)).coerceAtLeast(6.dp)).background(otherColor,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape))
                                 if(task!=null)DockLoopBadge(task,Modifier.align(Alignment.TopStart).size((tiny*.38f).coerceAtLeast(10.dp)))
                                 if(role!=null)DockAgentStatusBadge(agentState,(tiny*.40f).coerceAtLeast(12.dp),Modifier.align(Alignment.BottomEnd))
                             }

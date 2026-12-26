@@ -171,12 +171,14 @@ data class DockGeometry(val main:Int,val width:Int,val height:Int,val icons:List
     companion object {
         const val MAIN_ICON_RATIO=.85f
         const val SECONDARY_RATIO=.34f
-        fun create(main:Int,minSlot:Int,gap:Int,count:Int,maxWidth:Int,maxHeight:Int):DockGeometry {
+        fun create(main:Int,minSlot:Int,gap:Int,count:Int,maxWidth:Int,maxHeight:Int,separate:Boolean=false):DockGeometry {
             val n=count.coerceIn(1,MAX_LIVE_SESSIONS)
             val w=maxWidth.coerceAtLeast(1);val h=maxHeight.coerceAtLeast(1)
             val m=main.coerceIn(1,minOf(w,h)).toFloat()
             val tiny=maxOf(kotlin.math.ceil(m*SECONDARY_RATIO), (minSlot-gap).coerceAtLeast(1).toFloat()).coerceAtMost(m)
-            val radius=(m+tiny)/2f+gap.coerceAtLeast(0)
+            // Group roles have corner badges: keep their entire bounding squares clear of the main icon.
+            val spacing=if(separate)when(n){3->1.14f;4->1.24f;else->1f} else 1f
+            val radius=((m+tiny)/2f+gap.coerceAtLeast(0))*spacing
             val angles=when(n){2->listOf(0.0);3->listOf(-28.0,28.0);4->listOf(-54.0,0.0,54.0);else->emptyList()}
             // Coordinates relative to main center, each satellite follows the upper arc.
             val circles=mutableListOf(Triple(0f,0f,m))

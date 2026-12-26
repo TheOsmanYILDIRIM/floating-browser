@@ -147,10 +147,17 @@ class SmartAgentsTest {
         val items=agentDockSessions(listOf(other,b,a,root))
         assertEquals(listOf("root","a","b","other"),items.map{it.id})
         for(size in listOf(52,76,120)){
-            val geometry=DockGeometry.create(size,39,3,items.size,360,800)
-            assertEquals(items.size,geometry.icons.size)
-            geometry.icons.forEachIndexed{i,icon->
-                assertEquals(i,geometry.target(icon.left+icon.size/2f,icon.top+icon.size/2f))
+            for(count in 2..items.size){
+                val geometry=DockGeometry.create(size,39,3,count,360,800,separate=true)
+                assertEquals(count,geometry.icons.size)
+                geometry.icons.forEachIndexed{i,icon->
+                    assertEquals(i,geometry.target(icon.left+icon.size/2f,icon.top+icon.size/2f))
+                    geometry.icons.drop(i+1).forEach{other->
+                        assertTrue("overlapping dock bounds at "+size+" dp",
+                            icon.left+icon.size<=other.left||other.left+other.size<=icon.left||
+                            icon.top+icon.size<=other.top||other.top+other.size<=icon.top)
+                    }
+                }
             }
         }
         other.lastUsed=10L
