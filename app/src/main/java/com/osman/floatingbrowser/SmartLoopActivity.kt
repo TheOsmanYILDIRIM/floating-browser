@@ -269,6 +269,21 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
             }else{
                 target?.let{session->SmartLoops.runs[session.id]?.let{RunCard(session,it,session.id){notice=it}}}
                 GlobalAgentSwitch(context){notice=it}
+                if(SmartLoops.agentEnabled&&target!=null){
+                    val diagnostic=SmartLoops.agentDiagnostics[target.id]
+                    val detail=when(diagnostic){
+                        "started"->tr("Başlangıç komutu kabul edildi","Start command accepted")
+                        "no-start-command"->tr("Yanıt okundu; geçerli START komutu yok","Reply read; no valid START command")
+                        "grant:matched"->tr("Anahtar eşleşti","Key matched")
+                        "grant:no-grant"->tr("Kullanıcı mesajında anahtar eşleşmedi","User message key did not match")
+                        "grant:no-user","grant:no-id","grant:no-paired-reply"->tr("Kullanıcı/yanıt eşleşmesi bulunamadı","User/reply pairing not found")
+                        "blocked:chat-or-run"->tr("Sohbet veya mevcut görev başlangıcı engelledi","Chat or current run blocked start")
+                        "reply-not-readable"->tr("Tamamlanan yanıt okunamadı","Completed reply could not be read")
+                        "already-consumed"->tr("Bu kullanıcı mesajı zaten işlendi","User turn already consumed")
+                        else->diagnostic?:tr("Tamamlanmış yanıt bekleniyor","Waiting for completed reply")
+                    }
+                    Text(tr("Loop tanısı: ","Loop diagnostic: ")+detail+" · "+target.phase.name,fontSize=11.sp,color=Muted)
+                }
                 Text(tr("Şablon seç","Choose template"),color=Accent,fontWeight=FontWeight.Medium)
                 if(SmartLoops.templates.isEmpty())Text(tr("Henüz şablon yok. AI'dan aldığın JSON'u aktar.","No templates yet. Import JSON from AI."),color=Muted,fontSize=12.sp)
                 if(SmartLoops.templates.isNotEmpty())Text(tr("Düzenlemek için şablona basılı tut.","Hold a template to edit it."),fontSize=11.sp,color=Muted)
