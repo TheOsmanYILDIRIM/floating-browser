@@ -157,7 +157,8 @@
        const start=finalLine.match(/^\[FB_START:([a-f0-9]{32}):WAKE:([0-9]{1,4})\]$/);
        const step=finalLine.match(/^\[FB_AGENT:([a-f0-9]{32}):[0-9]{1,3}:(?:WAKE:([0-9]{1,4})|DONE|STOP|NEED_USER)\]$/);
        const matched=start||step;
-       const command=!!matched&&matched[1]===agentKey&&(!matched[2]||Number(matched[2])>=10&&Number(matched[2])<=3600);
+       const team=finalLine.match(/^\[FB_TEAM:([a-f0-9]{32}):(PLAN|READY|WAKE|SIGNAL|WAIT|DONE|STOP|INSPECT|RECOVER|HANDOFF):(\{.{0,3400}\})\]$/);
+       const command=!!matched&&matched[1]===agentKey&&(!matched[2]||Number(matched[2])>=10&&Number(matched[2])<=3600)||!!team&&team[1]===agentKey;
        if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser&&(o.terminal||state==="IDLE"&&command)){
          const candidate=ev.id+":"+o.signature+":"+finalLine;
          agentScanStatus+=":settling";
@@ -183,7 +184,7 @@
        if(label)title=label;
      }
      try{window.__floatingChatTools?.cacheTick(mini,last||"UNKNOWN",limited);}catch(_){}
-     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured"};
+     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:navigator.onLine!==false,progress:agentKey?responseEvidence().signature:""};
    };
    function mediaAttachments(e){
      const links=Array.from(e?.querySelectorAll?.('a[href]')||[]);
@@ -232,6 +233,15 @@
      return null;
    }
    const draft=e=>(e?.value??e?.innerText??e?.textContent??"").trim();
+   // Read only the active tab, on explicit coordinator request. No history scan.
+   window.__floatingAgentInspect=kind=>{
+     const e=latestMessage();
+     if(kind==="DRAFT")return draft(composer()).slice(0,1200);
+     if(kind==="REPLY")return role(e)==="assistant"?replyText(e).slice(-2000):"";
+     if(kind==="ERROR")return all('[role="alert"],[role="dialog"]').map(x=>x.innerText||"").join("\n").slice(0,1200);
+     if(kind==="SCREEN")return (document.querySelector("main")?.innerText||"").slice(-1600);
+     return "";
+   };
    // Chromium/ProseMirror can render adjacent paragraphs as two newlines
    // even when the inserted plain text has just one. Read the actual block
    // boundaries as well, rather than ignoring arbitrary whitespace.
