@@ -269,9 +269,20 @@
    // boundaries as well, rather than ignoring arbitrary whitespace.
    const nativeText=s=>String(s??"").replace(/\r\n?/g,"\n").replace(/\u00a0/g," ").trim();
    function editorPlainText(root){
-     function read(node){
+     function read(node,inAutolink=false){
        if(node.nodeType===3)return node.nodeValue||"";
        if(node.nodeType!==1)return null;
+       // Project-home ProseMirror turns a plain URL into an inline link with
+       // a noneditable decorative SVG. Skip only that explicitly identified
+       // widget within an auto-generated link, not arbitrary embedded nodes.
+       const attr=name=>node.getAttribute?.(name);
+       const auto=node.tagName==="SPAN"&&attr("data-rich-text-generated-autolink")!=null;
+       if(inAutolink&&node.tagName==="SPAN"&&attr("aria-hidden")==="true"&&
+          attr("contenteditable")==="false"&&attr("data-inline-url-icon")!=null&&
+          /(?:^|\s)ProseMirror-widget(?:\s|$)/.test(attr("class")||"")){
+         // A widget with any actual text is not a purely decorative icon.
+         return (node.textContent||"").trim()===""?"":null;
+       }
        if(node.tagName==="BR")return /(?:^|\s)ProseMirror-trailingBreak(?:\s|$)/.test(node.getAttribute?.("class")||"")?"":"\n";
        // Only known text/paragraph markup. Do not guess at embedded content.
        if(node!==root&&!["P","DIV","SPAN","B","STRONG","I","EM","U","S","CODE","A"].includes(node.tagName))return null;
@@ -280,9 +291,15 @@
        let text="",previousBlock=false,hasChild=false;
        for(const child of children){
          const block=child.nodeType===1&&["P","DIV"].includes(child.tagName);
-         const part=read(child);if(part===null)return null;
+         const part=read(child,inAutolink||auto);if(part===null)return null;
          if(hasChild&&(block||previousBlock))text+="\n";
          text+=part;previousBlock=block;hasChild=true;
+       }
+       if(auto){
+         const href=attr("text-link-href");
+         // The visible text AND target must match. Never substitute a
+         // hidden href for a changed URL or accept an unrelated mention.
+         if(!href||!/^https?:\/\/[^\s]+$/i.test(href)||text!==href)return null;
        }
        return text;
      }
@@ -298,7 +315,7 @@
    }
    function sendButton(e){
      const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]');
-     const candidates=Array.from((area||document).querySelectorAll('[data-testid="send-button"],#composer-submit-button,button[aria-label="Send message"],button[aria-label="Send prompt"],button[aria-label="Gönder"],button[aria-label="Mesaj gönder"]'));
+     const candidates=Array.from((area||document).querySelectorAll('[data-testid="send-button"],#composer-submit-button,button[data-composer-primary-action][type="submit"],button[aria-label="Send message"],button[aria-label="Send prompt"],button[aria-label="Gönder"],button[aria-label="Mesaj gönder"]'));
      return candidates.find(b=>visible(b)&&!b.disabled&&b.getAttribute?.("aria-disabled")!=="true"&&
        [b.getAttribute?.("data-testid"),b.getAttribute?.("aria-label")].some(label=>/^(send-button|send message|send prompt|gönder|mesaj gönder)$/i.test(label||"")))||null;
    }

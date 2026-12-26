@@ -665,3 +665,39 @@ test("hook accepts ProseMirror trailing break without treating it as a user newl
  f.click();f.replaceEditor("Message\nProtocol");f.advance(40);
  assert.equal(f.user.innerText,"Message\nProtocol");assert.deepEqual(f.errors,[]);
 });
+
+// Sanitized structure from the saved project-home DOM: plain URL became a
+// span with data-rich-text-generated-autolink and a hidden SVG widget.
+// No account data or original capability values are stored in this fixture.
+function projectHomeDraftFixture({changedUrl=false,widgetText="",unknownWidget=false}={}){
+ const home="https://chatgpt.com/g/g-p-fixture/project";
+ const f=sendFixture("idle",home);
+ const url="https://github.com/example/project";
+ const lines=["[FB_TEAM_EVENT] Identity check: A1 | Test","Task: Verify a commit","Reference: "+url,"Checkpoint: ","Confirm READY only.","","[FB_CAP:"+"a".repeat(32)+"]","Floating Browser AI Smart Loop: test.","","Floating Browser Smart Agents: test.","Kimliğin A1 | Test."];
+ const msg=lines.join("\n");
+ const textNode=value=>({nodeType:3,nodeValue:value});
+ const node=(tag,attrs={},children=[])=>({nodeType:1,tagName:tag,childNodes:children,getAttribute:k=>attrs[k]??null,textContent:children.map(n=>n.nodeValue??n.textContent??"").join("")});
+ const icon=node("SPAN",{"aria-hidden":"true","contenteditable":"false","data-inline-url-icon":"","class":"icon ProseMirror-widget"},[node("SPAN",{},[node("SVG",{},[node("PATH")])]),...(widgetText?[textNode(widgetText)]:[])]);
+ if(unknownWidget)icon.getAttribute=k=>k==="aria-hidden"?"true":null;
+ const link=node("SPAN",{"data-rich-text-generated-autolink":"","text-link-href":changedUrl?"https://github.com/example/other":url},[node("SPAN",{},[icon,textNode(url)])]);
+ f.setInsertMode("paragraphs");
+ assert.equal(f.w.__floatingNativePrepare(home,msg,"project-first"),"PREPARED");
+ f.editor.childNodes=lines.map((line,i)=>node("P",line?{}:{"data-empty-paragraph":"true"},i===2?[textNode("Reference: "),link]:line?[textNode(line)]:[node("BR",{"class":"ProseMirror-trailingBreak"})]));
+ // Chromium's innerText has extra paragraph separators; exact DOM text
+ // must be recovered without flattening or replacing the user's draft.
+ f.editor.innerText=lines.join("\n\n");
+ return {f,msg,home,url};
+}
+test("saved project-home DOM rich GitHub autolink can send the first agent message exactly once",()=>{
+ const {f,home}=projectHomeDraftFixture();
+ assert.equal(f.w.__floatingQuickCommit("project-first"),"WAIT");
+ assert.equal(f.w.__floatingQuickCommit("project-first"),"STALE");
+ assert.deepEqual(f.counts(),{clicks:1,insertions:1});
+});
+test("project-home rich link rejects different target, nondecorative widget and unknown markup",()=>{
+ for(const opts of [{changedUrl:true},{widgetText:"unexpected text"},{unknownWidget:true}]){
+   const {f}=projectHomeDraftFixture(opts);
+   assert.equal(f.w.__floatingQuickCommit("project-first"),"STALE");
+   assert.deepEqual(f.counts(),{clicks:0,insertions:1});
+ }
+});
