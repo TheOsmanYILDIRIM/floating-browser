@@ -72,6 +72,8 @@ internal object LoopSchema{
 trigger: after_reply (wait after each completed reply), interval (minimum delay between confirmed sends), once (one delayed send), at (one send at an ISO-8601 timestamp with offset; add "at":"2026-12-25T14:30:00+03:00"). All modes require a confirmed completed reply in the selected existing chat before sending; no catch-up. delay: 5s–1h, duration: 5s–24h, max_runs: 1–100, name: 1–80 chars, message: 1–4000 chars. until: RE2 regex, max 256 chars, multiline, matched only against the latest completed assistant reply; empty string disables it. No backreferences or lookaround. Prefer a unique explicit completion marker, and instruct the assistant to emit it only when truly done. Do not ask it to bypass confirmations, limits or errors. Use exactly these fields; at only for trigger at. ask lists fields to ask at launch: message, delay, until, max_duration, max_runs, or at (only for trigger at); [] means no questions. Supply valid defaults for every field. Overrides apply only to the run, not the saved template. The user previews and explicitly starts the task; uncertain sends, drafts, approvals and errors pause it. No API access or automatic restart after app exit."""
 }
 internal enum class LoopStatus{ RUNNING, PAUSED, DONE, STOPPED }
+internal fun dockLoopVisible(status:LoopStatus,token:String,seen:String)=
+    status !in setOf(LoopStatus.DONE,LoopStatus.STOPPED)||seen!=token+":"+status.name
 internal data class LoopRun(val token:String,val spec:LoopSpec,val url:String,val deadline:Long,val due:Long,
     val status:LoopStatus=LoopStatus.RUNNING,val count:Int=0,val seen:Int=-1,val sent:Int=-1,
     val pending:Boolean=false,val note:String="",val agentKey:String="",val agentWaiting:Boolean=false,val waitStarted:Long?=null,

@@ -80,9 +80,9 @@ Web composer reference designs: [chatgpt.js](https://gitlab.com/KudoAI/chatgpt-j
 Native multiline sends verify the editor's exact plain text (including explicit paragraph boundaries and Chromium nonbreaking-space representation), not only rendered innerText. If insertion is still settling, the app performs a bounded verification wait without reinserting or clicking before the text matches. Automated quick-send checks remain strict.
 
 
-## Smart Agents roadmap (planned, not implemented)
+## Smart Agents implementation and verification
 
-Keep the current verified Smart Loop send path and window capability keys; do not introduce a second messaging engine or an account-history scraper. GitHub and the existing project records remain the source of truth. The app handles small task references and wake events, not bulk project data.
+Uses the current Smart Loop send path and window capability keys; do not introduce a second messaging engine or an account-history scraper. GitHub and the existing project records remain the source of truth. The app handles small task references and wake events, not bulk project data.
 
 | Stage | Scope | Acceptance gate |
 |---|---|---|
@@ -93,3 +93,5 @@ Keep the current verified Smart Loop send path and window capability keys; do no
 | 4 — Handoff | Same agent/task identity, new verified conversation in the same project if context is exhausted. Short checkpoint and canonical record link; old conversation retained until replacement acknowledgement. Two failed recovery attempts escalate to coordinator. | Real project handoff from known checkpoint, no duplicate task execution, no automatic permission escalation. |
 
 Agent states: working, waiting, recovering, needs intervention, completed. Keep them separate from chat phase. Do not add a new backend, database, always-on agent, or bulk context synchronization. All automated operations remain bounded, user-authorized, revocable and scoped to the coordinator group; stop cancels pending sends and no silent restart after app exit. Actual project navigation, Android WebView concurrency, screenshot delivery and recovery behavior require device validation before claiming support.
+
+Current code: revision-aware dock acknowledgement; project-route-scoped team plans with up to three agents and dependency gates; grouped dock and sub-tab row; keyed commands and bounded mail; identity handshake; offline indication, visible fault classification, inspected draft and conservative recovery; worker handoff retaining old URL. The team is session-memory-only. Live project navigation and simultaneous real account chats still require device validation. INSPECT SCREEN returns bounded page text rather than uploading a screenshot. Project discovery currently uses the actual /g/.../c/... route; no account-wide project list scraper. Coordinator self-handoff and full automatic recovery of an uncertain send are not implemented (uncertain sends deliberately stop). A user's stop or the global switch cancels the team.

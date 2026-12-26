@@ -235,7 +235,7 @@
    const draft=e=>(e?.value??e?.innerText??e?.textContent??"").trim();
    function agentDraftClear(){
      const e=composer();
-     if(!e)return false;
+     if(!e)return agentFault()==="CONTEXT_LIMIT";
      const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]')||document;
      return !draft(e)&&!area.querySelector?.('[data-testid="attachment-preview"],[data-testid="file-preview"],[data-testid="upload-preview"],[data-testid="file-attachment"],[data-testid="remove-attachment"],input[type="file"][value]:not([value=""])');
    }

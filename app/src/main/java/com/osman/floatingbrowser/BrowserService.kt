@@ -110,6 +110,12 @@ class BrowserService:Service() {
         var t=teams[t0.root]?:return
         if(!teamValid(t)){stopTeam(t.root);return}
         for(w in t.ready()){
+            val reused=w.window?.let{windows[it]}
+            if(reused!=null){
+                workerState(t.root,w,AgentWork.OPENING,"Reusing worker")
+                t=teams[t.root]?:return
+                continue
+            }
             if(windows.size>=MAX_LIVE_SESSIONS)break
             val child=Session(start=t.project).apply{mode=Mode.MINI;lastUsed=0}
             val opening=w.copy(window=child.id,state=AgentWork.OPENING,since=SystemClock.elapsedRealtime(),note="Project opening")
@@ -138,13 +144,13 @@ class BrowserService:Service() {
             val workers=plan.map{a->
                 val previous=old?.worker(a.id)?.takeIf{it.state==AgentWork.DONE&&it.assignment.role==a.role}
                 val reuse=previous?.window?.let{windows[it]}?.takeIf{AgentProject.fromChat(it.s.url)==project&&it.teamCanSend()}
-                if(reuse!=null&&a.after.isEmpty())AgentWorker(a,reuse.s.id,AgentWork.OPENING,since=now,note="Reusing worker")
+                if(reuse!=null)AgentWorker(a,reuse.s.id,if(a.after.isEmpty())AgentWork.OPENING else AgentWork.QUEUED,since=now,note="Reusing worker")
                 else AgentWorker(a,since=now)
             }
             val t=AgentTeam(id,reply.url,project,now+120*60000L,workers)
             teamMail.removeAll{it.root==id};teamCounts[id]=0;teams[id]=t
             mail(t,id,"Plan accepted: "+plan.joinToString{it.id+" "+it.role+" after "+it.after.joinToString() }+". WAIT for events or request INSPECT.")
-            driveTeam(t)
+            driveTeam(t);refreshDock()
             return true
         }
         val t=existing?.takeIf{teamValid(it)}?:return false
@@ -302,7 +308,7 @@ class BrowserService:Service() {
     private fun showSessionChooser(shortcuts:Boolean){
         if(shuttingDown||Picker.active||MediaPermissionFlow.current!=null||windows.isEmpty()||windows.values.any{it.s.mode!=Mode.MINI})return
         closeSessionChooser();closeReplyPopup()
-        val cards=recent().mapNotNull{session->windows[session.id]?.let{window->SessionCard(session,if(shortcuts)null else window.capturePreview())}}
+        val cards=dockSessions().mapNotNull{session->windows[session.id]?.let{window->SessionCard(session,if(shortcuts)null else window.capturePreview())}}
         val chooser=SessionChooser(overlayContext,wm,bounds(),cards,shortcuts,
             canAdd={windows.size<MAX_LIVE_SESSIONS},
             capture={id->windows[id]?.capturePreview()},
@@ -366,7 +372,8 @@ class BrowserService:Service() {
             runCatching{notifyForeground()}.onFailure{android.util.Log.w("FloatingBrowser","Media foreground update failed",it)}
     }
     private fun recent()=orderedSessions(BrowserState.sessions.toList())
-    private fun dockHost(id:String)=!switching&&windows.isNotEmpty()&&windows.values.all{it.s.mode==Mode.MINI}&&recent().firstOrNull()?.id==id
+    private fun dockSessions()=recent().map{session->teamOf(session.id)?.let{windows[it.root]?.s}?:session}.distinctBy{it.id}
+    private fun dockHost(id:String)=!switching&&windows.isNotEmpty()&&windows.values.all{it.s.mode==Mode.MINI}&&dockSessions().firstOrNull()?.id==id
     private fun refreshDock(){if(Picker.active||MediaPermissionFlow.current!=null)closeSessionChooser();if(!switching){windows.values.toList().forEach{it.layout()};downloadBar?.sync()}}
     private fun selectWindow(id:String,requestFocus:Boolean=true){
         val target=windows[id]?:return
@@ -381,7 +388,7 @@ class BrowserService:Service() {
     }
     private fun autoExpand(id:String){
         if(LoopLibraryVisibility.visible||sessionChooser!=null||MediaPermissionFlow.current!=null||Picker.active||windows.values.any{it.s.mode!=Mode.MINI})return
-        val host=recent().firstOrNull()?.id?.let{windows[it]}
+        val host=dockSessions().firstOrNull()?.id?.let{windows[it]}
         if(host?.deferDockExpansion(id)==true)return
         selectWindow(id,false)
     }
@@ -655,10 +662,8 @@ class BrowserService:Service() {
             if(phase==Phase.READY&&revision>0)dockReplyRevision=revision
             if(chatVisible())acknowledgeDock()
         }
-        internal fun dockPhase():Phase=if(s.phase==Phase.READY&&dockReplyRevision<=dockReadRevision)Phase.IDLE else s.phase
-        internal fun dockTask():LoopRun?=SmartLoops.visibleRun(s)?.takeUnless{
-            (it.status==LoopStatus.DONE||it.status==LoopStatus.STOPPED)&&dockSeenTerminal==it.token+":"+it.status.name
-        }
+        internal fun dockPhase():Phase=dockDisplayPhase(s.phase,dockReplyRevision,dockReadRevision)
+        internal fun dockTask():LoopRun?=SmartLoops.visibleRun(s)?.takeIf{dockLoopVisible(it.status,it.token,dockSeenTerminal)}
         private fun resetDockRead(){dockReplyRevision=0;dockReadRevision=0;dockSeenTerminal=""}
         private var agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
         private val consumedAgentTurns=mutableSetOf<String>()
@@ -669,9 +674,11 @@ class BrowserService:Service() {
             return "\n\n"+AgentLoopProtocol.capability(agentCapabilityKey)+team
         }
         internal fun teamCanSend()=attached&&!rendererUnresponsive&&!quickSending&&!nativeSending&&!nativeOpen&&nativeDraft.text.isBlank()&&
-            s.phase in setOf(Phase.IDLE,Phase.READY)&&SmartLoops.visibleRun(s)?.status !in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)&&
+            s.phase in setOf(Phase.IDLE,Phase.READY)&&!teamSendUncertain&&
+            (s.phase!=Phase.READY||teamObservedRevision<=0||completedReply?.revision==teamObservedRevision)&&
+            SmartLoops.visibleRun(s)?.status !in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)&&
             !Picker.active&&MediaPermissionFlow.current==null&&NativeChatInput.allowed(web.url.orEmpty())&&teamOnline&&teamPageFault.isBlank()
-        internal fun teamCanRecover()=attached&&!quickSending&&!nativeSending&&nativeDraft.text.isBlank()&&s.phase !in setOf(Phase.BUSY,Phase.ACTION)&&
+        internal fun teamCanRecover()=attached&&!quickSending&&!nativeSending&&nativeDraft.text.isBlank()&&s.phase!=Phase.ACTION&&(s.phase!=Phase.BUSY||rendererUnresponsive&&teamDraftClear)&&
             !Picker.active&&MediaPermissionFlow.current==null&&teamOnline&&!teamSendUncertain&&teamPageFault !in setOf("USAGE_LIMIT","APPROVAL")&&
             SmartLoops.visibleRun(s)?.waitingForUser()!=true
         internal fun teamFault():String=when{
@@ -687,6 +694,7 @@ class BrowserService:Service() {
         private var teamPageFault=""
         private var teamSendUncertain=false
         private var teamDraftClear=false
+        private var teamObservedRevision=0
         private var teamLastSnapshot=0L
         private var teamProgress=""
         private var teamProgressAt=0L
@@ -696,10 +704,15 @@ class BrowserService:Service() {
             val v=web;val epoch=pageEpoch
             if(kind=="DRAFT"&&nativeDraft.text.isNotBlank()){done(nativeDraft.text.take(1200));return}
             if(!attached||rendererUnresponsive){done(status+" · renderer unavailable");return}
+            var finished=false
+            val timeout=Runnable{if(!finished){finished=true;done(status+" · inspection timed out")}}
+            root.postDelayed(timeout,3000L)
             v.evaluateJavascript("window.__floatingAgentInspect?window.__floatingAgentInspect("+JSONObject.quote(kind)+"):null"){raw->
+                if(finished)return@evaluateJavascript
+                finished=true;root.removeCallbacks(timeout)
                 if(v!==web||epoch!=pageEpoch||!attached){done("Tab changed");return@evaluateJavascript}
                 val value=runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull().orEmpty()
-                done((if(kind=="SCREEN")"Visible page text (not image): " else "")+value.take(2000)+" · "+status)
+                done((if(kind=="SCREEN")"Page text (not image): " else "")+value.take(2000)+" · "+status)
             }
         }
         internal fun sendTeam(text:String,rootId:String,done:(String)->Unit){
@@ -937,7 +950,7 @@ class BrowserService:Service() {
             val waitingAgent=SmartLoops.visibleRun(s)?.takeIf{it.waitingForUser()}?.token
             nativeSending=true;nativeNotice=""
             (overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)
-            sendPreparedMessage(url,message,null,{attached&&nativeSending&&!SmartLoops.blocksManual(s.id)}){error->
+            sendPreparedMessage(url,message,null,{attached&&nativeSending&&!SmartLoops.blocksManual(s.id)},evidence={teamSendUncertain=it}){error->
                 nativeSending=false
                 if(error.isEmpty()){
                     if(waitingAgent!=null)SmartLoops.userAnswered(s.id,url,waitingAgent)
@@ -1303,6 +1316,7 @@ class BrowserService:Service() {
                                     if(progress!=teamProgress){teamProgress=progress;teamProgressAt=now}
                                     if(!quickSending)applyPhase(phase)
                                     val revision=o.optInt("revision")
+                                    teamObservedRevision=revision
                                     val currentUrl=o.optString("url")
                                     if(!quickSending)observeDock(phase,revision)
                                     if(SmartLoops.agentEnabled&&NativeChatInput.allowed(currentUrl)&&!SmartLoops.active(s.id)&&(phase!=Phase.READY||revision<=0)){
@@ -1322,6 +1336,7 @@ class BrowserService:Service() {
                     }
                 }
                 val team=teamOf(s.id)
+                if(team!=null&&!teamValid(team))stopTeam(team.root)
                 val member=team?.member(s.id)
                 val now=SystemClock.elapsedRealtime()
                 if(team!=null&&member!=null&&!member.state.terminal()&&member.state!=AgentWork.BLOCKED&&teamOnline&&
@@ -1807,7 +1822,7 @@ class BrowserService:Service() {
             baseH=(h*s.height).roundToInt().coerceIn(dp(220).coerceAtMost(h),h)
             val mode=s.mode
             dockShown=mode==Mode.MINI&&dockHost(s.id)
-            dockGeometry=DockGeometry.create(dp(AppearanceSettings.value.miniSize),dp(28),dp(3),recent().size,w,h)
+            dockGeometry=DockGeometry.create(dp(AppearanceSettings.value.miniSize),dp(28),dp(3),dockSessions().size,w,h)
             val permissionUi=MediaPermissionFlow.current!=null||Picker.active||LoopLibraryVisibility.visible
             // Keep the input window opaque to WindowManager; only its drawn badge is translucent.
             lp.alpha=if(permissionUi)0f else if(dockShown)1f else if(mode==Mode.MINI)0f else s.opacity
@@ -1858,7 +1873,7 @@ class BrowserService:Service() {
                     miniActive=true;miniMoved=false;miniLongPressed=false;miniPointer=e.getPointerId(0)
                     miniDownX=e.rawX;miniDownY=e.rawY;miniStartX=lp.x;miniStartY=lp.y
                     miniTargetX=lp.x;miniTargetY=lp.y;miniBounds=bounds()
-                    tapSessionId=recent().getOrNull(dockGeometry.target(e.x,e.y))?.id
+                    tapSessionId=dockSessions().getOrNull(dockGeometry.target(e.x,e.y))?.id
                     root.removeCallbacks(miniLongPress);root.postDelayed(miniLongPress,ViewConfiguration.getLongPressTimeout().toLong())
                 }
                 MotionEvent.ACTION_MOVE->{
@@ -2142,9 +2157,21 @@ class BrowserService:Service() {
                 }
             }
         }
+        @Composable private fun DockGroupBadge(session:Session,modifier:Modifier){
+            val team=teams[session.id]?:return
+            val tint=when{
+                team.workers.any{it.state==AgentWork.BLOCKED||!it.online}->Color(0xFFFF7585)
+                team.workers.any{it.state==AgentWork.RECOVERING}->Color(0xFFFFC477)
+                team.workers.any{!it.state.terminal()}->Color(0xFFC4A5FF)
+                else->Muted
+            }
+            Box(modifier.background(Color(0xFF171321),RoundedCornerShape(4.dp)).border(1.dp,tint,RoundedCornerShape(4.dp)),contentAlignment=Alignment.Center){
+                Text(team.workers.size.toString(),color=tint,fontSize=9.sp,fontWeight=FontWeight.Bold)
+            }
+        }
         @Composable private fun Mini(){
             if(!dockShown)return
-            val sessions=recent()
+            val sessions=dockSessions()
             val current=sessions.firstOrNull()?:return
             // One shared, low-frequency native drawing clock; never poll WebView for this.
             val clock=remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
@@ -2153,7 +2180,7 @@ class BrowserService:Service() {
             LaunchedEffect(counting,waitKey){
                 if(counting)while(true){
                     val now=SystemClock.elapsedRealtime();clock.longValue=now
-                    if(recent().none{session->SmartLoops.visibleRun(session)?.haloRemaining(session.phase,now)?.let{it>0f}==true})break
+                    if(dockSessions().none{session->SmartLoops.visibleRun(session)?.haloRemaining(session.phase,now)?.let{it>0f}==true})break
                     kotlinx.coroutines.delay(250L)
                 }
             }
@@ -2181,6 +2208,7 @@ class BrowserService:Service() {
                                 else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(otherColor,CircleShape))
                                 if(otherPhase!=Phase.IDLE)Box(Modifier.align(Alignment.BottomEnd).size((tiny*.29f).coerceAtLeast(6.dp)).background(otherColor,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape))
                                 if(task!=null)DockLoopBadge(task,Modifier.align(Alignment.TopStart).size((tiny*.38f).coerceAtLeast(10.dp)))
+                                DockGroupBadge(other,Modifier.align(Alignment.TopEnd).size((tiny*.38f).coerceAtLeast(10.dp)))
                             }
                         }
                     }
@@ -2197,6 +2225,7 @@ class BrowserService:Service() {
                             scaleX=1f+.065f*pulse;scaleY=scaleX
                         })
                         if(task!=null)DockLoopBadge(task,Modifier.align(Alignment.TopStart).size(badge))
+                        DockGroupBadge(current,Modifier.align(Alignment.TopEnd).size(badge))
                         // Normal chat completion is always green and round.
                         // Automation completion is a separate square badge.
                         if(phase!=Phase.IDLE)Box(Modifier.align(Alignment.BottomEnd).size(badge)

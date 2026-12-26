@@ -13,8 +13,9 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  const ctx={window:w,location:loc,navigator:{mediaDevices},HTMLAnchorElement:Anchor,
   Date:{now:()=>now},
   document:{documentElement:{},addEventListener(){},querySelectorAll(s){
-   if(s==='[data-message-author-role]'&&agentUser&&['AGENT_REPLY','AGENT_REPLY_NO_TERMINAL'].includes(state)){
-     return [agentUser,{...el,innerText:'Working\n[FB_START:0123456789abcdef0123456789abcdef:WAKE:10]',textContent:'Working\n[FB_START:0123456789abcdef0123456789abcdef:WAKE:10]',getAttribute:k=>k==='data-message-author-role'?'assistant':k==='data-message-id'?'assistant-new':null,closest:()=>({querySelector:()=>state==='AGENT_REPLY'?el:null})}];
+   if(s==='[data-message-author-role]'&&agentUser&&['AGENT_REPLY','AGENT_REPLY_NO_TERMINAL','AGENT_TEAM_REPLY'].includes(state)){
+     const response=state==='AGENT_TEAM_REPLY'?'Ready\n[FB_TEAM:0123456789abcdef0123456789abcdef:READY:{}]':'Working\n[FB_START:0123456789abcdef0123456789abcdef:WAKE:10]';
+     return [agentUser,{...el,innerText:response,textContent:response,getAttribute:k=>k==='data-message-author-role'?'assistant':k==='data-message-id'?'assistant-new':null,closest:()=>({querySelector:()=>state==='AGENT_REPLY'?el:null})}];
    }
    if(s.includes('stop-button'))return state==='BUSY'?[el]:[];
    if(s==='[role="alert"]')return state==='ERROR'?[el]:[];
@@ -97,6 +98,15 @@ test('AI exact command recovers with idle composer and no terminal controls',()=
  f.change('AGENT_REPLY_NO_TERMINAL');f.advance(4499);assert.equal(f.readReply(key),null);
  f.advance(1);f.tick();const reply=f.readReply(key);
  assert.equal(reply.agentGrant,true);assert.equal(reply.revision,1);
+});
+test('team command without action controls needs a fresh capability and stable completion',()=>{
+ const key='0123456789abcdef0123456789abcdef',f=fixture();
+ f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+'] protocol',{'data-turn-id':'team-fresh'});
+ f.change('AGENT_TEAM_REPLY');f.advance(4499);assert.equal(f.readReply(key),null);
+ f.advance(1);f.tick();assert.equal(f.readReply(key).agentGrant,true);
+ assert.match(f.readReply(key).text,/FB_TEAM/);
+ const g=fixture();g.setAgent(key);g.agentUser('Task [FB_CAP:ffffffffffffffffffffffffffffffff] protocol');
+ g.change('AGENT_TEAM_REPLY');g.advance(5000);g.tick();assert.equal(g.readReply(key),null);
 });
 test('old grant visible before configuration is not a fresh completion',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();

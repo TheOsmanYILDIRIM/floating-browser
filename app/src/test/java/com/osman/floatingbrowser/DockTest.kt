@@ -2,6 +2,20 @@ package com.osman.floatingbrowser
 import org.junit.Assert.*
 import org.junit.Test
 class DockTest {
+    @Test fun readAcknowledgementDoesNotChangeActualPhase(){
+        assertEquals(Phase.READY,dockDisplayPhase(Phase.READY,2,1))
+        assertEquals(Phase.IDLE,dockDisplayPhase(Phase.READY,2,2))
+        assertEquals(Phase.READY,dockDisplayPhase(Phase.READY,3,2))
+        assertEquals(Phase.BUSY,dockDisplayPhase(Phase.BUSY,2,2))
+        assertEquals(Phase.ERROR,dockDisplayPhase(Phase.ERROR,2,2))
+    }
+    @Test fun loopResultAcknowledgementIsIndependentOfReply(){
+        assertTrue(dockLoopVisible(LoopStatus.RUNNING,"run","run:DONE"))
+        assertTrue(dockLoopVisible(LoopStatus.PAUSED,"run","run:DONE"))
+        assertTrue(dockLoopVisible(LoopStatus.DONE,"run",""))
+        assertFalse(dockLoopVisible(LoopStatus.DONE,"run","run:DONE"))
+        assertTrue(dockLoopVisible(LoopStatus.DONE,"next","run:DONE"))
+    }
     @Test fun mostRecentFirst(){val a=Session();val b=Session();a.lastUsed=2;b.lastUsed=5;assertEquals(listOf(b,a),orderedSessions(listOf(a,b)))}
     @Test fun satellitesFollowUpperArcAndUseTheirOwnTapRegions(){
         val d=DockGeometry.create(76,28,3,4,400,800)
