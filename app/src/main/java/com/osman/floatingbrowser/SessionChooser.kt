@@ -112,30 +112,6 @@ internal class SessionChooser(
     private var attached=false
     private var closed=false
     private var previewsLoaded=!startShortcuts
-    private var recentChats by mutableStateOf(RecentChatSnapshot())
-    private var chatsLoading by mutableStateOf(false)
-    private var chatRequest=0
-    private var chatsStarted=false
-    private var visitedChats by mutableStateOf(emptyList<RecentChat>())
-    private fun refreshChats(){
-        if(closed||!attached)return
-        val request=++chatRequest
-        val local=localChats()
-        visitedChats=local.rows
-        recentChats=RecentChatSnapshot(RecentChatCache.rows,local.sourceId)
-        chatsLoading=true;chatsStarted=true
-        readChats{rows->
-            if(!closed&&request==chatRequest){
-                recentChats=RecentChatSnapshot(RecentChatCache.rows,local.sourceId,rows.isNotEmpty(),rows.isEmpty())
-                chatsLoading=false
-            }
-        }
-        root.postDelayed({
-            if(!closed&&request==chatRequest&&chatsLoading){
-                chatRequest++;chatsLoading=false;recentChats=recentChats.copy(failure=true)
-            }
-        },2000L)
-    }
     private val lp=WindowManager.LayoutParams(bounds.width().coerceAtLeast(1),bounds.height().coerceAtLeast(1),
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
@@ -153,8 +129,7 @@ internal class SessionChooser(
     fun close(){
         if(closed)return
         closed=true
-        chatRequest++
-        if(attached)runCatching{wm.removeViewImmediate(root)}
+         if(attached)runCatching{wm.removeViewImmediate(root)}
         attached=false;view.disposeComposition();cards.clear();owner.close()
     }
     fun removeCard(id:String){cards.removeAll{it.session.id==id}}
@@ -168,12 +143,10 @@ internal class SessionChooser(
         var tasks by remember{mutableStateOf(false)}
         var address by remember{mutableStateOf("")}
         var historyLimit by remember{mutableIntStateOf(30)}
-        var chatTab by remember{mutableStateOf(true)}
         var editingNames by remember{mutableStateOf(false)}
         var renameUrl by remember{mutableStateOf<String?>(null)}
         var renameText by remember{mutableStateOf("")}
         var renameError by remember{mutableStateOf(false)}
-        LaunchedEffect(shortcuts,chatTab){if(shortcuts&&chatTab&&!chatsStarted){root.post{refreshChats()}}}
         if(tasks){
             Surface(color=Ink,modifier=Modifier.fillMaxSize().imePadding()){
                 LoopQuickPanel(context,cards.map{it.session}.filter{recentChatKey(it.url)!=null},null,onClose={tasks=false})
@@ -218,62 +191,17 @@ internal class SessionChooser(
                                 if(renameError)Text(tr("Ad kaydedilemedi.","Could not save name."),fontSize=11.sp,color=Muted)
                             }
                         }else{
-                        OutlinedTextField(address,{address=it},singleLine=true,placeholder={Text(tr("Adres, arama veya sohbet ara","Enter address, search or find chat"))},modifier=Modifier.fillMaxWidth(),
-                            enabled=canAdd()||chatTab,
+                        OutlinedTextField(address,{address=it},singleLine=true,placeholder={Text(tr("Adres gir veya ara","Enter address or search"))},modifier=Modifier.fillMaxWidth(),
+                            enabled=canAdd(),
                             keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Go),
                             keyboardActions=androidx.compose.foundation.text.KeyboardActions(onGo={if(address.isNotBlank()&&canAdd())onNew(normalizeUrl(address))}))
                         }
                         if(!editingNames)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                            FilterChip(selected=chatTab,onClick={chatTab=true},label={Text(tr("Son sohbetler","Recent chats"),maxLines=1)},modifier=Modifier.weight(1f))
-                            FilterChip(selected=!chatTab,onClick={chatTab=false},label={Text(ui("Geçmiş"),maxLines=1)},modifier=Modifier.weight(1f))
+                            Text(ui("Geçmiş"),fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
                             TextButton(onClick={tasks=true}){Text(tr("Görevler","Tasks"),fontSize=12.sp)}
                         }
-                        if(!canAdd()&&!editingNames)Text(tr("Pencere sınırı dolu; açık bir sohbeti seçebilirsin.","Window limit reached; choose an existing chat."),fontSize=11.sp,color=Muted)
-                        if(editingNames){Spacer(Modifier.weight(1f))}else if(chatTab){
-                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                Text(if(chatsLoading)tr("Açık sayfa okunuyor…","Reading open page…") else if(recentChats.failure)tr("Hesap listesi okunamadı","Account list unavailable") else "ChatGPT · "+recentChats.rows.size+tr(" sohbet"," chats"),fontSize=11.sp,color=Muted,modifier=Modifier.weight(1f))
-                                TextButton(onClick={refreshChats()},enabled=!chatsLoading,contentPadding=PaddingValues(horizontal=8.dp)){Text(tr("Yenile","Refresh"),fontSize=12.sp)}
-                            }
-                            val chats=recentChatRows(recentChats.rows,address)
-                            val accountIds=recentChats.rows.mapNotNull{recentChatKey(it.url)}.toSet()
-                            val visited=recentChatRows(visitedChats,address).filter{recentChatKey(it.url) !in accountIds}
-                            key("recent"){
-                                LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                                    if(chats.isNotEmpty())item{Text(tr("Hesap geçmişi","Account history"),fontSize=12.sp,color=Accent)}
-                                    if(chats.isEmpty())item{
-                                        Text(when{
-                                            chatsLoading->tr("Hesap geçmişi yükleniyor. Cihazdaki son sohbetler aşağıda.","Loading account history. Recent local chats are below.")
-                                            recentChats.failure->tr("Hesap listesi görünmüyor. Aşağıdaki Sohbet ara seçeneğini kullan.","Account list is not visible. Use Search chats below.")
-                                            recentChats.rows.isEmpty()->tr("Hesap geçmişinde sohbet bulunamadı.","No account chats found.")
-                                            else->tr("Eşleşen sohbet yok.","No matching chats.")
-                                        },fontSize=12.sp,color=Muted,modifier=Modifier.padding(6.dp))
-                                    }
-                                    items(chats,key={recentChatKey(it.url)?:it.url}){entry->
-                                        Surface(onClick={onRecent(entry.url)},enabled=canOpenRecent(entry.url),modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(10.dp),color=Ink){
-                                            Row(Modifier.padding(horizontal=12.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
-                                                Text(entry.title,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
-                                                Text("›",fontSize=18.sp,color=Accent)
-                                            }
-                                        }
-                                    }
-                                    if(visited.isNotEmpty())item{
-                                        Text(tr("Bu cihazda açılan sohbetler","Chats opened on this device"),fontSize=12.sp,color=Accent,modifier=Modifier.padding(top=8.dp))
-                                    }
-                                    items(visited,key={"local:"+recentChatKey(it.url)}){entry->
-                                        Surface(onClick={onRecent(entry.url)},enabled=canOpenRecent(entry.url),modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(10.dp),color=Ink){
-                                            Row(Modifier.padding(horizontal=12.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
-                                                Text(entry.title,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
-                                                Text("›",fontSize=18.sp,color=Accent)
-                                            }
-                                        }
-                                    }
-                                    item{
-                                        TextButton(onClick=onWebHistory,enabled=recentChats.sourceId!=null||canAdd(),modifier=Modifier.fillMaxWidth()){Text(tr("ChatGPT sohbet ara","Search ChatGPT chats"))}
-                                        Text(tr("Aramayı aç; sonuçlar görünürken menüden Son sohbetleri al seçeneğini kullan. Liste yalnızca görünür web bağlantılarını içerir.","Open search; while results are visible choose Capture recent chats in the menu. Only visible web links are collected."),fontSize=11.sp,color=Muted,modifier=Modifier.padding(horizontal=6.dp))
-                                    }
-                                }
-                            }
-                        }else{
+                        if(!canAdd()&&!editingNames)Text(tr("Pencere sınırı dolu.","Window limit reached."),fontSize=11.sp,color=Muted)
+                        if(editingNames){Spacer(Modifier.weight(1f))}else{
                             val history=newTabHistory(PageLibrary.history,address,historyLimit)
                             key("history"){
                                 LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
