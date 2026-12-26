@@ -128,4 +128,14 @@ class SmartAgentsTest {
         assertFalse(ticket.accepts("https://chatgpt.com/g/g-p-other/c/created",999L))
         assertFalse(ticket.accepts("https://chatgpt.com/g/g-p-test/c/created",1000L))
     }
+
+    @Test fun deliveryTicketIsBoundToExactConversationAndDeadline(){
+        val project="https://chatgpt.com/g/g-p-test/project"
+        val url="https://chatgpt.com/g/g-p-test/c/worker"
+        val ticket=AgentDeliveryTicket(url,project,key,"header",1000L)
+        assertTrue(ticket.accepts(url,999L))
+        assertFalse(ticket.accepts(url,1000L))
+        assertFalse(ticket.accepts(url.replace("worker","other"),999L))
+        assertFalse(ticket.accepts(project,999L))
+    }
 }

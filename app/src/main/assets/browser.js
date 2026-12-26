@@ -205,7 +205,21 @@
      if(Date.now()-identitySince<(state.terminal?1800:4500))return null;
      return {id:grant.id,text};
    }
-   window.__floatingSnapshot=(mini=false,limited=false,identity=null)=>{
+   function deliveryUser(header){
+     if(!/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9-]{36}$/.test(header||""))return "";
+     const user=latestUser(),body=messageBody(user);
+     if(!user)return "";
+     const exactFirstLine=v=>typeof v==="string"&&v.trimStart().split(/\r?\n/,1)[0].trim()===header;
+     return [body?.innerText,body?.textContent,user.innerText,user.textContent].some(exactFirstLine)?grantIdentity(user):"";
+   }
+   function deliveryEvidence(ticket){
+     if(!ticket||ticket.key!==agentKey||!agentKey||agentScope!==hookScope()||
+        ticket.source!==location.href||!manualRoute(ticket.source)||
+        !/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href)))return "";
+     if(["ERROR","ACTION"].includes(observed().state)||agentFault())return "";
+     return deliveryUser(ticket.header);
+   }
+   window.__floatingSnapshot=(mini=false,limited=false,identity=null,delivery=null)=>{
      scan();
      let title=document.title||"ChatGPT";
      if(/^ChatGPT$/i.test(title.trim())){
@@ -214,7 +228,7 @@
        if(label)title=label;
      }
      try{window.__floatingChatTools?.cacheTick(mini,last||"UNKNOWN",limited);}catch(_){}
-     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:agentKey?responseEvidence().signature:"",fault:agentKey?agentFault():"",draftClear:agentKey?agentDraftClear():false,identity:identityEvidence(identity)};
+     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:agentKey?responseEvidence().signature:"",fault:agentKey?agentFault():"",draftClear:agentKey?agentDraftClear():false,identity:identityEvidence(identity),delivery:deliveryEvidence(delivery)};
    };
    function mediaAttachments(e){
      const links=Array.from(e?.querySelectorAll?.('a[href]')||[]);
@@ -561,6 +575,16 @@
         typeof text!=="string"||!text.startsWith("[FB_TEAM_EVENT] ")||!text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")||agentFault())return "STALE";
      return prepareMessage(url,0,text,true,token,true);
    };
+   window.__floatingTeamPrepare=(url,text,token,replaceDraft,header)=>{
+     if(!agentKey||agentScope!==hookScope()||!/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href))||
+        !/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9-]{36}$/.test(header||"")||
+        typeof text!=="string"||!text.startsWith(header+"\n")||!text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")||agentFault())return "STALE";
+     // Do not submit an already-visible transaction again.
+     if(deliveryUser(header))return "STALE";
+     const state=prepareMessage(url,0,text,true,token,replaceDraft===true);
+     if(state==="PREPARED")quick.deliveryHeader=header;
+     return state;
+   };
    window.__floatingNativeRelease=token=>{
      if(quick?.manual&&quick.token===token&&["WAIT","PREPARED"].includes(quick.state)){
        quick.state="UNCERTAIN";return true;
@@ -634,6 +658,12 @@
        if(!manualDestination(quick.url,location.href))return "UNCERTAIN";
        const u=latestUser(),id=userId(u);
        const changed=!!u&&(id? id!==quick.beforeUserId : u!==quick.beforeUser&&userText(u)!==quick.beforeUserText);
+       if(quick.deliveryHeader){
+         // A receipt is a new real user turn with this attempt's unique first line.
+         // Never use busy/empty alone for these deliveries. A draft is not a receipt.
+         if(location.href===quick.url&&deliveryUser(quick.deliveryHeader)){quick.state="SENT";return "SENT";}
+         return "WAIT";
+       }
        if(changed&&nativeDraftMatches(messageBody(u)||u,quick.text)){quick.state="SENT";return "SENT";}
        // ChatGPT may virtualize or format the user message so exact DOM text
        // is unavailable. Accept the same busy + empty composer evidence as

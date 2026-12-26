@@ -806,3 +806,51 @@ test("agent never sends when an editor ignores full selection and appends instea
  assert.equal(f.w.__floatingQuickCommit("new"),"WAIT_INSERT");
  assert.equal(f.counts().clicks,0);
 });
+
+test("team delivery confirms rendered collapsed user turn with unique header, not full editor text",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker",key="a".repeat(32),f=sendFixture("idle",url);
+ const header="[FB_TEAM_EVENT] Delivery: 12345678-1234-1234-1234-123456789abc",msg=header+"\nBegin A1\n\n[FB_CAP:"+key+"]";
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-test/c/worker",prefix:"",suffix:"",agentKey:key});
+ f.editor.innerText="old";
+ assert.equal(f.w.__floatingTeamPrepare(url,msg,"one",true,header),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+ f.user.innerText=f.user.textContent=header+"\nBegin A1…";
+ assert.equal(f.w.__floatingQuickStatus("one"),"SENT");
+ assert.equal(f.counts().clicks,1);
+ assert.equal(f.w.__floatingTeamPrepare(url,msg,"two",true,header),"STALE");
+});
+test("team delivery proof rejects an old or different turn and preserves root drafts",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/root",key="a".repeat(32),f=sendFixture("idle",url);
+ const header="[FB_TEAM_EVENT] Delivery: 12345678-1234-1234-1234-123456789abc",msg=header+"\nStatus\n[FB_CAP:"+key+"]";
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-test/c/root",prefix:"",suffix:"",agentKey:key});
+ f.editor.innerText="User draft";
+ assert.equal(f.w.__floatingTeamPrepare(url,msg,"one",false,header),"DRAFT_EXISTS");
+ f.editor.innerText="";f.setSendMode("different");
+ assert.equal(f.w.__floatingTeamPrepare(url,msg,"one",false,header),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus("one"),"WAIT");
+ const ticket={source:url,key,header};
+ assert.equal(f.w.__floatingSnapshot(false,false,null,ticket).delivery,"");
+ f.user.innerText=f.user.textContent=header+"\nStatus";
+ assert.ok(f.w.__floatingSnapshot(false,false,null,ticket).delivery);
+ f.loc.href=url.replace("root","other");
+ assert.equal(f.w.__floatingSnapshot(false,false,null,ticket).delivery,"");
+ assert.equal(f.counts().clicks,1);
+});
+test("team receipt survives a new document and never treats busy or empty draft alone as delivered",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker",key="a".repeat(32);
+ const header="[FB_TEAM_EVENT] Delivery: 12345678-1234-1234-1234-123456789abc",msg=header+"\nBegin\n[FB_CAP:"+key+"]";
+ const f=sendFixture("idle",url);
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-test/c/worker",prefix:"",suffix:"",agentKey:key});
+ f.setSendMode("hidden");
+ assert.equal(f.w.__floatingTeamPrepare(url,msg,"one",true,header),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus("one"),"WAIT");
+ const g=sendFixture("idle",url);
+ g.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-test/c/worker",prefix:"",suffix:"",agentKey:key});
+ const ticket={source:url,key,header};
+ assert.equal(g.w.__floatingSnapshot(false,false,null,ticket).delivery,"");
+ // Simulate the persisted user turn remounting in the fresh document.
+ g.editor.innerText=msg;g.click();g.user.innerText=g.user.textContent=header+"\nBegin…";
+ assert.ok(g.w.__floatingSnapshot(false,false,null,ticket).delivery);
+});

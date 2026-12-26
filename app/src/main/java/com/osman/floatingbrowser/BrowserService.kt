@@ -313,7 +313,10 @@ class BrowserService:Service() {
             if(error.isNotBlank()){
                 val active=teams[live.root]?.takeIf{teamValid(it)&&it.deadline==live.deadline}
                 val current=active?.member(id)
-                if(active!=null&&teamMayRetry(window.teamUncertain(),item.retries)&&teamMail.size<32&&
+                if(active!=null&&window.teamUncertain()&&window.hasPendingDelivery()){
+                    // Already clicked: reconcile the actual user turn, not another send.
+                    SmartLoops.agentDiagnostics[id]="team: awaiting delivery receipt"
+                }else if(active!=null&&teamMayRetry(window.teamUncertain(),item.retries)&&teamMail.size<32&&
                     (id==active.root||current?.state?.terminal()==false)){
                     teamMail.add(0,item.copy(retries=item.retries+1))
                 }else if(current!=null&&!current.state.terminal()){workerState(live.root,current,AgentWork.BLOCKED,error);report(live,current,error)}
@@ -716,7 +719,7 @@ class BrowserService:Service() {
             return "\n\n"+AgentLoopProtocol.capability(agentCapabilityKey)+team
         }
         internal fun teamCanSend()=attached&&!rendererUnresponsive&&!quickSending&&!nativeSending&&!nativeOpen&&nativeDraft.text.isBlank()&&
-            s.phase in setOf(Phase.IDLE,Phase.READY)&&!teamSendUncertain&&
+            s.phase in setOf(Phase.IDLE,Phase.READY)&&!teamSendUncertain&&!deliveryInFlight&&pendingDelivery==null&&
             (s.phase!=Phase.READY||teamObservedRevision<=0||completedReply?.revision==teamObservedRevision)&&
             SmartLoops.visibleRun(s)?.status !in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)&&
             !Picker.active&&MediaPermissionFlow.current==null&&NativeChatInput.allowed(web.url.orEmpty())&&teamOnline&&teamPageFault.isBlank()
@@ -738,6 +741,39 @@ class BrowserService:Service() {
         private var teamSendDiagnostic=""
         private var pendingIdentity:AgentIdentityTicket?=null
         private var identityInFlight=false
+        private var pendingDelivery:AgentDeliveryTicket?=null
+        private var deliveryInFlight=false
+        internal fun hasPendingDelivery()=pendingDelivery!=null
+        private fun deliveryPollArgument(url:String):String{
+            val ticket=pendingDelivery?:return "null"
+            val team=teamOf(s.id)
+            if(team==null||!teamValid(team)||ticket.key!=agentCapabilityKey||
+                (s.id!=team.root&&team.member(s.id)?.state?.terminal()!=false)){
+                pendingDelivery=null;return "null"
+            }
+            if(deliveryInFlight)return "null"
+            if(!ticket.accepts(url,SystemClock.elapsedRealtime())){
+                pendingDelivery=null
+                val member=team.member(s.id)
+                if(member!=null&&!member.state.terminal()&&member.state!=AgentWork.BLOCKED){
+                    workerState(team.root,member,AgentWork.BLOCKED,"Delivery receipt missing; no resend")
+                    report(team,member,"Delivery receipt missing; no resend")
+                }else SmartLoops.agentDiagnostics[s.id]="team: delivery receipt missing; no resend"
+                return "null"
+            }
+            return JSONObject().put("source",ticket.source).put("key",ticket.key).put("header",ticket.header).toString()
+        }
+        private fun acceptDeliveryProof(o:JSONObject,url:String){
+            val ticket=pendingDelivery?:return
+            val team=teamOf(s.id)?:return
+            if(deliveryInFlight||quickSending||!teamValid(team)||ticket.key!=agentCapabilityKey||
+                !ticket.accepts(url,SystemClock.elapsedRealtime())||!teamOnline||teamPageFault.isNotBlank()||
+                s.phase in setOf(Phase.ACTION,Phase.ERROR)||(s.id!=team.root&&team.member(s.id)?.state !in setOf(AgentWork.WORKING,AgentWork.WAITING)))return
+            if(o.optString("delivery").isBlank())return
+            pendingDelivery=null;teamSendUncertain=false
+            teamSendDiagnostic="delivery: confirmed"
+            SmartLoops.agentDiagnostics[s.id]="team:delivery-confirmed"
+        }
         internal fun hasPendingIdentity()=pendingIdentity!=null
         private fun identityPollArgument(url:String):String{
             val ticket=pendingIdentity?:return "null"
@@ -798,7 +834,12 @@ class BrowserService:Service() {
             val url=web.url.orEmpty()
             if(t==null||!teamValid(t)||teamOf(s.id)?.root!=rootId||!AgentProject.same(t.project,url)||!teamCanSend()){done("Agent tab not ready");return}
             val replaceAgentDraft=s.id!=rootId&&s.agentParent==rootId&&t.member(s.id)!=null
-            val message=if(identity!=null)agentIdentityMessage(agentCapabilityKey,identity,java.util.UUID.randomUUID().toString()) else "[FB_TEAM_EVENT] "+text.take(2400)+agentSuffix()
+            val header=if(identity==null)"[FB_TEAM_EVENT] Delivery: "+java.util.UUID.randomUUID().toString() else null
+            val message=if(identity!=null)agentIdentityMessage(agentCapabilityKey,identity,java.util.UUID.randomUUID().toString()) else header+"\n"+text.take(2400)+agentSuffix()
+            if(header!=null){
+                pendingDelivery=AgentDeliveryTicket(url,t.project,agentCapabilityKey,header,SystemClock.elapsedRealtime()+120000L)
+                deliveryInFlight=true
+            }
             if(identity!=null){
                 pendingIdentity=AgentIdentityTicket(url,t.project,agentCapabilityKey,message,SystemClock.elapsedRealtime()+120000L)
                 identityInFlight=true
@@ -808,7 +849,11 @@ class BrowserService:Service() {
                 current!=null&&teamValid(current)&&current.deadline==t.deadline&&
                     (s.id==rootId||current.member(s.id)?.state?.terminal()==false)&&teamOnline&&!rendererUnresponsive&&teamPageFault.isBlank()&&s.phase !in setOf(Phase.ACTION,Phase.ERROR)&&
                     current.member(s.id)?.state!=AgentWork.BLOCKED&&!Picker.active&&MediaPermissionFlow.current==null
-            },evidence={teamSendUncertain=it},replaceAgentDraft=replaceAgentDraft){error->
+            },evidence={teamSendUncertain=it},replaceAgentDraft=replaceAgentDraft,deliveryHeader=header){error->
+                if(header!=null){
+                    deliveryInFlight=false
+                    if(error.isEmpty()||!teamSendUncertain)pendingDelivery=null
+                }
                 if(identity!=null){
                     identityInFlight=false
                     if(error.isNotEmpty()&&!teamSendUncertain)pendingIdentity=null
@@ -912,7 +957,8 @@ class BrowserService:Service() {
                         !grant->"grant:"+status
                         reply.userMessageId.isBlank()->"no-user-id"
                         teamCommand!=null->{
-                            if(teamCommand.op=="READY"&&pendingIdentity!=null)"team:identity-proof-pending"
+                            if(pendingDelivery!=null){readRevision=-1;"team:delivery-proof-pending"}
+                            else if(teamCommand.op=="READY"&&pendingIdentity!=null)"team:identity-proof-pending"
                             else if(turnKey in consumedAgentTurns||consumedAgentTurns.size>=10000)"team:already-consumed"
                             else if(SmartLoops.active(s.id))"team:loop-active"
                             else{
@@ -942,7 +988,7 @@ class BrowserService:Service() {
             if(!eligible||quickSending||message.isBlank()||message.length>4000){done(tr("Sohbet değişti veya başka gönderim sürüyor.","Chat changed or another message is being sent."));return}
             sendPreparedMessage(reply.url,message,reply.revision,loopGuard,done=done)
         }
-        private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,evidence:((Boolean)->Unit)?=null,replaceAgentDraft:Boolean=false,done:(String)->Unit){
+        private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,evidence:((Boolean)->Unit)?=null,replaceAgentDraft:Boolean=false,deliveryHeader:String?=null,done:(String)->Unit){
             val v=web;val epoch=pageEpoch
             quickSending=true
             val started=SystemClock.elapsedRealtime()
@@ -1013,7 +1059,9 @@ class BrowserService:Service() {
                     }
                 }
             }
-            val prepare=if(revision==null){
+            val prepare=if(deliveryHeader!=null){
+                "typeof window.__floatingTeamPrepare==='function'?window.__floatingTeamPrepare("+JSONObject.quote(url)+","+JSONObject.quote(message)+","+arg+","+replaceAgentDraft+","+JSONObject.quote(deliveryHeader)+"):'STALE'"
+            }else if(revision==null){
                 val fn=if(replaceAgentDraft)"__floatingAgentPrepare" else "__floatingNativePrepare"
                 "typeof window."+fn+"==='function'?window."+fn+"("+JSONObject.quote(url)+","+JSONObject.quote(message)+","+arg+"):'STALE'"
             }
@@ -1396,7 +1444,8 @@ class BrowserService:Service() {
                     // No automatic history scan; the snapshot only expires cached rows.
                     val limited=power?.isPowerSaveMode!=false||power?.isInteractive!=true
                     val identityArg=identityPollArgument(url.orEmpty())
-                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+(s.mode==Mode.MINI)+","+limited+","+identityArg+") : null"){raw->
+                    val deliveryArg=deliveryPollArgument(url.orEmpty())
+                    v.evaluateJavascript("typeof window.__floatingSnapshot === 'function' ? window.__floatingSnapshot("+(s.mode==Mode.MINI)+","+limited+","+identityArg+","+deliveryArg+") : null"){raw->
                         if(epoch==pageEpoch)pollPending=false
                         if(attached&&v===web&&epoch==pageEpoch){
                             if(raw=="null"||raw==null) v.evaluateJavascript(script){if(attached&&v===web&&epoch==pageEpoch)syncPromptHook(true)}
@@ -1417,7 +1466,7 @@ class BrowserService:Service() {
                                     val revision=o.optInt("revision")
                                     teamObservedRevision=revision
                                     val currentUrl=o.optString("url")
-                                    if(!quickSending)acceptIdentityProof(o,currentUrl)
+                                    if(!quickSending){acceptIdentityProof(o,currentUrl);acceptDeliveryProof(o,currentUrl)}
                                     if(!quickSending)observeDock(phase,revision)
                                     if(SmartLoops.agentEnabled&&NativeChatInput.allowed(currentUrl)&&!SmartLoops.active(s.id)&&(phase!=Phase.READY||revision<=0)){
                                         val status=o.optString("agentScanStatus","no-snapshot-status").take(100)

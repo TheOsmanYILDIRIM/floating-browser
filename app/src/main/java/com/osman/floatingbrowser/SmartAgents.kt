@@ -78,6 +78,9 @@ internal fun agentIdentityMessage(key:String,a:AgentAssignment,attempt:String):S
 internal data class AgentIdentityTicket(val source:String,val project:String,val key:String,val message:String,val deadline:Long){
     fun accepts(url:String,now:Long)=now<deadline&&AgentProject.fromChat(url)==project&&NativeChatInput.destination(source,url)
 }
+internal data class AgentDeliveryTicket(val source:String,val project:String,val key:String,val header:String,val deadline:Long){
+    fun accepts(url:String,now:Long)=now<deadline&&url==source&&AgentProject.fromChat(url)==project
+}
 internal object AgentTeamProtocol {
     private val keyPattern=Regex("[a-f0-9]{32}")
     private val aliases=setOf("A1","A2","A3")
