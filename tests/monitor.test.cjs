@@ -755,3 +755,41 @@ test("identity confirmation refuses old attempt, changed project, extra command 
  const f=fixture(dest);f.setAgent(key);f.agentUser(message,{"data-message-id":"u"});f.agentResponse("[FB_TEAM:"+key+":READY:{}]");f.change("AGENT_TEAM_REPLY");
  f.identity(ticket);f.advance(5000);f.change("ACTION");assert.equal(f.identity(ticket),null);
 });
+
+test("dedicated agent replaces old project draft with one verified message",()=>{
+ const home="https://chatgpt.com/g/g-p-fixture/project",key="a".repeat(32),f=sendFixture("idle",home);
+ const msg="[FB_TEAM_EVENT] Identity check\n[FB_CAP:"+key+"]";
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-fixture/project",prefix:"",suffix:"",agentKey:key});
+ f.editor.innerText="Old failed draft";
+ assert.equal(f.w.__floatingAgentPrepare(home,msg,"new"),"PREPARED");
+ assert.equal(f.editor.innerText,msg);
+ assert.equal(f.w.__floatingQuickCommit("new"),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus("new"),"SENT");
+ assert.equal(f.user.innerText,msg);assert.deepEqual(f.counts(),{clicks:1,insertions:1});
+});
+test("agent replacement preserves attachments, rejects stale scope and never retries pending send",()=>{
+ const home="https://chatgpt.com/g/g-p-fixture/project",key="a".repeat(32),f=sendFixture("idle",home);
+ const msg="[FB_TEAM_EVENT] Identity check\n[FB_CAP:"+key+"]";
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-fixture/project",prefix:"",suffix:"",agentKey:key});
+ f.editor.innerText="Old draft";f.setAttachment(true);
+ assert.equal(f.w.__floatingAgentPrepare(home,msg,"new"),"DRAFT_EXISTS");
+ assert.equal(f.editor.innerText,"Old draft");
+ f.setAttachment(false);
+ assert.equal(f.w.__floatingAgentPrepare(home,msg.replace(key,"b".repeat(32)),"new"),"STALE");
+ assert.equal(f.w.__floatingAgentPrepare(home,msg,"new"),"PREPARED");
+ f.setSendMode("no-op");
+ assert.equal(f.w.__floatingQuickCommit("new"),"WAIT");
+ assert.equal(f.w.__floatingAgentPrepare(home,msg,"other"),"PENDING");
+ assert.deepEqual(f.counts(),{clicks:1,insertions:1});
+});
+test("attachment or edit arriving after agent insertion prevents sending",()=>{
+ const home="https://chatgpt.com/g/g-p-fixture/project",key="a".repeat(32),msg="[FB_TEAM_EVENT] Test\n[FB_CAP:"+key+"]";
+ for(const attachment of [true,false]){
+   const f=sendFixture("idle",home);
+   f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-fixture/project",prefix:"",suffix:"",agentKey:key});
+   f.editor.innerText="old";assert.equal(f.w.__floatingAgentPrepare(home,msg,"new"),"PREPARED");
+   if(attachment)f.setAttachment(true);else f.editor.innerText="User edit";
+   assert.equal(f.w.__floatingQuickCommit("new"),"STALE");
+   assert.equal(f.counts().clicks,0);
+ }
+});

@@ -509,7 +509,11 @@
    }
    // Same verified insertion and send-button path. Manual sends may start a fresh chat;
    // automated replies still require the original confirmed completion revision.
-   function prepareMessage(expectedUrl,expectedRevision,text,manual,token=""){
+   function composerHasAttachment(e){
+     const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]')||document;
+     return !!area.querySelector?.('[data-testid="attachment-preview"],[data-testid="file-preview"],[data-testid="upload-preview"],[data-testid="file-attachment"],[data-testid="remove-attachment"],input[type="file"][value]:not([value=""])');
+   }
+   function prepareMessage(expectedUrl,expectedRevision,text,manual,token="",replaceDraft=false){
      scan();
      if(typeof text!=="string"||!text.trim()||text.length>(manual?32000:4000)||
          !(manual?manualReady(expectedUrl):sameReply(expectedUrl,expectedRevision)))return "STALE";
@@ -521,8 +525,8 @@
      }
      const e=composer();
      if(!e)return "NO_COMPOSER";
-     const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]')||document;
-     if(draft(e)||area.querySelector?.('[data-testid="attachment-preview"],[data-testid="file-preview"],[data-testid="upload-preview"],[data-testid="file-attachment"],[data-testid="remove-attachment"],input[type="file"][value]:not([value=""])'))return "DRAFT_EXISTS";
+     if(composerHasAttachment(e)||(!replaceDraft&&draft(e)))return "DRAFT_EXISTS";
+     const replacing=replaceDraft&&!!draft(e);
      const msg=text.trim();
      const beforeUser=latestUser();
      let inserted=false;
@@ -533,9 +537,15 @@
          Object.getOwnPropertyDescriptor(proto,"value").set.call(e,msg);
          e.dispatchEvent(new Event("input",{bubbles:true}));inserted=true;
        }else{
+         // Replace only the current agent's editor selection, never page text.
+         if(replacing){
+           const selection=window.getSelection(),range=document.createRange();
+           if(!selection)return "INSERT_FAILED";
+           range.selectNodeContents(e);selection.removeAllRanges();selection.addRange(range);
+         }
          inserted=document.execCommand("insertText",false,msg);
        }
-     }catch(_){if(!manual)return "INSERT_FAILED";}
+     }catch(_){if(!manual||replacing)return "INSERT_FAILED";}
      const matched=manual?nativeDraftMatches(e,msg):draft(e)===msg;
      if(!manual&&(!inserted||!matched))return "INSERT_FAILED";
      if(manual&&!matched&&!inserted&&!draft(e))return "INSERT_FAILED";
@@ -544,6 +554,13 @@
    }
    window.__floatingQuickPrepare=(url,revision,text)=>prepareMessage(url,revision,text,false);
    window.__floatingNativePrepare=(url,text,token="")=>prepareMessage(url,0,text,true,token);
+   // Native caller must additionally verify that this is a dedicated active
+   // team worker, not the root or a normal chat. Never delete attachments.
+   window.__floatingAgentPrepare=(url,text,token="")=>{
+     if(!agentKey||agentScope!==hookScope()||!/^\/g\/[A-Za-z0-9_-]+(?:\/project|\/c\/[A-Za-z0-9_-]+)?$/.test(route(location.href))||
+        typeof text!=="string"||!text.startsWith("[FB_TEAM_EVENT] ")||!text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")||agentFault())return "STALE";
+     return prepareMessage(url,0,text,true,token,true);
+   };
    window.__floatingNativeRelease=token=>{
      if(quick?.manual&&quick.token===token&&["WAIT","PREPARED"].includes(quick.state)){
        quick.state="UNCERTAIN";return true;
@@ -597,7 +614,7 @@
      const e=composer();
      const currentUser=quick.manual?latestUser():null;
      const unchanged=!quick.manual||(userId(currentUser)===quick.beforeUserId&&userText(currentUser)===quick.beforeUserText);
-     if(!(quick.manual?manualReady(quick.url):sameReply(quick.url,quick.revision))||!unchanged||!e){quick.state="FAILED";return "STALE";}
+     if(!(quick.manual?manualReady(quick.url):sameReply(quick.url,quick.revision))||!unchanged||!e||composerHasAttachment(e)){quick.state="FAILED";return "STALE";}
      const matched=quick.manual?nativeDraftMatches(e,quick.text):draft(e)===quick.text;
      if(!matched){
        if(quick.manual&&quick.insertionPending)return "WAIT_INSERT";

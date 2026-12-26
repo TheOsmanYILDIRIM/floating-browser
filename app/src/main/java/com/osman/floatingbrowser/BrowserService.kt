@@ -796,7 +796,8 @@ class BrowserService:Service() {
         internal fun sendTeam(text:String,rootId:String,identity:AgentAssignment?=null,done:(String)->Unit){
             val t=teams[rootId]
             val url=web.url.orEmpty()
-            if(t==null||!teamValid(t)||teamOf(s.id)?.root!=rootId||!teamCanSend()){done("Agent tab not ready");return}
+            if(t==null||!teamValid(t)||teamOf(s.id)?.root!=rootId||!AgentProject.same(t.project,url)||!teamCanSend()){done("Agent tab not ready");return}
+            val replaceAgentDraft=s.id!=rootId&&s.agentParent==rootId&&t.member(s.id)!=null
             val message=if(identity!=null)agentIdentityMessage(agentCapabilityKey,identity,java.util.UUID.randomUUID().toString()) else "[FB_TEAM_EVENT] "+text.take(2400)+agentSuffix()
             if(identity!=null){
                 pendingIdentity=AgentIdentityTicket(url,t.project,agentCapabilityKey,message,SystemClock.elapsedRealtime()+120000L)
@@ -807,7 +808,7 @@ class BrowserService:Service() {
                 current!=null&&teamValid(current)&&current.deadline==t.deadline&&
                     (s.id==rootId||current.member(s.id)?.state?.terminal()==false)&&teamOnline&&!rendererUnresponsive&&teamPageFault.isBlank()&&s.phase !in setOf(Phase.ACTION,Phase.ERROR)&&
                     current.member(s.id)?.state!=AgentWork.BLOCKED&&!Picker.active&&MediaPermissionFlow.current==null
-            },evidence={teamSendUncertain=it}){error->
+            },evidence={teamSendUncertain=it},replaceAgentDraft=replaceAgentDraft){error->
                 if(identity!=null){
                     identityInFlight=false
                     if(error.isNotEmpty()&&!teamSendUncertain)pendingIdentity=null
@@ -941,7 +942,7 @@ class BrowserService:Service() {
             if(!eligible||quickSending||message.isBlank()||message.length>4000){done(tr("Sohbet değişti veya başka gönderim sürüyor.","Chat changed or another message is being sent."));return}
             sendPreparedMessage(reply.url,message,reply.revision,loopGuard,done=done)
         }
-        private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,evidence:((Boolean)->Unit)?=null,done:(String)->Unit){
+        private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,evidence:((Boolean)->Unit)?=null,replaceAgentDraft:Boolean=false,done:(String)->Unit){
             val v=web;val epoch=pageEpoch
             quickSending=true
             val started=SystemClock.elapsedRealtime()
@@ -1012,12 +1013,15 @@ class BrowserService:Service() {
                     }
                 }
             }
-            val prepare=if(revision==null)
-                "typeof window.__floatingNativePrepare==='function'?window.__floatingNativePrepare("+JSONObject.quote(url)+","+JSONObject.quote(message)+","+arg+"):'STALE'"
+            val prepare=if(revision==null){
+                val fn=if(replaceAgentDraft)"__floatingAgentPrepare" else "__floatingNativePrepare"
+                "typeof window."+fn+"==='function'?window."+fn+"("+JSONObject.quote(url)+","+JSONObject.quote(message)+","+arg+"):'STALE'"
+            }
             else "typeof window.__floatingQuickPrepare==='function'?window.__floatingQuickPrepare("+JSONObject.quote(url)+","+revision+","+JSONObject.quote(message)+"):'STALE'"
             // Bounded even if the renderer stops returning evaluateJavascript callbacks.
             val expiry=Runnable{if(!finished)finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))}
             watchdog=expiry;root.postDelayed(expiry,12000L)
+            if(guard!=null&&!guard()){finish(tr("Gönderim durduruldu; web taslağını kontrol et.","Send stopped; check the web draft."));return}
             evaluate(prepare){state->
                 teamSendDiagnostic="prepare: "+state.take(40)
                 when(state){
