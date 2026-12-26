@@ -112,32 +112,10 @@ class BrowserService:Service() {
             onSelect={id->closeSessionChooser();selectWindow(id)},
             onRemove={id->windows[id]?.let{remove(it)}},
             onNew={url->closeSessionChooser();add(Session(start=url))},
-            localChats={
-                val source=recent().firstOrNull{chatHost(Uri.parse(it.url).host)}
-                val opened=recent().map{RecentChat(it.title,it.url)}
-                RecentChatSnapshot(recentChatRows(opened+localRecentChats(PageLibrary.history),""),source?.id)
-            },
-            readChats={done->
-                val target=recent().firstNotNullOfOrNull{session->windows[session.id]?.takeIf{chatHost(Uri.parse(it.s.url).host)}}
-                if(target==null)done(emptyList())else target.captureRecentChats(done)
-            },
-            onWebHistory={openChatHistory()},
-            onRecent={url->
-                if(recentChatKey(url)!=null){
-                    val existing=windows.values.firstOrNull{recentChatKey(it.s.url)==recentChatKey(url)}
-                    if(existing!=null){closeSessionChooser();selectWindow(existing.s.id)}
-                    else if(windows.size<MAX_LIVE_SESSIONS){closeSessionChooser();add(Session(start=url))}
-                }
-            },
-            canOpenRecent={url->windows.size<MAX_LIVE_SESSIONS||windows.values.any{recentChatKey(it.s.url)==recentChatKey(url)}})
+            localChats={RecentChatSnapshot()},readChats={done->done(emptyList())},onWebHistory={},
+            onRecent={},canOpenRecent={false})
         sessionChooser=chooser
         if(!chooser.show())closeSessionChooser() else downloadBar?.raise()
-    }
-    private fun openChatHistory(){
-        val target=recent().firstNotNullOfOrNull{session->windows[session.id]?.takeIf{chatHost(Uri.parse(it.s.url).host)}}
-        closeSessionChooser()
-        if(target!=null){selectWindow(target.s.id);target.openChatSearch()}
-        else add(Session(start="https://chatgpt.com/"))
     }
     private var replyPopup:ReplyPopup?=null
     private var replyPopupId:String?=null
@@ -257,7 +235,6 @@ class BrowserService:Service() {
                 val target=intent.getStringExtra("id")?.takeIf{windows.containsKey(it)}?:recent().firstOrNull()?.id
                 target?.let{selectWindow(it)}
             }
-            "history"->{if(windows.isEmpty())restoreWindows();openChatHistory()}
             "expand"->intent.getStringExtra("id")?.let(::selectWindow)
             "close"->windows[intent.getStringExtra("id")]?.let{remove(it)}
             "stop"->{if(saveAndCloseApplication())return START_NOT_STICKY}
@@ -314,7 +291,7 @@ class BrowserService:Service() {
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
-    override fun onDestroy(){shuttingDown=true;PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();RecentChatCache.clear();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){shuttingDown=true;PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -1711,40 +1688,6 @@ class BrowserService:Service() {
             }
             call(args("begin").put("total",item.text.length)){result->if(result=="OK")next(0)else finish(result)}
         }
-        internal fun captureRecentChats(done:(List<RecentChat>)->Unit){
-            val v=web;val url=v.url.orEmpty();val epoch=pageEpoch
-            if(!attached||rendererUnresponsive||!chatHost(Uri.parse(url).host)){done(emptyList());return}
-            v.evaluateJavascript("window.__floatingChatTools ? window.__floatingChatTools.recentChats() : null"){raw->
-                if(!attached||web!==v||pageEpoch!=epoch||v.url!=url){done(emptyList());return@evaluateJavascript}
-                val rows=runCatching{
-                    val array=JSONArray(raw?:"[]")
-                    recentChatRows((0 until minOf(array.length(),30)).mapNotNull{i->
-                        val item=array.optJSONObject(i)?:return@mapNotNull null
-                        val title=item.optString("title").trim().take(180);val link=item.optString("url")
-                        if(title.isBlank()||recentChatKey(link)==null)null else RecentChat(title,link)
-                    },"")
-                }.getOrDefault(emptyList())
-                RecentChatCache.update(rows);done(rows)
-            }
-        }
-        fun openChatSearch(){
-            val v=web;val epoch=pageEpoch
-            if(!attached||rendererUnresponsive||!chatHost(Uri.parse(v.url.orEmpty()).host))return
-            fun current()=attached&&v===web&&pageEpoch==epoch&&s.mode!=Mode.MINI
-            v.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.openRecentSearch()"){raw->
-                if(!current())return@evaluateJavascript
-                if(raw!="true"){
-                    v.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.openRecentSidebar()",null)
-                    root.postDelayed({
-                        if(current())v.evaluateJavascript("window.__floatingChatTools && window.__floatingChatTools.openRecentSearch()",null)
-                    },400L)
-                }
-                // Bounded samples after the explicit user action, never a background watcher.
-                for(delay in listOf(800L,1600L,2600L))root.postDelayed({
-                    if(current())captureRecentChats{}
-                },delay)
-            }
-        }
         fun capturePreview():androidx.compose.ui.graphics.ImageBitmap? {
             val w=pageViewport.width;val h=pageViewport.height
             if(!attached||w<=0||h<=0||rendererUnresponsive)return null
@@ -2053,10 +1996,6 @@ class BrowserService:Service() {
                                     MenuRow(tr("Prompt ve Hook araçları","Prompt and hook tools"),onClick={openPromptHooks()},arrow=true,detail=PromptHooks.displayName(s.url))
                                     MenuRow("Compact",onClick={close();openChatCompact()},detail=tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),arrow=true)
                                     MenuRow(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),onClick={close();nativeEnabled=!nativeEnabled;closeNativeComposer()})
-                                    MenuRow(tr("Sohbet ara","Search chats"),onClick={close();openChatSearch()})
-                                    MenuRow(tr("Son sohbetleri al","Capture recent chats"),onClick={close();captureRecentChats{rows->
-                                        Toast.makeText(this@BrowserService,if(rows.isEmpty())tr("Liste görünmüyor; ChatGPT aramasını aç.","List not visible; open ChatGPT search.")else tr(rows.size.toString()+" sohbet alındı",rows.size.toString()+" chats captured"),Toast.LENGTH_SHORT).show()
-                                    }})
                                     if(contextTransfer.available(SystemClock.elapsedRealtime())!=null)MenuRow(tr("Bağlamı yapıştır","Paste context"),onClick={close();pasteChatContext()})
                                 }
                                 BrowserMenuSection.PAGE->{
