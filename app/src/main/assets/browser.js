@@ -56,6 +56,11 @@
    function agentEvidence(key){
      if(!/^[a-f0-9]{32}$/.test(key))return {grant:false,kind:"disabled",id:""};
      const user=latestUser();if(!user)return {grant:false,kind:"no-user",id:""};
+     const assistant=latestMessage();
+     // An older assistant answer cannot authorize a newly inserted user turn.
+     if(!assistant||role(assistant)!=="assistant"||
+        (user.compareDocumentPosition&&!(user.compareDocumentPosition(assistant)&4)))
+       return {grant:false,kind:"no-paired-reply",id:""};
      const id=grantIdentity(user);
      const marker="[FB_CAP:"+key+"]";
      const wake="[FB_WAKE:"+key+":";
@@ -104,12 +109,13 @@
        if(editor&&!draft(editor))quick.accepted=true;
      }
      if(state==="BUSY"){
+       agentCandidate="";
        if(!busySeen){busySeen=true;responseSeen=false;completedSignature="";}
        if(o.signature&&o.signature!==baseline)responseSeen=true;
        cancelReady();publish("BUSY");return;
      }
-     if(state==="ERROR"){busySeen=false;responseSeen=false;cancelReady();publish("ERROR");return;}
-     if(state==="ACTION"){cancelReady();publish("ACTION");return;}
+     if(state==="ERROR"){agentCandidate="";busySeen=false;responseSeen=false;cancelReady();publish("ERROR");return;}
+     if(state==="ACTION"){agentCandidate="";cancelReady();publish("ACTION");return;}
      if(busySeen&&o.signature&&o.signature!==baseline)responseSeen=true;
      const fallback=state==="UNKNOWN"&&responseSeen&&!!o.signature;
      if(busySeen&&(state==="IDLE"||fallback)){
