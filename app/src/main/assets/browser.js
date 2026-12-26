@@ -27,13 +27,19 @@
    // Multiple generations of the public conversation DOM coexist.
    const role=e=>e?.getAttribute?.("data-message-author-role")||e?.getAttribute?.("data-message-role")||
      e?.getAttribute?.("data-turn")||({"assistant-message":"assistant","user-message":"user"})[e?.getAttribute?.("data-testid")]||
-     e?.querySelector?.('h4[data-conversation-role]')?.getAttribute?.("data-conversation-role");
-   function latestMessage(){
-     for(const selector of ['[data-message-author-role]','[data-message-role]','[data-testid="assistant-message"],[data-testid="user-message"]','article[data-turn],section[data-turn]','[data-chatgpt-search-unit-key]']){
-       const messages=all(selector).filter(e=>["assistant","user"].includes(role(e)));
-       if(messages.length)return messages[messages.length-1];
+     e?.getAttribute?.("data-conversation-role")||
+     e?.querySelector?.('h4[data-conversation-role]')?.getAttribute?.("data-conversation-role")||
+     /:(assistant|user)$/.exec(e?.getAttribute?.("data-chatgpt-search-unit-key")||"")?.[1];
+   function latestMessage(wanted=null){
+     // Mixed DOM variants may occur in the same conversation. Select the
+     // latest matching turn in document order, not the first selector family.
+     let latest=null;
+     for(const selector of ['[data-message-author-role]','[data-message-role]','[data-testid="assistant-message"],[data-testid="user-message"]','article[data-turn],section[data-turn]','[data-chatgpt-search-unit-key]','[data-testid^="conversation-turn-"]']){
+       const messages=all(selector).filter(e=>wanted?role(e)===wanted:["assistant","user"].includes(role(e)));
+       const candidate=messages[messages.length-1];
+       if(candidate&&(!latest||(latest.compareDocumentPosition?.(candidate)&4)))latest=candidate;
      }
-     return null;
+     return latest;
    }
    function messageBody(e){
      return e?.querySelector?.('[data-markdown-text-style],.markdown,[data-bubble-text]')||e;
@@ -73,11 +79,10 @@
    function responseEvidence(){
      const e=latestMessage();
      if(!e||role(e)!=="assistant")return {signature:"",terminal:false};
-     const body=messageBody(e);
-     const txt=(body.textContent||"").trim();
+     const txt=replyText(e);
      const signature=txt.length?String(e.getAttribute?.("data-message-id")||e.id||"")+":"+txt.length+":"+txt.slice(-64):"";
-     const turn=e.closest?.('[data-testid^="conversation-turn-"],article,[data-turn-id]')||e.parentElement||e;
-     const terminal=!!turn.querySelector?.('[data-testid="copy-turn-action-button"],[data-testid="good-response-turn-action-button"],[data-testid="bad-response-turn-action-button"],[data-testid="regenerate-turn-action-button"],button[aria-label="Copy response"],button[aria-label="Yanıtı kopyala"]');
+     const turn=e.closest?.('[data-testid^="conversation-turn-"]')||e.closest?.('article,[data-turn-id],[data-chatgpt-search-unit-key]')||e.parentElement||e;
+     const terminal=!!turn.querySelector?.('[data-testid="copy-turn-action-button"],[data-testid="good-response-turn-action-button"],[data-testid="bad-response-turn-action-button"],[data-testid="regenerate-turn-action-button"],button[aria-label="Copy response"],button[aria-label="Yanıtı kopyala"],button[aria-label="Copy"],button[aria-label="Kopyala"]');
      return {signature,terminal};
    }
    function observed(){
@@ -93,6 +98,7 @@
    }
    function publish(state){if(last!==state){last=state;window.__floatingChatTools?.onPhase(state);post({kind:"phase",value:state,url:location.href});}}
    function cancelReady(){if(readyTimer)clearTimeout(readyTimer);readyTimer=0;readySignature="";}
+   let agentScanStatus="waiting";
    function scan(){
      if(url!==location.href){
        const changed=route(url)!==route(location.href);
@@ -101,6 +107,7 @@
        if(changed&&!sameTurn){busySeen=false;responseSeen=false;baseline="";completedSignature="";last="";agentCandidate="";cancelReady();}
      }
      const o=observed(),state=o.state;
+     if(agentKey)agentScanStatus=state.toLowerCase()+":"+(!o.signature?"no-assistant":o.terminal?"terminal":"no-terminal");
      // Remember a real busy transition even if native polling misses the stop button.
      // A cleared composer and a new busy state after our one click are the same
      // acceptance evidence used by quick replies; no automatic retry.
@@ -140,13 +147,22 @@
      // A very short reply can finish between polling/mutation callbacks.
      // Recover ONLY a capability-bearing user turn, with terminal controls,
      // a stable assistant signature and no busy/action/error state.
-     if(!busySeen&&state==="IDLE"&&o.terminal&&o.signature&&o.signature!==completedSignature&&agentKey&&agentScope===hookScope()){
+     if(!busySeen&&(state==="IDLE"||state==="UNKNOWN")&&o.signature&&o.signature!==completedSignature&&agentKey&&agentScope===hookScope()){
        const ev=agentEvidence(agentKey);
-       if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser){
-         const candidate=ev.id+":"+o.signature;
+       agentScanStatus+=":"+ev.kind;
+       // Some layouts omit response action buttons. In an idle composer,
+       // an exact final protocol line plus a fresh grant and 4.5s stable
+       // response is sufficient; arbitrary prose is not.
+       const text=replyText(latestMessage()),finalLine=text.trimEnd().split(/\r?\n/).at(-1)||"";
+       const start="[FB_START:"+agentKey+":WAKE:";
+       const step="[FB_AGENT:"+agentKey+":";
+       const command=finalLine.startsWith(start)||finalLine.startsWith(step);
+       if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser&&(o.terminal||state==="IDLE"&&command)){
+         const candidate=ev.id+":"+o.signature+":"+finalLine;
+         agentScanStatus+=":settling";
          if(agentCandidate!==candidate){agentCandidate=candidate;agentCandidateSince=Date.now();}
-         else if(Date.now()-agentCandidateSince>=1800){
-           completedSignature=o.signature;baseline=o.signature;revision++;agentCandidate="";publish("READY");return;
+         else if(Date.now()-agentCandidateSince>=(o.terminal?1800:4500)){
+           completedSignature=o.signature;baseline=o.signature;revision++;agentCandidate="";agentScanStatus="ready";publish("READY");return;
          }
          return;
        }
@@ -166,7 +182,7 @@
        if(label)title=label;
      }
      try{window.__floatingChatTools?.cacheTick(mini,last||"UNKNOWN",limited);}catch(_){}
-     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision};
+     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured"};
    };
    function mediaAttachments(e){
      const links=Array.from(e?.querySelectorAll?.('a[href]')||[]);
@@ -181,12 +197,20 @@
      }
      return items;
    }
+   function replyText(e){
+     const body=messageBody(e);
+     // Use the complete assistant turn when the selected markdown block
+     // omits the final paragraph. Keep action-button text out of the reply.
+     const blocks=Array.from(e?.querySelectorAll?.('[data-markdown-text-style],.markdown,[data-bubble-text]')||[]);
+     const outer=blocks.filter(b=>!blocks.some(parent=>parent!==b&&parent.contains?.(b)));
+     const value=outer.length>1?outer.map(b=>b.innerText||b.textContent||"").join("\n"):(body?.innerText||body?.textContent||"");
+     return value.trim();
+   }
    window.__floatingReadReply=(agentKey="")=>{
      scan();
      const e=latestMessage(),ev=responseEvidence();
      if(last!=="READY"||!completedSignature||ev.signature!==completedSignature||role(e)!=="assistant")return null;
-     const body=messageBody(e);
-     const text=(body.innerText||body.textContent||"").trim();
+     const text=replyText(e);
      if(!text)return null;
      const user=latestUser(),grant=agentEvidence(agentKey);
      const userMessageId=String(user?.getAttribute?.("data-message-id")||grant.id||"").slice(0,128);
@@ -366,13 +390,7 @@
      if(a==="/")return /^\/c\/[A-Za-z0-9_-]+$/.test(b);
      return /^\/g\/[A-Za-z0-9_-]+(?:\/project)?$/.test(a)&&b.startsWith(a.replace(/\/project$/,"")+"/c/");
    }
-   function latestUser(){
-     for(const selector of ['[data-message-author-role]','[data-message-role]','[data-testid="user-message"]','article[data-turn],section[data-turn]','[data-chatgpt-search-unit-key]']){
-       const messages=all(selector).filter(e=>role(e)==="user");
-       if(messages.length)return messages[messages.length-1];
-     }
-     return null;
-   }
+   function latestUser(){return latestMessage("user");}
    const userText=e=>{const b=messageBody(e);return (b?.innerText||b?.textContent||"").trim();};
    const userId=e=>e?.getAttribute?.("data-message-id")||e?.id||"";
    function manualReady(expectedUrl){
