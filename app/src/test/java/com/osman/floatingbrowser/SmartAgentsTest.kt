@@ -85,8 +85,10 @@ class SmartAgentsTest {
         val recovering=old.copy(state=AgentWork.HANDSHAKE,online=true,oldUrl=chat+"old",attempts=1,checkpoint="commit abc")
         val resumed=t.replace(recovering)
         assertFalse(resumed.allows("child",chat+"old",parse("READY")!!))
-        assertTrue(resumed.allows("child",chat+"new",parse("READY")!!))
-        assertFalse(resumed.allows("root",chat+"root",parse("HANDOFF","""{"id":"A1"}""")!!).not())
+        // A /c/new placeholder has no confirmed conversation identity.
+        assertFalse(resumed.allows("child",chat+"new",parse("READY")!!))
+        assertTrue(resumed.allows("child",chat+"replacement-42",parse("READY")!!))
+        assertTrue(resumed.allows("root",chat+"root",parse("HANDOFF","""{"id":"A1"}""")!!))
         assertFalse(resumed.replace(recovering.copy(attempts=2)).allows("root",chat+"root",parse("RECOVER","""{"id":"A1"}""")!!))
         assertTrue(teamMayRetry(false,0));assertFalse(teamMayRetry(false,1));assertFalse(teamMayRetry(true,0))
         assertFalse(t.replace(old.copy(state=AgentWork.STOPPED)).allows("root",chat+"root",parse("DONE")!!))
