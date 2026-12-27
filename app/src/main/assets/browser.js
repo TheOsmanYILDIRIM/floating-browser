@@ -419,7 +419,7 @@
    // no generic delete buttons, no retry after a destructive click.
    let historyAction=null;
    const historyText=e=>(e?.innerText||e?.textContent||"").trim();
-   const historyLabel=(e,labels)=>[e?.getAttribute?.("aria-label"),historyText(e),...Array.from(e?.querySelectorAll?.('span')||[]).filter(x=>visible(x)&&!x.children?.length).map(historyText)].some(v=>typeof v==="string"&&labels.includes(v.trim().toLocaleLowerCase("en-US")));
+   const historyLabel=(e,labels)=>[e?.getAttribute?.("aria-label"),historyText(e),...Array.from(e?.querySelectorAll?.('span')||[]).filter(x=>visible(x)&&!x.children?.length).map(historyText)].some(v=>typeof v==="string"&&labels.includes(v.trim().toLocaleLowerCase("en-US").replace(/i\u0307/g,"i")));
    const headerRegion='#page-header,#conversation-header,header,[role="banner"]';
    function conversationHeader(){
      const controls=all('button[data-testid="conversation-title-button"],button[data-testid="conversation-title"],[role="button"][data-testid="conversation-title"],#page-header button[aria-haspopup="menu"],#conversation-header button[aria-haspopup="menu"],header button[aria-haspopup="menu"],[role="banner"] button[aria-haspopup="menu"],#page-header [role="button"][aria-haspopup="menu"]').filter(e=>{
