@@ -74,7 +74,8 @@
      const texts=[body?.innerText,body?.textContent,user.innerText,user.textContent].filter(v=>typeof v==="string");
      const grant=texts.some(v=>v.split(/\s+/).includes(marker));
      const continuation=texts.some(v=>v.trimStart().startsWith(wake));
-     return {grant:grant&&!!id,continuation:continuation&&!!id,kind:!id?"no-id":grant?"matched":continuation?"wake":"no-grant",id};
+     const teamHeader=grant?texts.map(v=>v.trimStart().match(/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?=\s|$)/)?.[0]).find(Boolean)||"":"";
+     return {grant:grant&&!!id,continuation:continuation&&!!id,kind:!id?"no-id":grant?"matched":continuation?"wake":"no-grant",id,teamHeader};
    }
    function responseEvidence(){
      const e=latestMessage();
@@ -164,13 +165,15 @@
        const start=finalLine.match(/^\[FB_START:([a-f0-9]{32}):WAKE:([0-9]{1,4})\]$/);
        const step=finalLine.match(/^\[FB_AGENT:([a-f0-9]{32}):[0-9]{1,3}:(?:WAKE:([0-9]{1,4})|DONE|STOP|NEED_USER)\]$/);
        const matched=start||step;
-       const team=finalLine.match(/^\[FB_TEAM:([a-f0-9]{32}):(PLAN|READY|WAKE|SIGNAL|WAIT|DONE|STOP|INSPECT|RECOVER|HANDOFF):(\{.{0,3400}\})\]$/);
+       const team=finalLine.match(/^\[FB_TEAM:([a-f0-9]{32}):(PLAN|READY|WAKE|SIGNAL|WAIT|DONE|STOP|BLOCKED|INSPECT|RECOVER|HANDOFF):(\{.{0,3400}\})\]$/);
        const command=!!matched&&matched[1]===agentKey&&(!matched[2]||Number(matched[2])>=10&&Number(matched[2])<=3600)||!!team&&team[1]===agentKey;
-       if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser&&(o.terminal||state==="IDLE"&&command)){
+       // Missing status is diagnostic only; native also checks the exact delivery nonce.
+       const delivered=!!ev.grant&&!!ev.teamHeader&&/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href));
+       if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser&&(o.terminal||state==="IDLE"&&(command||delivered))){
          const candidate=ev.id+":"+o.signature+":"+finalLine;
          agentScanStatus+=":settling";
          if(agentCandidate!==candidate){agentCandidate=candidate;agentCandidateSince=Date.now();}
-         else if(Date.now()-agentCandidateSince>=(o.terminal?1800:4500)){
+         else if(Date.now()-agentCandidateSince>=(o.terminal?1800:command?4500:8000)){
            completedSignature=o.signature;baseline=o.signature;revision++;agentCandidate="";agentScanStatus="ready";publish("READY");return;
          }
          return;
@@ -268,7 +271,7 @@
      if(!text)return null;
      const user=latestUser(),grant=agentEvidence(agentKey);
      const userMessageId=String(user?.getAttribute?.("data-message-id")||grant.id||"").slice(0,128);
-     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentGrantStatus:grant.kind};
+     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentGrantStatus:grant.kind,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200)};
    };
    window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
      scan();
@@ -304,7 +307,7 @@
    window.__floatingAgentInspect=kind=>{
      const e=latestMessage();
      if(kind==="DRAFT")return draft(composer()).slice(0,1200);
-     if(kind==="REPLY")return role(e)==="assistant"?replyText(e).slice(-2000):"";
+     if(kind==="REPLY"){const assistant=latestMessage("assistant");return assistant?replyText(assistant).slice(-2000):"";}
      if(kind==="ERROR")return all('[role="alert"],[role="dialog"]').map(x=>x.innerText||"").join("\n").slice(0,1200);
      if(kind==="SCREEN")return (document.querySelector("main")?.innerText||"").slice(-1600);
      return "";

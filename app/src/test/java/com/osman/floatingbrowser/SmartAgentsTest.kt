@@ -27,6 +27,27 @@ class SmartAgentsTest {
         assertNull(parse("READY","{}garbage"))
         assertNull(parse("UNKNOWN"))
     }
+    @Test fun blockedAndMissingStatusKeepTaskUnfinishedAndBound(){
+        val project="https://chatgpt.com/g/g-p-test/project"
+        val url=project.removeSuffix("/project")+"/c/worker"
+        val a=AgentAssignment("A2","Test","Verify","",emptySet())
+        val w=AgentWorker(a,"child",AgentWork.WORKING,boundUrl=url,lastReply="checkpoint")
+        val t=AgentTeam("root",project.removeSuffix("/project")+"/c/root",project,1000,listOf(w))
+        val blocked=parse("BLOCKED","""{"note":"obstacle"}""")!!
+        assertTrue(t.allows("child",url,blocked))
+        assertFalse(t.allows("root",t.rootUrl,blocked))
+        assertFalse(t.replace(w.copy(state=AgentWork.BLOCKED)).finished())
+        assertTrue(teamStatusRepairAllowed(w,"nonce","nonce",url,true,false,false))
+        assertFalse(teamStatusRepairAllowed(w,"nonce","old",url,true,false,false))
+        assertFalse(teamStatusRepairAllowed(w,"nonce","nonce",url+"2",true,false,false))
+        assertFalse(teamStatusRepairAllowed(w,"nonce","nonce",url,false,false,false))
+        assertFalse(teamStatusRepairAllowed(w,"nonce","nonce",url,true,true,false))
+        assertFalse(teamStatusRepairAllowed(w,"nonce","nonce",url,true,false,true))
+        assertTrue(teamContextCheckpoint(w,"").contains("checkpoint"))
+        assertFalse(teamReplyCheckpoint("result\n[FB_TEAM:$key:DONE:{}]").contains(key))
+        assertTrue(AgentTeamProtocol.prompt(key,a).contains("BLOCKED:"))
+        assertTrue(AgentTeamProtocol.prompt(key).contains("## Koordinatör"))
+    }
     @Test fun parallelAndSequentialDependenciesAreDistinct(){
         val assignments=plan("""{"agents":[{"id":"A1","role":"Code","task":"Change code","after":[]},{"id":"A2","role":"Research","task":"Read specs","after":[]},{"id":"A3","role":"Review","task":"Review both","after":["A1","A2"]}]}""")!!
         var team=AgentTeam("root","chat","project",1000,assignments.map{AgentWorker(it)})

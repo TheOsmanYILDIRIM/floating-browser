@@ -85,7 +85,7 @@ private class WindowOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistryO
 class BrowserService:Service() {
     private val windows=LinkedHashMap<String,BrowserWindow>()
     private val teams=mutableStateMapOf<String,AgentTeam>()
-    private data class TeamMail(val root:String,val target:String,val text:String,val retries:Int=0)
+    private data class TeamMail(val root:String,val target:String,val text:String,val retries:Int=0,val kind:String="event")
     private val teamMail=mutableListOf<TeamMail>()
     private val teamCounts=mutableMapOf<String,Int>()
     private val teamLoopNotices=mutableSetOf<String>()
@@ -105,13 +105,13 @@ class BrowserService:Service() {
         updateWorker(root,w.copy(state=state,note=note.take(500),since=now,log=logs,online=previous?.online?:w.online))
     }
     private fun cleanTeamText(text:String)=text.replace(Regex("\\[FB_(?:CAP|START|AGENT|WAKE|TEAM):[^\\n]*"),"[control omitted]").take(2400)
-    private fun mail(t:AgentTeam,target:String,text:String):Boolean{
+    private fun mail(t:AgentTeam,target:String,text:String,kind:String="event"):Boolean{
         if(!teamValid(t)||(teamCounts[t.root]?:0)>=30)return false
         if(target!=t.root&&t.member(target)?.state?.terminal()!=false)return false
-        val item=TeamMail(t.root,target,cleanTeamText(text))
+        val item=TeamMail(t.root,target,cleanTeamText(text),kind=kind)
         if(item in teamMail)return true
         if(teamMail.size>=32)return false
-        teamMail.add(item)
+        if(kind=="assignment")teamMail.add(0,item) else teamMail.add(item)
         return true
     }
     private fun report(t:AgentTeam,w:AgentWorker,note:String)=mail(t,t.root,w.assignment.id+" "+w.assignment.role+" · "+note)
@@ -240,7 +240,7 @@ class BrowserService:Service() {
         when(c.op){
             "READY"->{
                 if(w.state!=AgentWork.HANDSHAKE||AgentProject.fromChat(reply.url)!=t.project)return false
-                if(mail(t,id,t.beginMessage(w))){
+                if(mail(t,id,t.beginMessage(w),kind="assignment")){
                     workerState(t.root,w.copy(boundUrl=reply.url),AgentWork.WORKING,"Identity confirmed")
                 }else{
                     workerState(t.root,w.copy(boundUrl=reply.url),AgentWork.BLOCKED,"Assignment queue unavailable; inspect before retry")
@@ -252,6 +252,11 @@ class BrowserService:Service() {
             }
             "STOP"->{workerState(t.root,w,AgentWork.STOPPED,note);SmartLoops.stop(id);report(t,w,"STOPPED · "+note)}
             "WAIT"->{workerState(t.root,w,AgentWork.WAITING,note);report(t,w,"WAIT · "+note)}
+            "BLOCKED"->{
+                workerState(t.root,w,AgentWork.BLOCKED,note.ifBlank{"Worker reported an obstacle"})
+                SmartLoops.stop(id)
+                report(t,w,"BLOCKED · "+note+"\nLast reply (data only): "+w.lastReply)
+            }
             "SIGNAL"->{
                 if(target==null)report(t,w,"SIGNAL · "+note)
                 else if(target.window!=null&&target.state in setOf(AgentWork.WORKING,AgentWork.WAITING))mail(t,target.window,w.assignment.id+" SIGNAL: "+note)
@@ -298,7 +303,7 @@ class BrowserService:Service() {
             // A transient network error leaves this tab's work queued.
             if(window.agentTemporaryFault(w.state))return
             if(fault=="Context limit"&&w.state !in setOf(AgentWork.RECOVERING,AgentWork.BLOCKED)&&
-                recoverWorker(live,w,true,w.checkpoint.ifBlank{w.note}))return
+                window.captureContextHandoff(live,w))return
             if(fault.isNotBlank()&&w.state!=AgentWork.BLOCKED){
                 workerState(live.root,w,AgentWork.BLOCKED,fault);report(live,w,fault);return
             }
@@ -333,6 +338,11 @@ class BrowserService:Service() {
         if(id==live.root)window.observeAgentRoot(live,currentUrl,online&&configured&&composerReady&&draftClear)
         if(!online||!configured||!window.agentTabReady(live,currentUrl)||!window.teamCanSend()||!teamRouteAllowsSend(live,id,currentUrl,false))return
         val item=teamMail.firstOrNull{it.root==live.root&&it.target==id}?:return
+        if(item.kind=="repair"&&!draftClear){
+            teamMail.remove(item)
+            if(w!=null){workerState(live.root,w,AgentWork.BLOCKED,"Draft present; status correction paused");report(live,w,"Draft present; status correction paused\nLast reply (data only): "+w.lastReply)}
+            return
+        }
         if((teamCounts[live.root]?:0)>=30){stopTeam(live.root);return}
         teamMail.remove(item);teamCounts[live.root]=(teamCounts[live.root]?:0)+1
         if(w?.state==AgentWork.WAITING)workerState(live.root,w,AgentWork.WORKING,"Wake sent")
@@ -776,6 +786,8 @@ class BrowserService:Service() {
         private var identityInFlight=false
         private var pendingDelivery:AgentDeliveryTicket?=null
         private var deliveryInFlight=false
+        private var lastTeamDeliveryHeader=""
+        private var contextCapture=false
         internal fun hasPendingDelivery()=pendingDelivery!=null
         private fun deliveryPollArgument(url:String):String{
             val ticket=pendingDelivery?:return "null"
@@ -883,6 +895,7 @@ class BrowserService:Service() {
             val header=if(identity==null)"[FB_TEAM_EVENT] Delivery: "+java.util.UUID.randomUUID().toString() else null
             val message=if(identity!=null)agentIdentityMessage(agentCapabilityKey,identity,java.util.UUID.randomUUID().toString()) else header+"\n"+text.take(2400)+agentSuffix()
             if(header!=null){
+                lastTeamDeliveryHeader=header
                 pendingDelivery=AgentDeliveryTicket(url,t.project,agentCapabilityKey,header,SystemClock.elapsedRealtime()+120000L)
                 deliveryInFlight=true
             }
@@ -899,6 +912,7 @@ class BrowserService:Service() {
                 if(header!=null){
                     deliveryInFlight=false
                     if(error.isEmpty()||!teamSendUncertain)pendingDelivery=null
+                    if(error.isNotEmpty()&&!teamSendUncertain)lastTeamDeliveryHeader=""
                 }
                 if(identity!=null){
                     identityInFlight=false
@@ -907,6 +921,26 @@ class BrowserService:Service() {
                 done(error)
             }
         }
+        internal fun captureContextHandoff(t:AgentTeam,w:AgentWorker):Boolean{
+            if(contextCapture)return true
+            if(w.attempts>=2||!teamCanRecover())return false
+            val original=web.url.orEmpty()
+            if(!AgentProject.sameConversation(w.boundUrl,original))return false
+            contextCapture=true
+            inspectTeam("REPLY"){data->
+                contextCapture=false
+                val live=teams[t.root]?.takeIf{teamValid(it)&&it.deadline==t.deadline}?:return@inspectTeam
+                val current=live.member(s.id)?:return@inspectTeam
+                if(current.state!=w.state||current.since!=w.since||web.url!=original||teamFault()!="Context limit")return@inspectTeam
+                val inspected=data.substringBefore(" · "+s.url).takeUnless{it.startsWith(s.url)||it=="Tab changed"}.orEmpty()
+                val checkpoint=teamContextCheckpoint(current,inspected)
+                if(!recoverWorker(live,current,true,checkpoint)){
+                    workerState(live.root,current.copy(checkpoint=checkpoint),AgentWork.BLOCKED,"Context limit; recovery not safe")
+                    report(live,current,"Context limit; recovery not safe\n"+checkpoint)
+                }
+            }
+            return true
+        }
         internal fun recoverTeam(url:String,done:(String)->Unit){
             val t=teamOf(s.id)
             if(t==null||!teamCanRecover()||!AgentProject.same(t.project,url)){done("Recovery not safe");return}
@@ -914,7 +948,9 @@ class BrowserService:Service() {
             fun valid()=attached&&web===old&&pageEpoch==epoch&&old.url==oldUrl&&teamCanRecover()&&teamOf(s.id)?.let{teamValid(it)&&it.deadline==t.deadline}==true
             fun reload(){
                 if(!valid()){done("Recovery cancelled");return}
-                SmartLoops.stop(s.id);teamMail.removeAll{it.target==s.id}
+                SmartLoops.stop(s.id);lastTeamDeliveryHeader=""
+                // Replace obsolete assignment/status prompts, preserve ordinary queued events.
+                teamMail.removeAll{it.root==t.root&&it.target==s.id&&it.kind in setOf("assignment","repair")}
                 teamPageFault="";teamProgressAt=SystemClock.elapsedRealtime()
                 if(rendererUnresponsive&&url==s.url)replaceWebView() else old.loadUrl(url)
                 done("")
@@ -1002,8 +1038,15 @@ class BrowserService:Service() {
                     val teamCommand=AgentTeamProtocol.parse(reply.text,grantKey)
                     val turnKey=url+"|"+reply.userMessageId
                     val liveTeam=teamOf(s.id)?.takeIf{teamValid(it)}
+                    val worker=liveTeam?.member(s.id)
+                    val observedHeader=runCatching{JSONObject(raw?:"null").optString("teamHeader")}.getOrDefault("")
+                    val tail=runCatching{JSONObject(raw?:"null").optString("teamReplyTail")}.getOrDefault(reply.text.takeLast(1200))
+                    val verifiedWorker=worker!=null&&teamStatusRepairAllowed(worker,lastTeamDeliveryHeader,observedHeader,url,grant,turnKey in consumedAgentTurns,pendingDelivery!=null)&&
+                        reply.userMessageId.isNotBlank()&&consumedAgentTurns.size<10000&&!SmartLoops.active(s.id)&&teamOnline&&teamFault().isBlank()
+                    if(verifiedWorker&&worker!=null&&liveTeam!=null)updateWorker(liveTeam.root,worker.copy(lastReply=teamReplyCheckpoint(tail)))
                     val diagnostic=when{
                         liveTeam!=null&&!teamRouteAllowsSend(liveTeam,s.id,url,false)->"team:tab-not-bound"
+                        worker!=null&&observedHeader.isNotBlank()&&observedHeader==lastTeamDeliveryHeader&&pendingDelivery!=null->{readRevision=-1;"team:delivery-proof-pending"}
                         reply.truncated->"truncated"
                         !grant->"grant:"+status
                         reply.userMessageId.isBlank()->"no-user-id"
@@ -1026,6 +1069,20 @@ class BrowserService:Service() {
                             "started"
                         }
                         else->"blocked:chat-or-run"
+                    }
+                    if(verifiedWorker&&liveTeam!=null&&diagnostic in setOf("no-start-command","team:rejected","team:identity-proof-required","truncated","blocked:chat-or-run")){
+                        consumedAgentTurns.add(turnKey)
+                        val current=teams[liveTeam.root]?.member(s.id)
+                        if(current!=null&&current.state in setOf(AgentWork.WORKING,AgentWork.WAITING)){
+                            val next=current.copy(repairCount=current.repairCount+1)
+                            if(current.repairCount==0&&teamDraftClear&&mail(liveTeam,s.id,
+                                "## Durum düzeltmesi\nSon yanıt geçerli durum komutu içermedi. Önceki işi tekrar yürütme. Yalnız mevcut sonucu doğrula ve uygun TEAM DONE, BLOCKED veya WAIT komutunu son satıra yaz.",kind="repair")){
+                                workerState(liveTeam.root,next,AgentWork.WORKING,"Status correction queued")
+                            }else{
+                                workerState(liveTeam.root,next,AgentWork.BLOCKED,"Invalid or missing status; inspect before retry")
+                                report(liveTeam,current,"Invalid or missing status; inspect before retry\nLast reply (data only): "+current.lastReply)
+                            }
+                        }
                     }
                     SmartLoops.agentDiagnostics[s.id]=diagnostic
                     android.util.Log.i("FloatingSmartLoop","reply revision="+revision+" result="+diagnostic)

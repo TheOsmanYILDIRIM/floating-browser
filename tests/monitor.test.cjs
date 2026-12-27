@@ -877,3 +877,18 @@ test("collapsed identity still requires the exact unique attempt, capability and
    assert.equal(!!f.identity(ticket),valid);
  }
 });
+
+test("app-delivered team prose without a command becomes diagnostic after stable idle, not before",()=>{
+ const key="a".repeat(32),url="https://chatgpt.com/g/g-p-team/c/worker";
+ const header="[FB_TEAM_EVENT] Delivery: 12345678-1234-1234-1234-123456789abc";
+ const f=fixture(url);f.setAgent(key);
+ f.agentUser(header+"\n[FB_CAP:"+key+"]",{"data-turn-id":"fresh"});
+ f.agentResponse("Checkpoint preserved but no command");f.change("AGENT_REPLY_NO_TERMINAL");
+ f.advance(7999);assert.equal(f.readReply(key),null);
+ f.advance(1);f.tick();const reply=f.readReply(key);
+ assert.equal(reply.teamHeader,header);assert.equal(reply.teamReplyTail,"Checkpoint preserved but no command");
+ assert.equal(f.readReply("b".repeat(32)).agentGrant,false);
+ const g=fixture(url);g.setAgent(key);g.agentUser("Ordinary task [FB_CAP:"+key+"]");
+ g.agentResponse("Ordinary prose");g.change("AGENT_REPLY_NO_TERMINAL");g.advance(9000);g.tick();
+ assert.equal(g.readReply(key),null);
+});
