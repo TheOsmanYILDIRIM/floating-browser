@@ -7,6 +7,27 @@ class SmartAgentsTest {
     private val key="0123456789abcdef0123456789abcdef"
     private fun parse(op:String,payload:String="{}")=AgentTeamProtocol.parse("[FB_TEAM:$key:$op:$payload]",key)
     private fun plan(payload:String)=parse("PLAN",payload)?.let{AgentTeamProtocol.plan(it)}
+    @Test fun historyChangesRequireOwnedConversationAndRetainedResults(){
+        val project="https://chatgpt.com/g/g-p-test/project"
+        val url=project.removeSuffix("/project")+"/c/worker"
+        val root=project.removeSuffix("/project")+"/c/root"
+        val a=AgentAssignment("A1","Test","Verify","",emptySet())
+        val w=AgentWorker(a,"child",AgentWork.DONE,note="Result retained",boundUrl=url,ownedUrl=url)
+        val t=AgentTeam("root",root,project,1000,listOf(w))
+        val del=parse("DELETE","""{"id":"A1","confirm":"delete"}""")!!
+        val rename=parse("RENAME","""{"id":"A1","title":"Görev adı"}""")!!
+        assertTrue(t.allows("root",root,del))
+        assertFalse(t.allows("child",url,del))
+        assertFalse(t.replace(w.copy(ownedUrl="")).allows("root",root,del))
+        assertFalse(t.replace(w.copy(boundUrl=root,ownedUrl=root)).allows("root",root,del))
+        assertFalse(t.replace(w.copy(note="")).allows("root",root,del))
+        assertFalse(t.replace(w.copy(state=AgentWork.WORKING)).allows("root",root,del))
+        assertFalse(t.allows("root",root,parse("DELETE","""{"id":"A1"}""")!!))
+        val dependent=AgentWorker(a.copy(id="A2",after=setOf("A1")),state=AgentWork.QUEUED)
+        assertFalse(t.copy(workers=listOf(w,dependent)).allows("root",root,del))
+        assertTrue(t.replace(w.copy(state=AgentWork.WORKING)).allows("root",root,rename))
+        assertFalse(t.allows("root",root,rename))
+    }
     @Test fun projectScopeNeverAcceptsDifferentOrUnverifiedHosts(){
         val project="https://chatgpt.com/g/g-p-one/project"
         assertEquals(project,AgentProject.fromChat("https://chatgpt.com/g/g-p-one/c/abc"))

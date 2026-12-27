@@ -111,6 +111,24 @@ class SmartLoopTest{
         assertEquals(LoopStatus.DONE,loopDecision(sent,23000,Phase.READY,reply(2,"[FB_AGENT:"+k+":1:DONE]")).run.status)
         assertEquals(LoopStatus.PAUSED,loopDecision(sent,23000,Phase.ACTION,null).run.status)
     }
+    @Test fun protocolPauseCanResumeOnlyOnNewGrantedUserTurnWithoutResettingBudget(){
+        val k="0123456789abcdef0123456789abcdef"
+        val r=run().copy(agentKey=k,count=1,seen=1,sent=1,deadline=120000)
+        val bad=reply(2,"No command").copy(userMessageId="old")
+        val paused=loopDecision(r,1000,Phase.READY,bad).run
+        assertTrue(paused.protocolPaused())
+        assertEquals(k,AgentLoopProtocol.commandKey("other",paused))
+        assertTrue(AgentLoopProtocol.activeHook(paused,1000)!!.contains("[FB_AGENT:"+k+":1:WAKE:N]"))
+        val wake=reply(3,"[FB_AGENT:"+k+":1:WAKE:10]").copy(userMessageId="new")
+        assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake).run)
+        assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake.copy(userMessageId="old"),true).run)
+        val resumed=loopDecision(paused,2000,Phase.READY,wake,true)
+        assertFalse(resumed.send);assertEquals(LoopStatus.RUNNING,resumed.run.status)
+        assertEquals(1,resumed.run.count);assertEquals(120000L,resumed.run.deadline);assertEquals(12000L,resumed.run.due)
+        val manual=paused.copy(note="Paused by user")
+        assertEquals(manual,loopDecision(manual,2000,Phase.READY,wake,true).run)
+        assertEquals(LoopStatus.STOPPED,loopDecision(paused,120000,Phase.READY,wake,true).run.status)
+    }
     @Test fun needUserResumesSameKeyAndStepOnlyWithNewAnswer(){
         val k="0123456789abcdef0123456789abcdef"
         val r=run().copy(agentKey=k,count=1,seen=1,sent=1,deadline=120000)

@@ -42,7 +42,7 @@ internal val agentReasoningLevels=setOf("inherit","instant","medium","high","ext
 internal enum class AgentWork { QUEUED, OPENING, HANDSHAKE, WORKING, WAITING, RECOVERING, BLOCKED, DONE, STOPPED }
 internal fun AgentWork.terminal()=this==AgentWork.DONE||this==AgentWork.STOPPED
 internal data class AgentWorker(val assignment:AgentAssignment,val window:String?=null,val state:AgentWork=AgentWork.QUEUED,
-    val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true,val log:List<String> = emptyList(),val fresh:Boolean=false,val bootRetries:Int=0,val boundUrl:String="",val repairCount:Int=0,val lastReply:String="",val reasoningNotice:Boolean=false)
+    val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true,val log:List<String> = emptyList(),val fresh:Boolean=false,val bootRetries:Int=0,val boundUrl:String="",val repairCount:Int=0,val lastReply:String="",val reasoningNotice:Boolean=false,val ownedUrl:String="")
 internal data class AgentTeam(val root:String,val rootUrl:String,val project:String,val deadline:Long,val workers:List<AgentWorker>,val closed:Boolean=false,val completionQueued:Boolean=false,val startedAt:Long=0L){
     fun worker(id:String)=workers.firstOrNull{it.assignment.id==id}
     fun member(window:String)=workers.firstOrNull{it.window==window}
@@ -71,6 +71,17 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
     }
     fun active(now:Long,enabled:Boolean,currentRootUrl:String?)= !closed&&enabled&&now<deadline&&currentRootUrl==rootUrl
     fun canDeliver(window:String)=window==root||member(window)?.let{it.online&&it.state in setOf(AgentWork.WORKING,AgentWork.WAITING)}==true
+    fun historyAllowed(w:AgentWorker,c:AgentTeamProtocol.Command):Boolean{
+        if(w.window==null||w.ownedUrl.isBlank()||!AgentProject.sameConversation(w.ownedUrl,w.boundUrl)||
+            AgentProject.fromChat(w.boundUrl)!=project||AgentProject.sameConversation(w.boundUrl,rootUrl)||
+            workers.any{it.assignment.id!=w.assignment.id&&AgentProject.sameConversation(it.boundUrl,w.boundUrl)})return false
+        return when(c.op){
+            "DELETE"->c.data.length()==2&&c.data.opt("confirm")=="delete"&&w.state==AgentWork.DONE&&w.note.isNotBlank()&&
+                workers.none{w.assignment.id in it.assignment.after&&it.state!=AgentWork.DONE}
+            "RENAME"->c.data.length()==2&&w.state in setOf(AgentWork.WORKING,AgentWork.WAITING,AgentWork.BLOCKED)&&AgentTeamProtocol.title(c)!=null
+            else->false
+        }
+    }
     fun allows(sender:String,url:String,c:AgentTeamProtocol.Command):Boolean{
         if(closed||c.op=="PLAN")return false
         val targetId=c.data.optString("id")
@@ -84,6 +95,7 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
                 "WAKE","SIGNAL"->target?.state in setOf(AgentWork.WORKING,AgentWork.WAITING)
                 "INSPECT"->target!=null
                 "CLOSE"->if(target==null)c.data.length()==0&&workers.any{it.state==AgentWork.DONE&&it.window!=null} else target.state==AgentWork.DONE&&target.window!=null
+                "DELETE","RENAME"->target!=null&&historyAllowed(target,c)
                 "REASON"->target?.let{it.window!=null&&(it.state in setOf(AgentWork.WORKING,AgentWork.WAITING)||it.state==AgentWork.BLOCKED&&it.note.startsWith("Reasoning:"))}==true&&AgentTeamProtocol.reasoning(c)!=null
                 "RECOVER","HANDOFF"->target!=null&&target.state!=AgentWork.QUEUED&&!target.state.terminal()&&target.attempts<2
                 else->false
@@ -204,7 +216,7 @@ internal data class AgentDeliveryTicket(val source:String,val project:String,val
 internal object AgentTeamProtocol {
     private val keyPattern=Regex("[a-f0-9]{32}")
     private val aliases=setOf("A1","A2","A3")
-    private val ops=setOf("PLAN","READY","WAKE","SIGNAL","WAIT","DONE","STOP","BLOCKED","INSPECT","RECOVER","HANDOFF","CLOSE","REASON")
+    private val ops=setOf("PLAN","READY","WAKE","SIGNAL","WAIT","DONE","STOP","BLOCKED","INSPECT","RECOVER","HANDOFF","CLOSE","REASON","DELETE","RENAME")
     data class Command(val op:String,val data:JSONObject)
     fun parse(text:String,key:String):Command?{
         if(!keyPattern.matches(key))return null
@@ -259,6 +271,7 @@ internal object AgentTeamProtocol {
         }.getOrNull()
     }
     fun target(c:Command)=c.data.optString("id").takeIf{it in aliases}
+    fun title(c:Command)=(c.data.opt("title") as? String)?.takeIf{it==it.trim()&&it.length in 1..80&&it.none{ch->ch.isISOControl()}&& !it.contains("[FB_")}
     fun reasoning(c:Command)=(c.data.opt("level") as? String)?.takeIf{it in agentReasoningLevels}
     fun note(c:Command)=c.data.optString("note").take(500)
     fun prompt(key:String,worker:AgentAssignment?=null):String{
@@ -284,6 +297,8 @@ ${prefix}WAKE:{"id":"A1","note":"hatırlatma"}] — yalnız gerekli olduğunda; 
 ${prefix}STOP:{"id":"A1"}] — ajanı durdur; boş nesne tüm takımı durdurur.
 ${prefix}REASON:{"id":"A1","level":"high"}] — sonraki gönderimden önce düzeyi değiştir.
 ${prefix}CLOSE:{"id":"A1"}] — yalnız DONE, artık gerekmeyen sekmeyi kapat; boş nesne tüm DONE sekmeleri. Sonuçlar ve sohbet geçmişi korunur.
+${prefix}RENAME:{"id":"A1","title":"Görev adı"}] — yalnız doğrulanmış aktif ajan sohbeti.
+${prefix}DELETE:{"id":"A1","confirm":"delete"}] — kullanıcı bu kapsamda silmeye izin verdiyse, yalnız sonucu kaydedilmiş ve bağımlılığı kalmamış, uygulamanın oluşturduğu DONE sohbetini kalıcı sil; CLOSE öncesinde uygula. Ana sohbeti, eski kullanıcı sohbetlerini veya gerekli bilgileri silme. Silme doğrulanamazsa tekrar deneme.
 ${prefix}DONE:{}] — yalnız tüm görevler doğrulanarak tamamlandıysa."""
         }else{
             """## Kimlik

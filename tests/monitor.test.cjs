@@ -947,3 +947,85 @@ test("localized composer effort control wins over unrelated global model picker"
  ambiguous=true;assert.equal(reason("high","ambiguous"),"AMBIGUOUS_EFFORT_CONTROL");assert.equal(globalClicks,0);
  ambiguous=false;missing=true;assert.equal(reason("high","fallback"),"OPENED");assert.equal(globalClicks,1);
 });
+
+test("history operations refuse missing bound row and never click unrelated UI",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker",project="https://chatgpt.com/g/g-p-test/project";
+ const loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"},w={};w.top=w;
+ let clicks=0,rows=[];
+ const visible=()=>[{}],editor={getClientRects:visible,innerText:"",getAttribute:()=>null,closest:()=>({querySelector:()=>null})};
+ const unrelated={getClientRects:visible,href:project.replace("/project","/c/root"),innerText:"Root",click(){clicks++}};
+ const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
+   if(s.includes("stop-button"))return [];
+   if(s.includes("prompt-textarea"))return [editor];
+   if(s.startsWith("nav a[href]"))return rows;
+   return [];
+ }};
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{}});
+ const del=()=>w.__floatingAgentHistory(url,project,"DELETE","","one");
+ assert.equal(del(),"HISTORY_ROW_UNAVAILABLE");
+ rows=[unrelated];assert.equal(del(),"HISTORY_ROW_UNAVAILABLE");assert.equal(clicks,0);
+ loc.href=unrelated.href;assert.equal(del(),"UNSAFE");assert.equal(clicks,0);
+});
+
+test("history delete verifies exact target, explicit dialog and fresh provider success",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker",project="https://chatgpt.com/g/g-p-test/project";
+ const loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"},w={};w.top=w;
+ let open=false,dialogOpen=false,removed=false,notice=false,wrong=false,clicks=0;
+ const visible=()=>[{}],editor={getClientRects:visible,innerText:"",getAttribute:()=>null,closest:()=>({querySelector:()=>null})};
+ const list={getClientRects:visible,isConnected:true};
+ const trigger={getClientRects:visible,getAttribute:k=>k==="aria-expanded"?String(open):null,click(){open=true}};
+ const row={querySelectorAll:s=>s==='a[href]'?[link]:[trigger]};
+ const link={getClientRects:visible,href:url,innerText:"Worker title",closest:s=>s==="nav,aside"?list:row};
+ const rootLink={getClientRects:visible,href:project.replace("/project","/c/root"),innerText:"Root"};
+ const option={getClientRects:visible,innerText:"Delete",getAttribute:()=>null,click(){open=false;dialogOpen=true}};
+ const menu={getClientRects:visible,querySelectorAll:()=>[option]};
+ const exact={getClientRects:visible,get innerText(){return wrong?"Root":"Worker title"}};
+ const confirm={getClientRects:visible,innerText:"Delete",getAttribute:()=>null,click(){clicks++;removed=true;dialogOpen=false;loc.href=project}};
+ const dialog={getClientRects:visible,get innerText(){return 'Delete "'+exact.innerText+'"'},querySelectorAll:s=>s==="button"?[confirm]:[exact]};
+ const toast={getClientRects:visible,innerText:"Conversation deleted"};
+ const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
+   if(s.includes("stop-button"))return [];
+   if(s.includes("prompt-textarea"))return [editor];
+   if(s.startsWith("nav a[href]"))return removed?[rootLink]:[link,rootLink];
+   if(s==='[role="menu"]')return open?[menu]:[];
+   if(s==='[role="dialog"]')return dialogOpen?[dialog]:[];
+   if(s.startsWith('[role="status"]'))return notice?[toast]:[];
+   if(s==='[role="dialog"],[role="menu"],[role="listbox"]')return [];
+   return [];
+ }};
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{}});
+ const del=()=>w.__floatingAgentHistory(url,project,"DELETE","","one");
+ assert.equal(del(),"OPENED");assert.equal(del(),"OPENED");
+ wrong=true;assert.equal(del(),"DELETE_CONFIRMATION_UNVERIFIED");assert.equal(clicks,0);
+ wrong=false;assert.equal(del(),"COMMITTED");assert.equal(clicks,1);
+ assert.equal(del(),"WAITING");notice=true;assert.equal(del(),"DELETED");assert.equal(clicks,1);
+});
+test("history rename verifies existing title and saves exact replacement",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker",project="https://chatgpt.com/g/g-p-test/project";
+ const loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"},w={};w.top=w;
+ let open=false,dialogOpen=false,current="Worker title",saves=0;
+ const visible=()=>[{}],editor={getClientRects:visible,innerText:"",getAttribute:()=>null,closest:()=>({querySelector:()=>null})};
+ const list={getClientRects:visible,isConnected:true};
+ const trigger={getClientRects:visible,getAttribute:k=>k==="aria-expanded"?String(open):null,click(){open=true}};
+ const row={querySelectorAll:s=>s==='a[href]'?[link]:[trigger]};
+ const link={getClientRects:visible,href:url,get innerText(){return current},closest:s=>s==="nav,aside"?list:row};
+ class Input{constructor(){this.val=current}get value(){return this.val}set value(x){this.val=x}getClientRects(){return visible()}getAttribute(){return null}dispatchEvent(){}}
+ const input=new Input();
+ const option={getClientRects:visible,innerText:"Rename",getAttribute:()=>null,click(){open=false;dialogOpen=true}};
+ const menu={getClientRects:visible,querySelectorAll:()=>[option]};
+ const save={getClientRects:visible,innerText:"Save",getAttribute:()=>null,click(){saves++;current=input.value;dialogOpen=false}};
+ const dialog={getClientRects:visible,innerText:"Rename",querySelectorAll:s=>s==="button"?[save]:[input]};
+ const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
+   if(s.includes("stop-button"))return [];
+   if(s.includes("prompt-textarea"))return [editor];
+   if(s.startsWith("nav a[href]"))return [link];
+   if(s==='[role="menu"]')return open?[menu]:[];
+   if(s==='[role="dialog"]')return dialogOpen?[dialog]:[];
+   return [];
+ }};
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{},HTMLInputElement:Input,Event:class{}});
+ const rename=()=>w.__floatingAgentHistory(url,project,"RENAME","A1 Görev","two");
+ assert.equal(rename(),"OPENED");assert.equal(rename(),"OPENED");
+ assert.equal(rename(),"EDITED");assert.equal(rename(),"COMMITTED");
+ assert.equal(rename(),"RENAMED");assert.equal(current,"A1 Görev");assert.equal(saves,1);
+});

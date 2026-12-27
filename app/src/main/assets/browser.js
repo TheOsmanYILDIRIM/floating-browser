@@ -165,7 +165,7 @@
        const start=finalLine.match(/^\[FB_START:([a-f0-9]{32}):WAKE:([0-9]{1,4})\]$/);
        const step=finalLine.match(/^\[FB_AGENT:([a-f0-9]{32}):[0-9]{1,3}:(?:WAKE:([0-9]{1,4})|DONE|STOP|NEED_USER)\]$/);
        const matched=start||step;
-       const team=finalLine.match(/^\[FB_TEAM:([a-f0-9]{32}):(PLAN|READY|WAKE|SIGNAL|WAIT|DONE|STOP|BLOCKED|INSPECT|RECOVER|HANDOFF|CLOSE|REASON):(\{.{0,3400}\})\]$/);
+       const team=finalLine.match(/^\[FB_TEAM:([a-f0-9]{32}):(PLAN|READY|WAKE|SIGNAL|WAIT|DONE|STOP|BLOCKED|INSPECT|RECOVER|HANDOFF|CLOSE|REASON|DELETE|RENAME):(\{.{0,3400}\})\]$/);
        const command=!!matched&&matched[1]===agentKey&&(!matched[2]||Number(matched[2])>=10&&Number(matched[2])<=3600)||!!team&&team[1]===agentKey;
        // Missing status is diagnostic only; native also checks the exact delivery nonce.
        const delivered=!!ev.grant&&!!ev.teamHeader&&/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href));
@@ -271,7 +271,7 @@
      if(!text)return null;
      const user=latestUser(),grant=agentEvidence(agentKey);
      const userMessageId=String(user?.getAttribute?.("data-message-id")||grant.id||"").slice(0,128);
-     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentGrantStatus:grant.kind,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200)};
+     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200)};
    };
    window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
      scan();
@@ -354,6 +354,80 @@
      if(selected){a.verified=true;trigger.click();return "CLOSING";}
      if(a.clicked){trigger.click();reasonAction=null;return "NOT_VERIFIED";}
      a.clicked=true;option.click();return "SELECTED";
+   };
+   // History operations use the provider's visible menu only. No private API,
+   // no generic delete buttons, no retry after a destructive click.
+   let historyAction=null;
+   const historyText=e=>(e?.innerText||e?.textContent||"").trim();
+   const historyLabel=(e,labels)=>[e?.getAttribute?.("aria-label"),historyText(e)].some(v=>typeof v==="string"&&labels.includes(v.trim().toLocaleLowerCase("en-US")));
+   const historyLinks=()=>all('nav a[href],aside a[href],a[data-testid^="history-item"],[data-testid="history-item"] a[href],[data-testid="conversation-item"] a[href]');
+   const deletedNotices=()=>all('[role="status"],[role="alert"],[data-sonner-toast]').filter(e=>/^(chat deleted|conversation deleted|sohbet silindi|konuşma silindi|sohbetiniz silindi)[.!]?$/i.test(historyText(e)));
+   const historyMatches=(expected)=>{
+     const path=route(expected),id=path.split("/").pop();
+     return [...new Set(historyLinks())].filter(e=>typeof e.href==="string"&&e.href.startsWith(location.origin+"/")&&[path,"/c/"+id].includes(route(e.href)));
+   };
+   window.__floatingAgentHistory=(expected,project,op,title,token)=>{
+     if(!["DELETE","RENAME"].includes(op)||typeof token!=="string"||!token||
+        !/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(expected))||
+        !expected.startsWith(location.origin+"/")||project!==location.origin+route(expected).replace(/\/c\/[^/]+$/,"/project")||
+        op==="RENAME"&&(typeof title!=="string"||!title.trim()||title.length>80))return "UNSAFE";
+     const here=location.href,matched=historyMatches(expected);
+     let h=historyAction;
+     if(h&&h.token===token&&h.stage==="committed"){
+       if(op==="RENAME"&&here===expected&&matched.length===1&&historyText(matched[0])===title){historyAction=null;return "RENAMED";}
+       if(op==="DELETE"&&route(here)===route(project)&&matched.length===0&&deletedNotices().some(e=>!h.priorNotices.includes(e))){historyAction=null;return "DELETED";}
+       return "WAITING";
+     }
+     if(here!==expected||!["IDLE","UNKNOWN"].includes(observed().state)||agentFault()||!composer()||!agentDraftClear())return "UNSAFE";
+     if(matched.length!==1)return "HISTORY_ROW_UNAVAILABLE";
+     const link=matched[0];
+     if(!h||h.token!==token){
+       if(op==="RENAME"&&historyText(link)===title)return "RENAMED";
+       if(all('[role="dialog"],[role="menu"],[role="listbox"]').length)return "UNSAFE";
+       const row=link.closest?.('li,[data-testid="history-item"],[data-testid="conversation-item"]')||link.parentElement;
+       const list=link.closest?.('nav,aside');
+       const buttons=Array.from(row?.querySelectorAll?.('button[aria-haspopup="menu"],button[data-testid="history-item-options"],button[data-testid="conversation-options"]')||[]).filter(effortEnabled);
+       if(!row||!list||buttons.length!==1||Array.from(row.querySelectorAll('a[href]')).filter(visible).length!==1||!historyText(link))return "HISTORY_CONTROL_UNAVAILABLE";
+       const trigger=buttons[0];
+       h=historyAction={token,op,expected,title,oldTitle:historyText(link),trigger,list,stage:"menu"};
+       trigger.click();return "OPENED";
+     }
+     if(h.expected!==expected||h.op!==op||h.title!==title||historyText(link)!==h.oldTitle)return "UNSAFE";
+     if(h.stage==="menu"){
+       const menus=all('[role="menu"]'),controlled=h.trigger.getAttribute?.("aria-controls");
+       if(!menus.length)return "WAITING";
+       if(h.trigger.getAttribute?.("aria-expanded")!=="true"||menus.length!==1||controlled&&menus[0].id!==controlled)return "UNSAFE";
+       const labels=op==="DELETE"?["delete","sil","sohbeti sil"]:["rename","yeniden adlandır","adını değiştir"];
+       const options=Array.from(menus[0].querySelectorAll('[role="menuitem"],[role="menuitemradio"]')).filter(e=>effortEnabled(e)&&historyLabel(e,labels));
+       if(options.length!==1)return "HISTORY_OPTION_UNAVAILABLE";
+       h.stage="dialog";options[0].click();return "OPENED";
+     }
+     const dialogs=all('[role="dialog"]');
+     if(!dialogs.length)return "WAITING";
+     if(dialogs.length!==1)return "UNSAFE";
+     const dialog=dialogs[0],body=historyText(dialog);
+     if(op==="DELETE"){
+       // Confirm only the exact, visible conversation title in the provider's
+       // own deletion dialog; ambiguous or generic dialogs require manual action.
+       const exact=Array.from(dialog.querySelectorAll('strong,b,[data-testid="conversation-title"]')).some(e=>visible(e)&&historyText(e)===h.oldTitle)||
+         ['"'+h.oldTitle+'"','“'+h.oldTitle+'”','«'+h.oldTitle+'»'].some(v=>body.includes(v));
+       if(!exact||!/(delete|sil)/i.test(body))return "DELETE_CONFIRMATION_UNVERIFIED";
+       const buttons=Array.from(dialog.querySelectorAll('button')).filter(e=>effortEnabled(e)&&historyLabel(e,["delete","sil","sohbeti sil"]));
+       if(buttons.length!==1)return "DELETE_CONFIRMATION_UNVERIFIED";
+       h.priorNotices=deletedNotices();h.stage="committed";buttons[0].click();return "COMMITTED";
+     }
+     const inputs=Array.from(dialog.querySelectorAll('input[type="text"],input:not([type])')).filter(e=>effortEnabled(e)&&!e.readOnly);
+     const saves=Array.from(dialog.querySelectorAll('button')).filter(e=>effortEnabled(e)&&historyLabel(e,["save","rename","kaydet","yeniden adlandır"]));
+     if(inputs.length!==1||saves.length!==1)return "RENAME_DIALOG_UNVERIFIED";
+     const input=inputs[0];
+     if(h.stage==="dialog"){
+       if(input.value!==h.oldTitle)return "RENAME_DIALOG_UNVERIFIED";
+       const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
+       if(!setter)return "RENAME_DIALOG_UNVERIFIED";
+       setter.call(input,title);input.dispatchEvent(new Event("input",{bubbles:true}));h.stage="edited";return "EDITED";
+     }
+     if(h.stage!=="edited"||input.value!==title)return "RENAME_DIALOG_UNVERIFIED";
+     h.stage="committed";saves[0].click();return "COMMITTED";
    };
    function agentFault(){
      const value=all('[role="alert"],[role="dialog"],[data-testid="conversation-error"]').map(e=>e.innerText||"").join(" ").slice(0,2000);
