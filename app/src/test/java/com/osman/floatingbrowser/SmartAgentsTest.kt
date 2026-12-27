@@ -248,6 +248,17 @@ class SmartAgentsTest {
         assertTrue(stopped.completionMessage()!!.contains("not all tasks succeeded"))
         assertNull(t.replace(t.worker("A2")!!.copy(state=AgentWork.BLOCKED)).completionMessage())
     }
+    @Test fun parallelPlanAcceptsExactMarkdownGithubSelfLinksOnly(){
+        val url="https://github.com/TheOsmanYILDIRIM/TAMU-Voxel"
+        val assignments=plan("""{"agents":[{"id":"A1","role":"Android ve motor optimizasyonu","task":"Release APK hazırla","ref":"[$url]($url)","after":[],"delaySeconds":0,"reasoning":"high"},{"id":"A2","role":"GPU optimizasyonu","task":"GPU ölç","ref":"[$url]($url)","after":[],"delaySeconds":0,"reasoning":"high"},{"id":"A3","role":"CPU ve FPS takılma optimizasyonu","task":"CPU ölç","ref":"[$url]($url)","after":[],"delaySeconds":0,"reasoning":"high"}]}""")!!
+        assertEquals(3,assignments.size)
+        assertTrue(assignments.all{it.ref==url&&it.reasoning=="high"&&it.after.isEmpty()})
+        for(bad in listOf("[$url](https://evil.test/a/b)","[repository]($url)","[https://evil.test/a/b](https://evil.test/a/b)","[$url]($url) extra","[$url]($url?x=1)")){
+            assertNull(plan("""{"agents":[{"id":"A1","role":"Test","task":"x","ref":"$bad"}]}"""))
+        }
+        assertEquals(url,plan("""{"agents":[{"id":"A1","role":"Test","task":"x","ref":"$url"}]}""")!!.single().ref)
+    }
+
     @Test fun invalidPlansRejectCyclesDuplicatesAndWrongReferences(){
         assertNull(plan("""{"agents":[{"id":"A1","role":"Code","task":"x","after":["A2"]},{"id":"A2","role":"Review","task":"y","after":["A1"]}]}"""))
         assertNull(plan("""{"agents":[{"id":"A1","role":"Code","task":"x"},{"id":"A1","role":"Review","task":"y"}]}"""))
