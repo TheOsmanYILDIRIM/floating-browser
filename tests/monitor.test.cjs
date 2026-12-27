@@ -1205,3 +1205,28 @@ test("mobile Turkish generic delete dialog is bound to fresh header menu and nev
  loc.href="https://chatgpt.com/c/new";assert.equal(result(),"DELETED");
  assert.equal(confirmed,1);assert.equal(result(),"WAITING");
 });
+
+
+test("post-delete probe only accepts explicit target missing evidence, not a blank page",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker",project="https://chatgpt.com/g/g-p-test/project";
+ const loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"},w={};w.top=w;
+ let error="",present=false;
+ const msg={getClientRects:()=>[{}],getAttribute:k=>k==="data-message-author-role"?"user":null};
+ const alert={getClientRects:()=>[{}],get innerText(){return error}};
+ const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
+   if(s.startsWith('[role="alert"],[role="status"]'))return error?[alert]:[];
+   if(s==='[data-message-author-role]')return present?[msg]:[];
+   return [];
+ }};
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{}});
+ const probe=()=>w.__floatingAgentDeleteProbe(url,project);
+ assert.equal(probe(),"WAITING");
+ present=true;error="Conversation not found";assert.equal(probe(),"PRESENT");
+ present=false;error="Unable to load conversation worker";assert.equal(probe(),"WAITING");
+ error="Conversation not found";assert.equal(probe(),"MISSING");
+ loc.href="https://chatgpt.com/";assert.equal(probe(),"WAITING");
+ error="Conversation not found worker";assert.equal(probe(),"MISSING");
+ error="Conversation not found other";assert.equal(probe(),"WAITING");
+ loc.href="https://chatgpt.com/g/g-p-other/c/other";assert.equal(probe(),"UNSAFE");
+ assert.equal(w.__floatingAgentDeleteProbe("https://chatgpt.com/c/worker",project),"UNSAFE");
+});

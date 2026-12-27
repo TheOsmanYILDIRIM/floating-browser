@@ -823,6 +823,9 @@ class BrowserService:Service() {
         internal var historyBusy=false
             private set
         private var historyUncertainUrl=""
+        private var historyTouched=false
+        private var historyProbeUrl=""
+        private var historyProbeHttpStatus=0
         internal fun teamCanSend(ignoreHistory:Boolean=false)=(!historyBusy||ignoreHistory)&&attached&&!rendererUnresponsive&&!quickSending&&!nativeSending&&!nativeOpen&&nativeDraft.text.isBlank()&&
             s.phase in setOf(Phase.IDLE,Phase.READY)&&!teamSendUncertain&&!identityInFlight&&pendingIdentity==null&&!deliveryInFlight&&pendingDelivery==null&&
             (s.phase!=Phase.READY||teamObservedRevision<=0||completedReply?.revision==teamObservedRevision)&&
@@ -914,13 +917,21 @@ class BrowserService:Service() {
             val title=AgentTeamProtocol.title(c).orEmpty()
             val until=SystemClock.elapsedRealtime()+45000L
             historyBusy=true
+            historyTouched=false
+            historyProbeUrl=""
+            historyProbeHttpStatus=0
             var finished=false
             var confirmed=false
+            var confirmedAt=0L
+            var probeEpoch=-1L
+            var lastStatus="START"
             fun finish(value:String){
                 if(finished)return
                 finished=true;historyBusy=false
-                if(c.op=="DELETE"&&value in setOf("RESULT_UNVERIFIED_NO_RETRY","TIMEOUT_NO_RETRY"))historyUncertainUrl=w.boundUrl
-                done(value)
+                historyProbeUrl="";historyProbeHttpStatus=0
+                if(c.op=="DELETE"&&value !in setOf("DELETED","NOT_SAFE")&&(confirmed||value in setOf("RESULT_UNVERIFIED_NO_RETRY","TIMEOUT_NO_RETRY")))historyUncertainUrl=w.boundUrl
+                // Bounded diagnostics disclose only stages, never other chats or text.
+                done(if(c.op=="DELETE"&&value=="RESULT_UNVERIFIED_NO_RETRY")value+" (confirmed="+confirmed+", probe="+(probeEpoch>=0)+", last="+lastStatus+", landing="+AgentProject.deleteLanding(t.project,v.url.orEmpty())+")" else value)
             }
             fun valid():Boolean{
                 val live=teams[t.root]?.takeIf{teamValid(it)&&it.deadline==t.deadline}?:return false
@@ -928,7 +939,7 @@ class BrowserService:Service() {
                 val here=v.url.orEmpty()
                 val same=AgentProject.sameConversation(url,here)
                 val readOnly=confirmed&&c.op=="DELETE"
-                return attached&&web===v&&s.agentParent==t.root&&live.historyAllowed(current,c)&&
+                return attached&&web===v&&s.agentParent==t.root&&live.historyAllowed(current,c)&&!historyTouched&&
                     (same||readOnly&&AgentProject.deleteLanding(t.project,here))&&
                     windows.values.none{it!==this&&AgentProject.sameConversation(it.s.url,w.boundUrl)}&&
                     (if(readOnly) !rendererUnresponsive&&!quickSending&&!nativeSending&&!nativeOpen&&nativeDraft.text.isBlank()&&
@@ -940,14 +951,31 @@ class BrowserService:Service() {
                 if(finished)return
                 if(!valid()){finish(if(confirmed)"RESULT_UNVERIFIED_NO_RETRY" else "NOT_SAFE");return}
                 val readOnly=confirmed&&c.op=="DELETE"
-                val js=if(readOnly) "window.__floatingAgentDeleteResult?window.__floatingAgentDeleteResult("+JSONObject.quote(url)+","+JSONObject.quote(t.project)+","+JSONObject.quote(token)+"):null"
+                if(readOnly&&probeEpoch>=0){
+                    if(pageEpoch<=probeEpoch||v.progress<100){root.postDelayed({step()},350L);return}
+                    if(historyProbeHttpStatus in setOf(404,410)&&AgentProject.sameConversation(v.url.orEmpty(),url)){
+                        finish("DELETED");return
+                    }
+                }
+                if(readOnly&&probeEpoch<0&&AgentProject.deleteLanding(t.project,v.url.orEmpty())&&
+                    SystemClock.elapsedRealtime()-confirmedAt>=3500L&&v.progress>=100){
+                    // Only one GET/navigation to the original already-owned chat.
+                    // Never repeat the destructive click or interact on the landing page.
+                    probeEpoch=pageEpoch;historyProbeUrl=url;historyProbeHttpStatus=0
+                    v.loadUrl(url);root.postDelayed({step()},500L);return
+                }
+                val js=if(readOnly&&probeEpoch>=0) "window.__floatingAgentDeleteProbe?window.__floatingAgentDeleteProbe("+JSONObject.quote(url)+","+JSONObject.quote(t.project)+"):null"
+                    else if(readOnly) "window.__floatingAgentDeleteResult?window.__floatingAgentDeleteResult("+JSONObject.quote(url)+","+JSONObject.quote(t.project)+","+JSONObject.quote(token)+"):null"
                     else "window.__floatingAgentHistory?window.__floatingAgentHistory("+JSONObject.quote(url)+","+JSONObject.quote(t.project)+","+JSONObject.quote(c.op)+","+JSONObject.quote(title)+","+JSONObject.quote(token)+"):null"
                 v.evaluateJavascript(js){raw->
                     if(finished)return@evaluateJavascript
                     val status=runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull()?:"UNAVAILABLE"
-                    if(status=="COMMITTED")confirmed=true
+                    lastStatus=status
+                    if(status=="COMMITTED"){confirmed=true;confirmedAt=SystemClock.elapsedRealtime()}
                     when(status){
                         "OPENED","WAITING","EDITED","COMMITTED"->root.postDelayed({step()},if(confirmed&&c.op=="DELETE")150L else 600L)
+                        "MISSING"->finish(if(readOnly&&probeEpoch>=0&&pageEpoch>probeEpoch&&valid())"DELETED" else "RESULT_UNVERIFIED_NO_RETRY")
+                        "PRESENT"->finish("RESULT_UNVERIFIED_NO_RETRY")
                         "DELETED","RENAMED"->finish(if(valid())status else "RESULT_UNVERIFIED_NO_RETRY")
                         "UNAVAILABLE"->if(readOnly)root.postDelayed({step()},250L) else finish(if(c.op=="DELETE")"RESULT_UNVERIFIED_NO_RETRY" else status)
                         else->finish(if(confirmed)"RESULT_UNVERIFIED_NO_RETRY" else status)
@@ -2153,6 +2181,13 @@ class BrowserService:Service() {
                         if(supportedBridge(Uri.parse(url)))view.evaluateJavascript(script){if(view===web&&view.url==url)syncPromptHook(true)}
                     };CookieManager.getInstance().flush()
                 }
+                override fun onReceivedHttpError(view:WebView,request:WebResourceRequest,errorResponse:WebResourceResponse){
+                    super.onReceivedHttpError(view,request,errorResponse)
+                    if(view===web&&historyBusy&&historyProbeUrl.isNotBlank()&&request.isForMainFrame&&
+                        request.method=="GET"&&AgentProject.sameConversation(request.url.toString(),historyProbeUrl)){
+                        historyProbeHttpStatus=errorResponse.statusCode
+                    }
+                }
                 override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){
                     if(view===web&&request.isForMainFrame){s.phase=Phase.ERROR;s.error=error.description.toString()}
                 }
@@ -2232,7 +2267,7 @@ class BrowserService:Service() {
                     showLinkMenu(url);true
                 }else false // Chromium retains native selection handles and editing callbacks.
             }
-            v.setOnTouchListener{_,event->if(event.action==MotionEvent.ACTION_DOWN){lastGesture=SystemClock.elapsedRealtime();if(!focused)focus(this)};false}
+            v.setOnTouchListener{_,event->if(event.action==MotionEvent.ACTION_DOWN){if(historyBusy)historyTouched=true;lastGesture=SystemClock.elapsedRealtime();if(!focused)focus(this)};false}
         }
         private fun applyDesktop(v:WebView){
             val default=WebSettings.getDefaultUserAgent(this@BrowserService)

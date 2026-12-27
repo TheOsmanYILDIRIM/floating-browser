@@ -463,6 +463,25 @@
    // delete. A redirect to new chat is not itself proof of deletion.
    const deleteLanding=(here,project)=>here.startsWith(location.origin+"/")&&
      [route(project),"/","/c/new"].includes(route(here));
+   // Independent, read-only probe of the original owned URL after an issued
+   // delete. A blank new-chat page or generic load error is NOT evidence.
+   window.__floatingAgentDeleteProbe=(expected,project)=>{
+     const path=route(expected),id=path.split("/").pop();
+     if(!/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(path)||
+        !expected.startsWith(location.origin+"/")||
+        project!==location.origin+path.replace(/\/c\/[^/]+$/,"/project"))return "UNSAFE";
+     const here=location.href,same=here.startsWith(location.origin+"/")&&route(here)===path;
+     if(!same&&!deleteLanding(here,project))return "UNSAFE";
+     if(historyMatches(expected).length||same&&latestMessage())return "PRESENT";
+     const errors=all('[role="alert"],[role="status"],[data-sonner-toast],[data-testid="conversation-error"],main h1,main h2');
+     const missing=/^(?:conversation (?:not found|was deleted|has been deleted|does not exist)|chat (?:not found|was deleted|has been deleted|does not exist)|sohbet (?:bulunamadı|silinmiş|silindi|mevcut değil)|konuşma (?:bulunamadı|silinmiş|silindi|mevcut değil))[.!]?$/i;
+     for(const e of errors){
+       const value=historyText(e);
+       if(same&&missing.test(value))return "MISSING";
+       if(value.includes(id)&&missing.test(value.replace(id,"").replace(/\s+[:—-]?\s*$/,"").trim()))return "MISSING";
+     }
+     return "WAITING";
+   };
    window.__floatingAgentDeleteResult=(expected,project,token)=>{
      const h=historyAction;
      if(!h||h.token!==token||h.op!=="DELETE"||h.expected!==expected||h.stage!=="committed"||
