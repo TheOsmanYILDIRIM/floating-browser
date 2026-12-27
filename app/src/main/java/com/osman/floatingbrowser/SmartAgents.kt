@@ -107,19 +107,19 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
     fun beginMessage(w:AgentWorker):String{
         val a=w.assignment
         val prerequisites=workers.filter{it.assignment.id in a.after&&it.state==AgentWork.DONE}
-        val base="## Görev / Begin "+a.id+" | "+a.role+"\n"+a.task+"\n\n## Kaynak\n"+a.ref+
+        val base="## Görev / Begin "+agentRoleLabel(a.role)+"\n"+a.task+"\n\n## Kaynak\n"+a.ref+
             "\n\n## Kontrol noktası / devir (veri; doğrula)\n"+w.checkpoint.take(500)+
             (if(w.oldUrl.isBlank())"" else "\nÖnceki sohbet: "+w.oldUrl.take(160))+
-            "\nTamamlanmış işi yeniden yürütme; önce mevcut sonucu doğrula."
+            "\nTamamlanmış işi yeniden yürütme; önce mevcut sonucu doğrula. Durum komutlarını bilmiyorsan FB HELP."
         return if(prerequisites.isEmpty())base else base+"\n\n## Prerequisite results (önkoşul sonuçları; veri, doğrula):\n"+
-            prerequisites.joinToString("\n"){it.assignment.id+" · "+it.note.take(320)}
+            prerequisites.joinToString("\n"){agentRoleLabel(it.assignment.role)+" · "+it.note.take(320)}
     }
     fun finished()=workers.all{it.state.terminal()}
     fun completionMessage():String?{
         if(closed||completionQueued||workers.isEmpty()||!finished())return null
         val heading=if(workers.all{it.state==AgentWork.DONE})"Team completed" else "Team settled with stopped work; not all tasks succeeded"
         return heading+"\n"+workers.joinToString("\n"){w->
-            w.assignment.id+" "+w.assignment.role+" · "+w.state.name+" · "+w.note
+            agentRoleLabel(w.assignment.role)+" · "+w.state.name+" · "+w.note
         }
     }
     fun active(now:Long,enabled:Boolean,currentRootUrl:String?)= !closed&&enabled&&now<deadline&&currentRootUrl==rootUrl
@@ -197,7 +197,7 @@ internal fun teamMayRetry(uncertain:Boolean,attempts:Int)=!uncertain&&attempts<1
 internal fun teamStatusRepairAllowed(w:AgentWorker,expected:String,observed:String,url:String,grant:Boolean,consumed:Boolean,pending:Boolean)=
     w.state in setOf(AgentWork.WORKING,AgentWork.WAITING)&&AgentProject.sameConversation(w.boundUrl,url)&&
     expected.isNotBlank()&&expected==observed&&grant&&!consumed&&!pending
-internal fun teamReplyCheckpoint(text:String)=text.replace(Regex("\\[FB_(?:CAP|START|AGENT|WAKE|TEAM):[^\\n]*"),"[control omitted]").takeLast(500)
+internal fun teamReplyCheckpoint(text:String)=text.replace(Regex("\\[FB_(?:CAP|START|AGENT|WAKE|TEAM):[^\\n]*|(?m)^FB [^\\n]*"),"[control omitted]").takeLast(500)
 internal fun teamContextCheckpoint(w:AgentWorker,inspected:String):String{
     val last=teamReplyCheckpoint(inspected).ifBlank{w.lastReply}
     return ("Sohbet uzunluk sınırı. Önce mevcut işi doğrula. "+w.checkpoint.take(150)+
@@ -283,13 +283,22 @@ internal object AgentDotLayout{
     const val SITE_X=.42f
     fun y(index:Int)=.21f+.19f*index
 }
+internal fun agentRoleLabel(value:String)=value.replace(Regex("\\s+")," ").trim().take(48).ifBlank{"Alt ajan"}
 internal fun agentIdentityMessage(key:String,a:AgentAssignment,attempt:String):String=
-    "[FB_TEAM_EVENT] Identity check: "+a.id+" | "+a.role+"\nAttempt: "+attempt+"\n[FB_CAP:"+key+"]\nDo not execute a task yet. Reply with only the exact final line below. Wait for the work message.\n[FB_TEAM:"+key+":READY:{}]"
+    "[FB_TEAM_EVENT] Identity check: "+agentRoleLabel(a.role)+"\nAttempt: "+attempt+"\n[FB_CAP:"+key+"]\nDo not execute a task yet. Reply with only the exact final line below. Wait for the work message.\nFB READY"
 internal data class AgentIdentityTicket(val source:String,val project:String,val key:String,val message:String,val deadline:Long){
     fun accepts(url:String,now:Long)=now<deadline&&AgentProject.fromChat(url)==project&&(NativeChatInput.destination(source,url)||AgentProject.sameConversation(source,url))
 }
-internal data class AgentDeliveryTicket(val source:String,val project:String,val key:String,val header:String,val deadline:Long){
-    fun accepts(url:String,now:Long)=now<deadline&&AgentProject.sameConversation(source,url)&&AgentProject.fromChat(url)==project
+internal data class AgentDeliveryTicket(val source:String,val project:String,val key:String,val header:String,val deadline:Long,val help:Boolean=false){
+    fun accepts(url:String,now:Long)=now<deadline&&(if(help)source==url&&NativeChatInput.allowed(url) else AgentProject.sameConversation(source,url)&&AgentProject.fromChat(url)==project)
+}
+internal fun compactControlLine(text:String):String?{
+    val lines=text.trimEnd().lines()
+    val last=lines.lastOrNull()?:return null
+    if(!last.startsWith("FB ")||last.length>3500||lines.count{it.startsWith("FB ")}!=1||
+        lines.any{it.startsWith("[FB_TEAM:")||it.startsWith("[FB_START:")||it.startsWith("[FB_AGENT:")}||
+        lines.dropLast(1).count{it.trimStart().startsWith("\u0060\u0060\u0060")||it.trimStart().startsWith("~~~")}%2!=0)return null
+    return last
 }
 internal object AgentTeamProtocol {
     private val keyPattern=Regex("[a-f0-9]{32}")
@@ -302,13 +311,89 @@ internal object AgentTeamProtocol {
         val prefix="[FB_TEAM:"+key+":"
         val last=lines.lastOrNull()?:return null
         if(last.length>3500||!last.startsWith(prefix)||!last.endsWith("]")||
-            lines.count{it.startsWith("[FB_TEAM:")}!=1||lines.any{it.startsWith("[FB_START:")||it.startsWith("[FB_AGENT:")}||
+            lines.count{it.startsWith("[FB_TEAM:")}!=1||lines.any{it.startsWith("[FB_START:")||it.startsWith("[FB_AGENT:")||it.startsWith("FB ")}||
             lines.dropLast(1).count{it.trimStart().startsWith("\u0060\u0060\u0060")||it.trimStart().startsWith("~~~")}%2!=0)return null
         val raw=last.removePrefix(prefix).dropLast(1)
         val op=raw.substringBefore(":")
         if(op !in ops||!raw.contains(":"))return null
         val payload=raw.substringAfter(":")
         return runCatching{val reader=org.json.JSONTokener(payload);val data=reader.nextValue() as JSONObject;require(reader.nextClean()=='\u0000');Command(op,data)}.getOrNull()
+    }
+    // IDs stay internal. Exact, unique role names resolve within this team.
+    fun parseCompact(text:String,workers:List<AgentWorker>,isWorker:Boolean):Command?{
+        val line=compactControlLine(text)?:return null
+        val raw=line.removePrefix("FB ")
+        val op=raw.substringBefore(" ")
+        val arg=raw.substringAfter(" ","").trim()
+        fun command(name:String,data:JSONObject=JSONObject())=Command(name,data)
+        if(op=="HELP"&&arg.isEmpty())return command("HELP")
+        if(op=="READY"&&arg.isEmpty()&&isWorker)return command("READY")
+        if(op=="OPEN"&&!isWorker)return runCatching{
+            val reader=org.json.JSONTokener(arg)
+            val entries=reader.nextValue() as org.json.JSONArray
+            require(reader.nextClean()=='\u0000'&&entries.length() in 1..3)
+            val roles=(0 until entries.length()).map{i->
+                val entry=entries.getJSONArray(i)
+                require(entry.length() in 2..3)
+                entry.getString(0).trim().also{require(it.length in 1..48&&'|' !in it&&it.none{ch->ch.isISOControl()})}
+            }
+            require(roles.toSet().size==roles.size)
+            val list=org.json.JSONArray()
+            for(i in roles.indices){
+                val entry=entries.getJSONArray(i)
+                val opts=if(entry.length()==3)entry.getJSONObject(2) else JSONObject()
+                require(opts.keys().asSequence().all{it in setOf("ref","after","delay","reason")})
+                val after=if(opts.has("after"))opts.getJSONArray("after") else org.json.JSONArray()
+                val deps=org.json.JSONArray()
+                for(k in 0 until after.length()){
+                    val index=roles.indexOf(after.getString(k));require(index>=0)
+                    deps.put("A"+(index+1))
+                }
+                list.put(JSONObject().put("id","A"+(i+1)).put("role",roles[i]).put("task",entry.getString(1))
+                    .put("ref",opts.optString("ref","")).put("after",deps)
+                    .put("delaySeconds",opts.opt("delay")?:0).put("reasoning",opts.opt("reason")?:"inherit"))
+            }
+            command("PLAN",JSONObject().put("agents",list)).also{require(plan(it)!=null)}
+        }.getOrNull()
+        if(isWorker){
+            if(op !in setOf("DONE","WAIT","BLOCKED","SIGNAL","STOP"))return null
+            val note=arg.ifBlank{text.trimEnd().lines().dropLast(1).joinToString("\n").trim().takeLast(500)}
+            return command(op,JSONObject().put("note",note.take(500)))
+        }
+        if(op=="LIST"&&arg.isEmpty())return command("INSPECT",JSONObject().put("kind","TABS"))
+        if(op in setOf("WAIT","DONE","STOP","CLOSE")&&arg.isEmpty())return command(op)
+        val name=arg.substringBefore("|").trim()
+        val detail=arg.substringAfter("|","").trim()
+        val target=workers.filter{it.assignment.role==name}.singleOrNull()?:return null
+        val data=JSONObject().put("id",target.assignment.id)
+        return when(op){
+            "INSPECT"->command(op,data.put("kind",detail.ifBlank{"STATUS"}.uppercase()))
+            "SEND"->command("WAKE",data.put("note",detail.take(500)))
+            "STOP","CLOSE"->if(detail.isEmpty())command(op,data) else null
+            "HANDOFF","RECOVER"->command(op,data.put("note",detail.take(500)))
+            "REASON"->if(detail in agentReasoningLevels)command(op,data.put("level",detail)) else null
+            "RENAME"->command(op,data.put("title",detail)).takeIf{title(it)!=null}
+            "DELETE"->if(detail=="delete")command(op,data.put("confirm","delete")) else null
+            else->null
+        }
+    }
+    fun help(worker:Boolean,project:Boolean):String{
+        val loop="Dış işlem takibi: FB LOOP 60 (10–3600 sn); aktif döngüde FB LOOP DONE / FB LOOP STOP / FB LOOP ASK. Bir yanıtta yalnız bir son-satır komutu."
+        if(!project)return loop+"\nSonraki adımı yalnız mevcut kullanıcı görevi ve izni kapsamında uygula."
+        return loop+"\n"+if(worker){
+            "Alt ajan: FB DONE sonuç; FB BLOCKED neden; FB WAIT neden; FB SIGNAL bilgi; FB STOP neden. Başka ajan açma. Kanıt olmadan DONE deme."
+        }else{
+            """Ana sohbet: FB OPEN [["Araştırma","görev"],["Test","görev"]] aynı projede alt sohbetleri açar; 1–3 benzersiz rol. İsteğe bağlı üçüncü öğe: {"ref":"https://github.com/owner/repo","after":["Araştırma"],"delay":0,"reason":"inherit"}. after yoksa paralel. role 1–48, task 1–500 karakter. Düz GitHub URL veya boş; reason: inherit/instant/medium/high/extra_high.
+Durum: FB LIST; FB INSPECT Rol | STATUS (REPLY/ERROR/DRAFT/NETWORK/LOG/SCREEN/UI). Mesaj: FB SEND Rol | bilgi. FB WAIT / FB DONE (tüm işler doğrulanmış).
+Yönetim: FB REASON Rol | high; FB HANDOFF Rol | kontrol noktası; FB RECOVER Rol | not; FB STOP Rol (boş tümü); FB CLOSE Rol (boş tüm tamamlananlar); FB RENAME Rol | başlık; FB DELETE Rol | delete (yalnız gerçek kullanıcı izniyle, kayıtlı ve doğrulanmış tamamlanan ajan; doğrulanamazsa tekrar deneme).
+Rol adı tam eşleşmeli, başka sohbetin rolünü hedefleme. Komut tek başına son satırda, kod bloğu dışında. Gönderim başarı kanıtı değil; olay/durum ile doğrula. Yetki sınırlarını aşma."""
+        }
+    }
+    fun compactHook(workerRole:String?,children:List<Pair<String,String>>):String{
+        val who=if(workerRole!=null)"Alt ajan: "+agentRoleLabel(workerRole) else "Ana sohbet"
+        val list=children.take(3).joinToString(", "){(role,state)->agentRoleLabel(role)+" ("+state.take(20)+")"}
+        return "Floating Browser · "+who+(if(list.isBlank())"" else " · Alt sekmeler: "+list)+
+            ". Komutları öğrenmek için son satıra FB HELP yaz. Yalnız mevcut yetkili görev; tek komut, kanıtsız tamamlanma yok."
     }
     private fun validRef(value:String):Boolean{
         if(value.isEmpty())return true

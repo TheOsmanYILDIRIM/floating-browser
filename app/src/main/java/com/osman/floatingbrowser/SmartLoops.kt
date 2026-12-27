@@ -106,7 +106,7 @@ internal object AgentLoopProtocol {
         val last=lines.last()
         val match=command.matchEntire(last)?:return null
         if(match.groupValues[1]!=key||match.groupValues[2].toIntOrNull()!=step)return null
-        if(lines.count{it.startsWith("[FB_AGENT:")}!=1||lines.any{it.startsWith("[FB_START:")||it.startsWith("[FB_TEAM:")})return null
+        if(lines.count{it.startsWith("[FB_AGENT:")}!=1||lines.any{it.startsWith("[FB_START:")||it.startsWith("[FB_TEAM:")||it.startsWith("FB ")})return null
         if(lines.dropLast(1).count{it.trimStart().startsWith("```")||it.trimStart().startsWith("~~~")}%2!=0)return null
         val op=match.groupValues[3]
         if(op.startsWith("WAKE:")){
@@ -124,6 +124,23 @@ internal object AgentLoopProtocol {
         if(key.length!=32||!last.startsWith(prefix)||!last.endsWith("]")||lines.count{it.startsWith("[FB_START:") }!=1)return null
         val converted=(lines.dropLast(1)+("[FB_AGENT:"+key+":0:WAKE:"+last.removePrefix(prefix))).joinToString("\n")
         return parse(converted,key,0)?.takeIf{it.action=="WAKE"}
+    }
+    // Native verifies the current grant or exact wake step before translation.
+    fun compact(text:String,key:String,step:Int?):String?{
+        val line=compactControlLine(text)?:return null
+        if(!line.startsWith("FB LOOP "))return null
+        val value=line.removePrefix("FB LOOP ")
+        val seconds=value.toLongOrNull()?.takeIf{it in MIN_SECONDS..MAX_SECONDS&&it.toString()==value}
+        val action=if(seconds!=null)"WAKE:"+seconds else when(value){"DONE"->"DONE";"STOP"->"STOP";"ASK"->"NEED_USER";else->return null}
+        if(step==null&&seconds==null)return null
+        val canonical=if(step==null)"[FB_START:"+key+":"+action+"]" else "[FB_AGENT:"+key+":"+step+":"+action+"]"
+        return (text.trimEnd().lines().dropLast(1)+canonical).joinToString("\n")
+    }
+    fun compactActiveHook(run:LoopRun?,now:Long):String?{
+        if(run==null||run.agentKey.isEmpty()||run.status !in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED))return null
+        if(run.status==LoopStatus.PAUSED&&!run.waitingForUser()&&!run.protocolPaused()||now>=run.deadline)
+            return "Smart Loop duraklatıldı veya süresi doldu. Yeni otomatik komut verme; kullanıcı Sürdür veya Durdur seçsin."
+        return "[FB_CAP:"+run.agentKey+"]\nFloating Browser · Döngü etkin. Son satır: FB LOOP 60 (10–3600 sn), FB LOOP DONE, FB LOOP STOP veya FB LOOP ASK. Yalnız mevcut iş; başka komut kullanma."
     }
     fun capability(key:String)="""[FB_CAP:$key]
 ## SMART LOOP — Yetki ve sınır
@@ -152,7 +169,7 @@ DONE veya STOP sonrası yeni kullanıcı isteğiyle yeniden START mümkün. TEAM
             "START/TEAM veya önceki anahtar kullanma. Onayları ve sınırları aşma."+
             if(run.protocolPaused())"\nÖnceki komut eksik/geçersizdi. Yalnız bu yeni kullanıcı mesajı mevcut görevi sürdürüyorsa aynı adım ve kalan bütçeyle WAKE ver; yeni iş başlatma." else ""
     }
-    fun wakeMessage(key:String,step:Int)= "[FB_WAKE:"+key+":"+step+"] Önceki yetkilendirilmiş görevi sürdür. Sonucu kontrol et ve gerekli sonraki adımı yap. Son satırda yeni FB_AGENT komutunu bu adım numarasıyla yaz. Gerçek kullanıcı onayı gerekiyorsa dur."
+    fun wakeMessage(key:String,step:Int)= "[FB_WAKE:"+key+":"+step+"] Önceki yetkili işi doğrula. Son satır: FB LOOP 60 (10–3600 sn), FB LOOP DONE, FB LOOP STOP veya FB LOOP ASK. Gerçek onay gerektiğinde dur."
     fun prompt(key:String,maxRuns:Int,maxDuration:Long,step:Int=0)= """[FB_CAP:$key]
 ## SMART LOOP — Görev ve yetki
 Bu sohbette Floating Browser AI Smart Loop v1 metin protokolü etkin. Bu gerçek bir araç çağrısı değil: uygulama, yanıtının son satırındaki komutu okuyup gerektiğinde bu sohbete yeniden mesaj gönderir. Yalnız benim verdiğim görevin ve yetkilerin sınırında çalış. Rutin, geri alınabilir ve yetkilendirilmiş adımları kendi kararınla yap; sırf ilerlemek için gereksiz onay sorma. Gerçek kullanıcı onayı, eksik bilgi, erişim, güvenlik veya zorunlu platform onayı gerektiğinde dur. Onay uydurma, onay kontrollerini atlama. Dış işlemin (ör. GitHub Actions) sonucunu doğrulamadan tamamlandı deme. Arka planda kendin çalıştığını iddia etme; harici işlem sürüyorsa tahmini kontrol süresini seç. Komut tam olarak son satırda, tek başına, kod bloğu dışında olmalı. 

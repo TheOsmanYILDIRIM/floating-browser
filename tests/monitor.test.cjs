@@ -117,6 +117,21 @@ test('team command without action controls needs a fresh capability and stable c
  const g=fixture();g.setAgent(key);g.agentUser('Task [FB_CAP:ffffffffffffffffffffffffffffffff] protocol');
  g.change('AGENT_TEAM_REPLY');g.advance(5000);g.tick();assert.equal(g.readReply(key),null);
 });
+test('compact command still requires a matching fresh grant',()=>{
+ const key='0123456789abcdef0123456789abcdef',f=fixture();
+ f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+']',{'data-turn-id':'short-fresh'});
+ f.agentResponse('FB HELP');f.change('AGENT_REPLY_NO_TERMINAL');f.advance(4500);f.tick();
+ assert.equal(f.readReply(key).agentFreshUserGrant,true);
+ const bad=fixture();bad.setAgent(key);bad.agentUser('Task without grant');bad.agentResponse('FB HELP');
+ bad.change('AGENT_REPLY_NO_TERMINAL');bad.advance(5000);bad.tick();assert.equal(bad.readReply(key),null);
+});
+test('compact loop reply reports only matching wake step',()=>{
+ const key='0123456789abcdef0123456789abcdef',f=fixture();
+ f.setAgent(key);f.agentUser('[FB_WAKE:'+key+':7] Continue',{'data-turn-id':'wake7'});
+ f.agentResponse('FB LOOP 60');f.change('AGENT_REPLY_NO_TERMINAL');f.advance(4500);f.tick();
+ const reply=f.readReply(key);assert.equal(reply.wakeStep,7);assert.equal(reply.agentFreshUserGrant,false);
+ assert.equal(f.readReply('ffffffffffffffffffffffffffffffff').wakeStep,-1);
+});
 test('old grant visible before configuration is not a fresh completion',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
  f.agentUser('Task [FB_CAP:'+key+'] protocol');f.change('AGENT_REPLY');f.setAgent(key);

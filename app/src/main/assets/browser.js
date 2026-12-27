@@ -74,8 +74,9 @@
      const texts=[body?.innerText,body?.textContent,user.innerText,user.textContent].filter(v=>typeof v==="string");
      const grant=texts.some(v=>v.split(/\s+/).includes(marker));
      const continuation=texts.some(v=>v.trimStart().startsWith(wake));
+     const wakeStep=texts.map(v=>v.trimStart().startsWith(wake)?/^([0-9]{1,3})\]/.exec(v.trimStart().slice(wake.length))?.[1]:null).find(v=>v!=null);
      const teamHeader=grant?texts.map(v=>v.trimStart().match(/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?=\s|$)/)?.[0]).find(Boolean)||"":"";
-     return {grant:grant&&!!id,continuation:continuation&&!!id,kind:!id?"no-id":grant?"matched":continuation?"wake":"no-grant",id,teamHeader};
+     return {grant:grant&&!!id,continuation:continuation&&!!id,kind:!id?"no-id":grant?"matched":continuation?"wake":"no-grant",id,teamHeader,wakeStep:wakeStep==null?-1:Number(wakeStep)};
    }
    function responseEvidence(){
      const e=latestMessage();
@@ -168,7 +169,7 @@
        const step=finalLine.match(/^\[FB_AGENT:([a-f0-9]{32}):[0-9]{1,3}:(?:WAKE:([0-9]{1,4})|DONE|STOP|NEED_USER)\]$/);
        const matched=start||step;
        const team=finalLine.match(/^\[FB_TEAM:([a-f0-9]{32}):(PLAN|READY|WAKE|SIGNAL|WAIT|DONE|STOP|BLOCKED|INSPECT|RECOVER|HANDOFF|CLOSE|REASON|DELETE|RENAME):(\{.{0,3400}\})\]$/);
-       const command=!!matched&&matched[1]===agentKey&&(!matched[2]||Number(matched[2])>=10&&Number(matched[2])<=3600)||!!team&&team[1]===agentKey;
+       const command=!!matched&&matched[1]===agentKey&&(!matched[2]||Number(matched[2])>=10&&Number(matched[2])<=3600)||!!team&&team[1]===agentKey||/^FB (?:HELP|READY|OPEN|LIST|INSPECT|SEND|WAIT|DONE|STOP|BLOCKED|SIGNAL|CLOSE|DELETE|RENAME|REASON|RECOVER|HANDOFF|LOOP)(?: .{1,3400})?$/.test(finalLine);
        // Missing status is diagnostic only; native also checks the exact delivery nonce.
        const delivered=!!ev.grant&&!!ev.teamHeader&&/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href));
        if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser&&(o.terminal||state==="IDLE"&&(command||delivered))){
@@ -203,7 +204,7 @@
      const canonical=x=>String(x??"").replace(/\s+/g," ").trim();
      const body=messageBody(user);
      const expected=ticket.message.split(/\r?\n/);
-     const unique=expected.length>=3&&/^\[FB_TEAM_EVENT\] Identity check: A[1-3] \| .+$/.test(expected[0])&&
+     const unique=expected.length>=3&&/^\[FB_TEAM_EVENT\] Identity check: .{1,80}$/.test(expected[0])&&
        /^Attempt: [a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(expected[1])&&expected[2]==="[FB_CAP:"+ticket.key+"]";
      const prefix=canonical(expected.slice(0,3).join(" "));
      if(![body?.innerText,body?.textContent,user.innerText,user.textContent].some(v=>{
@@ -212,7 +213,7 @@
        return actual===canonical(ticket.message)||unique&&(actual===prefix||actual.startsWith(prefix+" "));
      }))return reset();
      const text=replyText(reply).trim();
-     if(text!=="[FB_TEAM:"+ticket.key+":READY:{}]"||!state.signature)return reset();
+     if(!["FB READY","[FB_TEAM:"+ticket.key+":READY:{}]"].includes(text)||!state.signature)return reset();
      const candidate=location.href+"|"+grant.id+"|"+state.signature+"|"+ticket.message;
      if(identityCandidate!==candidate){identityCandidate=candidate;identitySince=Date.now();return null;}
      if(Date.now()-identitySince<(state.terminal?1800:4500))return null;
@@ -227,8 +228,7 @@
    }
    function deliveryEvidence(ticket){
      if(!ticket||ticket.key!==agentKey||!agentKey||agentScope!==hookScope()||
-        !sameProjectChat(ticket.source,location.href)||
-        !/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href)))return "";
+        !(ticket.help===true?ticket.source===location.href&&manualRoute(location.href):sameProjectChat(ticket.source,location.href)))return "";
      if(["ERROR","ACTION"].includes(observed().state)||agentFault())return "";
      return deliveryUser(ticket.header);
    }
@@ -273,7 +273,7 @@
      if(!text)return null;
      const user=latestUser(),grant=agentEvidence(agentKey);
      const userMessageId=String(user?.getAttribute?.("data-message-id")||grant.id||"").slice(0,128);
-     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200)};
+     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200)};
    };
    window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
      scan();
@@ -996,11 +996,11 @@
    };
    // Standalone coordinator receipts use the same tokenized insertion and
    // exact user-turn proof as team deliveries, not the legacy quick-reply lock.
-   // The receipt itself never carries a capability or replaces a user draft.
-   window.__floatingReceiptPrepare=(url,rev,text,token,header)=>{
-     if(!agentKey||agentScope!==hookScope()||!sameReply(url,rev)||!sameProjectChat(url,location.href)||
+   // Ordinary receipts carry no capability. One requested HELP receipt may carry the current grant; neither replaces drafts.
+   window.__floatingReceiptPrepare=(url,rev,text,token,header,help=false)=>{
+     if(!agentKey||agentScope!==hookScope()||!sameReply(url,rev)||!(help===true?url===location.href&&manualRoute(url):sameProjectChat(url,location.href))||
         !/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9-]{36}$/.test(header||"")||
-        typeof text!=="string"||!text.startsWith(header+"\n")||text.includes("[FB_CAP:")||
+        typeof text!=="string"||!text.startsWith(header+"\n")||(help===true?!text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")||replyText(latestMessage()).split(/\r?\n/).at(-1)!=="FB HELP":text.includes("[FB_CAP:"))||
         !token||agentFault()||deliveryUser(header))return "STALE";
      const ev=agentEvidence(agentKey);
      if(!ev.grant||ev.continuation||ev.teamHeader)return "STALE";

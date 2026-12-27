@@ -209,8 +209,8 @@ class SmartAgentsTest {
         assertEquals(listOf("A3"),t.ready(21000).map{it.assignment.id})
         assertTrue(t.ready(t.deadline).isEmpty())
         val message=t.beginMessage(t.worker("A3")!!)
-        assertTrue(message.contains("A1 · commit abc"))
-        assertTrue(message.contains("A2 · tests passed"))
+        assertTrue(message.contains("Code · commit abc"))
+        assertTrue(message.contains("Research · tests passed"))
         assertFalse(t.beginMessage(t.worker("A1")!!).contains("Prerequisite results"))
         assertNull(t.completionMessage())
         assertTrue(t.replace(t.worker("A2")!!.copy(state=AgentWork.STOPPED)).ready(21000).isEmpty())
@@ -237,9 +237,9 @@ class SmartAgentsTest {
         t=t.replace(t.worker("A3")!!.copy(state=AgentWork.DONE,note="review passed"))
         val result=t.completionMessage()!!
         assertTrue(result.startsWith("Team completed"))
-        assertTrue(result.contains("A1 Code · DONE · commit abc"))
-        assertTrue(result.contains("A2 Research · DONE · tests passed"))
-        assertTrue(result.contains("A3 Review · DONE · review passed"))
+        assertTrue(result.contains("Code · DONE · commit abc"))
+        assertTrue(result.contains("Research · DONE · tests passed"))
+        assertTrue(result.contains("Review · DONE · review passed"))
         // A full mailbox must not mark the result queued; a later tick can retry.
         assertEquals(result,t.completionMessage())
         assertNull(t.copy(completionQueued=true).completionMessage())
@@ -260,6 +260,27 @@ class SmartAgentsTest {
         val childPrompt=AgentTeamProtocol.prompt(key,assignments.first())
         assertFalse(childPrompt.lines().any{it.startsWith("[FB_TEAM:$key:PLAN:")})
         assertTrue(childPrompt.contains("başka ajan veya alt sekme açma yetkin yok"))
+    }
+
+    @Test fun compactPlanUsesRoleNamesAndKeepsGroupBoundaries(){
+        val cmd=AgentTeamProtocol.parseCompact("""FB OPEN [["Code","implement"],["Test","check",{"after":["Code"],"reason":"high"}]]""",emptyList(),false)!!
+        val assignments=AgentTeamProtocol.plan(cmd)!!
+        assertEquals(setOf("A1"),assignments.last().after)
+        assertEquals("high",assignments.last().reasoning)
+        val workers=assignments.map{AgentWorker(it)}
+        assertEquals("A2",AgentTeamProtocol.target(AgentTeamProtocol.parseCompact("FB INSPECT Test | UI",workers,false)!!))
+        assertNull(AgentTeamProtocol.parseCompact("FB INSPECT Foreign",workers,false))
+        assertNull(AgentTeamProtocol.parseCompact("FB DELETE Test",workers,false))
+        assertNull(AgentTeamProtocol.parseCompact("FB DELETE Test | delete",workers+workers.last(),false))
+        assertNull(AgentTeamProtocol.parseCompact("FB OPEN [[\"X\",\"a\"],[\"X\",\"b\"]]",emptyList(),false))
+        assertNull(AgentTeamProtocol.parseCompact("FB OPEN [[\"X\",\"a\"]]",emptyList(),true))
+        assertNull(AgentTeamProtocol.parseCompact("~~~\nFB HELP",emptyList(),false))
+        assertNull(AgentTeamProtocol.parseCompact("FB HELP\nFB LIST",emptyList(),false))
+        assertEquals("HELP",AgentTeamProtocol.parseCompact("FB HELP",emptyList(),false)!!.op)
+        val hook=AgentTeamProtocol.compactHook(null,listOf("Code" to "WORKING"))
+        assertTrue(hook.contains("FB HELP")&&hook.contains("Code"))
+        assertFalse(hook.contains("FB OPEN")||hook.contains("A1"))
+        assertTrue(hook.length*5<AgentTeamProtocol.prompt(key).length)
     }
 
     @Test fun parallelPlanAcceptsExactMarkdownGithubSelfLinksOnly(){
@@ -351,7 +372,7 @@ class SmartAgentsTest {
         val assignment=AgentAssignment("A1","Test","Verify source","https://github.com/example/project",emptySet())
         val message=agentIdentityMessage(key,assignment,"unique-attempt")
         assertTrue(message.contains("[FB_CAP:"+key+"]"))
-        assertTrue(message.endsWith("[FB_TEAM:"+key+":READY:{}]"))
+        assertTrue(message.endsWith("FB READY"))
         assertFalse(message.contains(assignment.task))
         assertFalse(message.contains(assignment.ref))
         assertTrue(message.length<400)

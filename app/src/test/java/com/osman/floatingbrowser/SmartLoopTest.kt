@@ -2,6 +2,15 @@ package com.osman.floatingbrowser
 import org.junit.Assert.*
 import org.junit.Test
 class SmartLoopTest{
+    @Test fun shortLoopCommandsNormalizeOnlyWithCurrentContext(){
+        val k="0123456789abcdef0123456789abcdef"
+        val start=AgentLoopProtocol.compact("FB LOOP 60",k,null)!!
+        assertEquals(60L,AgentLoopProtocol.parseStart(start,k)!!.seconds)
+        assertEquals("NEED_USER",AgentLoopProtocol.parse(AgentLoopProtocol.compact("FB LOOP ASK",k,2)!!,k,2)!!.action)
+        assertNull(AgentLoopProtocol.compact("FB LOOP DONE",k,null))
+        assertNull(AgentLoopProtocol.compact("FB LOOP 9",k,2))
+        assertNull(AgentLoopProtocol.compact("FB HELP\nFB LOOP 60",k,2))
+    }
     private val url="https://chatgpt.com/c/abc"
     private fun spec(trigger:LoopTrigger=LoopTrigger.after_reply,until:String="^DONE$")=LoopSpec("Task","Continue",trigger,5000,until,60000,3)
     private fun run(spec:LoopSpec=spec())=LoopRun("token",spec,url,60000,5000)
