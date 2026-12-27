@@ -560,20 +560,24 @@
        const cancel=Array.from(dialog.querySelectorAll('button')).filter(e=>effortEnabled(e)&&historyLabel(e,["cancel","iptal"]));
        // Never select deletion of uploaded/generated files. If the option
        // exists but its state cannot be read as explicitly unchecked, stop.
-       const checks=Array.from(dialog.querySelectorAll('input[type="checkbox"],[role="checkbox"]')).filter(e=>visible(e)&&(e.tagName==="INPUT"&&e.type==="checkbox"||e.getAttribute?.("role")==="checkbox"));
+       const checks=Array.from(dialog.querySelectorAll('input[type="checkbox"],[role="checkbox"]')).filter(e=>e.tagName==="INPUT"&&e.type==="checkbox"||e.getAttribute?.("role")==="checkbox");
        const unchecked=e=>e.tagName==="INPUT"&&e.type==="checkbox"?e.checked===false&&!e.indeterminate:e.getAttribute?.("aria-checked")==="false";
        if(checks.some(e=>!unchecked(e)))return "DELETE_FILES_OPTION_UNSAFE";
        const normalize=v=>v.replace(/\s+/g," ").trim();
        const modalText=normalize(body);
        const fileOption=/Bu sohbette yüklenen veya oluşturulan dosyaları da sil/i.test(modalText);
-       if(fileOption&&(checks.length!==1||!unchecked(checks[0])))return "DELETE_FILES_OPTION_UNSAFE";
+       // Device V4 exposes two unchecked representations of the one visible
+       // option. Require every native/ARIA representation (also hidden) to
+       // explicitly be false; do not toggle, ignore or guess any state.
+       const filesPreserved=checks.length>=1&&checks.length<=2&&checks.some(visible)&&checks.every(unchecked);
+       if(fileOption&&!filesPreserved)return "DELETE_FILES_OPTION_UNSAFE";
        const headers=h.header?conversationHeader():[];
        const sameHeader=h.header&&headers.length===1&&headers[0]===h.trigger&&h.trigger.isConnected!==false&&historyText(headers[0])===h.oldTitle;
        const heading=Array.from(dialog.querySelectorAll('h1,h2,h3,[role="heading"],[data-testid="dialog-title"]')).filter(visible);
        const actualMobile=heading.length===1&&historyText(heading[0])==="Sohbet silinsin mi?"&&
          modalText.includes("Bu işlem geri alınamaz.")&&
          modalText.includes("Bu sohbete bağlı tüm zamanlanmış görevler de duraklatılacak.")&&
-         fileOption&&checks.length===1&&cancel.length===1&&buttons.length===1&&historyLabel(buttons[0],["sohbeti sil"]);
+         fileOption&&filesPreserved&&cancel.length===1&&buttons.length===1&&historyLabel(buttons[0],["sohbeti sil"]);
        const named=exact&&/(delete|sil)/i.test(body);
        if(buttons.length!==1||(!named&&!(sameHeader&&actualMobile)))return "DELETE_CONFIRMATION_UNVERIFIED";
        h.priorNotices=deletedNotices();h.stage="committed";buttons[0].click();return "COMMITTED";
