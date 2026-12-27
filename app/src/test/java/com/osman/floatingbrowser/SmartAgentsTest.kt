@@ -134,6 +134,7 @@ class SmartAgentsTest {
         val url="https://chatgpt.com/g/g-p-test/c/worker"
         val ticket=AgentDeliveryTicket(url,project,key,"header",1000L)
         assertTrue(ticket.accepts(url,999L))
+        assertTrue(ticket.accepts(url+"?view=1",999L))
         assertFalse(ticket.accepts(url,1000L))
         assertFalse(ticket.accepts(url.replace("worker","other"),999L))
         assertFalse(ticket.accepts(project,999L))
@@ -173,33 +174,26 @@ class SmartAgentsTest {
         val project="https://chatgpt.com/g/g-p-one/project"
         val ticket=AgentIdentityTicket(project,project,key,"identity",120000L)
         val alias="https://chatgpt.com/g/g-p-one"
-        val placeholder=alias+"/c/new"
-        val transient="https://chatgpt.com/c/abc"
         val established=alias+"/c/abc"
-        for(url in listOf(alias,placeholder,"https://chatgpt.com/","https://chatgpt.com/g/g-p-one/new","https://chatgpt.com/c/new","https://chatgpt.com/c/abc","https://chatgpt.com/g/g-p-one/project/c/new")){
-            assertTrue(awaitAgentRoute(project,url,AgentWork.OPENING,0,1000,null))
-            assertTrue(awaitAgentRoute(project,url,AgentWork.RECOVERING,0,1000,null))
-            assertTrue(awaitAgentRoute(project,url,AgentWork.HANDSHAKE,0,1000,ticket))
+        val w=AgentWorker(AgentAssignment("A1","Test","x","",emptySet()),"child",AgentWork.HANDSHAKE)
+        for(url in listOf(alias,alias+"/c/new","https://chatgpt.com/","https://chatgpt.com/g/g-p-one/new","https://chatgpt.com/c/new","https://chatgpt.com/c/abc","https://chatgpt.com/g/g-p-one/project/c/new")){
+            assertEquals(AgentTabRoute.WAIT,agentTabRoute(project,w,url,ticket))
+            assertEquals(AgentTabRoute.WAIT,agentTabRoute(project,w.copy(state=AgentWork.OPENING),url,null))
+            assertEquals(AgentTabRoute.WAIT,agentTabRoute(project,w.copy(state=AgentWork.WORKING,boundUrl=established),url,null))
             assertFalse(AgentProject.same(project,url))
             assertFalse(ticket.accepts(url,1000))
         }
-        assertTrue(awaitAgentRoute(project,transient,AgentWork.HANDSHAKE,0,1000,ticket))
-        assertFalse(awaitAgentRoute(project,transient,AgentWork.HANDSHAKE,0,1000,null))
-        assertTrue(awaitAgentRoute(project,transient,AgentWork.OPENING,0,1000,ticket))
-        assertFalse(awaitAgentRoute(project,transient,AgentWork.WORKING,0,1000,ticket))
-        assertFalse(awaitAgentRoute(project,transient,AgentWork.HANDSHAKE,0,120000,ticket))
-        assertFalse(awaitAgentRoute(project,transient,AgentWork.HANDSHAKE,0,1000,ticket.copy(source=established)))
-        assertFalse(awaitAgentRoute(project,transient,AgentWork.RECOVERING,0,120000,null))
-        assertFalse(awaitAgentRoute(project,transient,AgentWork.HANDSHAKE,0,1000,ticket.copy(deadline=1000)))
-        assertEquals("unverified-route",AgentProject.routeKind(project,transient))
-        assertEquals("verified",AgentProject.routeKind(project,established))
         for(url in listOf("https://chatgpt.com/g/g-p-other/c/new","https://chatgpt.com/g/g-p-other","https://evil.test/c/abc","https://chatgpt.com@evil.test/c/abc","https://chat.openai.com/c/abc")){
-            assertFalse(awaitAgentRoute(project,url,AgentWork.HANDSHAKE,0,1000,ticket))
-            assertFalse(awaitAgentRoute(project,url,AgentWork.OPENING,0,1000,null))
+            assertEquals(AgentTabRoute.WRONG,agentTabRoute(project,w,url,ticket))
+            assertEquals(AgentTabRoute.WRONG,agentTabRoute(project,w.copy(state=AgentWork.OPENING),url,null))
             assertFalse(AgentProject.same(project,url))
         }
-        assertFalse(ticket.accepts(transient,1000))
+        assertEquals(AgentTabRoute.VERIFIED,agentTabRoute(project,w,established,ticket))
+        assertEquals(AgentTabRoute.WAIT,agentTabRoute(project,w,project,ticket))
+        assertFalse(ticket.accepts(established,120000))
         assertTrue(ticket.accepts(established,1000))
+        assertTrue(AgentProject.sameConversation(established,established+"?view=1#bottom"))
+        assertFalse(AgentProject.sameConversation(established,alias+"/c/other"))
     }
 
     @Test fun parallelTabsKeepSeparateReadinessAndExactConversationBinding(){

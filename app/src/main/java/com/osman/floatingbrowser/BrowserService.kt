@@ -262,7 +262,7 @@ class BrowserService:Service() {
         }
         return true
     }
-    private fun tickTeam(window:BrowserWindow,online:Boolean,configured:Boolean,currentUrl:String,composerReady:Boolean){
+    private fun tickTeam(window:BrowserWindow,online:Boolean,configured:Boolean,currentUrl:String,composerReady:Boolean,draftClear:Boolean){
         val id=window.s.id
         val t=teamOf(id)?:return
         if(!teamValid(t)){stopTeam(t.root);return}
@@ -284,7 +284,7 @@ class BrowserService:Service() {
             }
             if(route!=AgentTabRoute.VERIFIED||!online)return
             // A transient network error leaves this tab's work queued.
-            if(fault=="Network error")return
+            if(window.agentTemporaryFault(w.state))return
             if(fault=="Context limit"&&w.state !in setOf(AgentWork.RECOVERING,AgentWork.BLOCKED)&&
                 recoverWorker(live,w,true,w.checkpoint.ifBlank{w.note}))return
             if(fault.isNotBlank()&&w.state!=AgentWork.BLOCKED){
@@ -318,7 +318,7 @@ class BrowserService:Service() {
                 workerState(live.root,w,AgentWork.BLOCKED,"No identity acknowledgement");report(live,w,"No identity acknowledgement");return
             }
         }
-        if(id==live.root)window.observeAgentRoot(live,currentUrl,online&&configured&&composerReady)
+        if(id==live.root)window.observeAgentRoot(live,currentUrl,online&&configured&&composerReady&&draftClear)
         if(!online||!configured||!window.agentTabReady(live,currentUrl)||!window.teamCanSend()||!teamRouteAllowsSend(live,id,currentUrl,false))return
         val item=teamMail.firstOrNull{it.root==live.root&&it.target==id}?:return
         if((teamCounts[live.root]?:0)>=30){stopTeam(live.root);return}
@@ -739,7 +739,7 @@ class BrowserService:Service() {
             SmartLoops.visibleRun(s)?.status !in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)&&
             !Picker.active&&MediaPermissionFlow.current==null&&NativeChatInput.allowed(web.url.orEmpty())&&teamOnline&&teamPageFault.isBlank()
         internal fun teamCanRecover()=attached&&!quickSending&&!nativeSending&&nativeDraft.text.isBlank()&&s.phase!=Phase.ACTION&&(s.phase!=Phase.BUSY||rendererUnresponsive&&teamDraftClear)&&
-            !Picker.active&&MediaPermissionFlow.current==null&&teamOnline&&!teamSendUncertain&&teamPageFault !in setOf("USAGE_LIMIT","APPROVAL")&&
+            !Picker.active&&MediaPermissionFlow.current==null&&teamOnline&&!teamSendUncertain&&!identityInFlight&&!deliveryInFlight&&pendingIdentity==null&&pendingDelivery==null&&teamPageFault !in setOf("USAGE_LIMIT","APPROVAL")&&
             SmartLoops.visibleRun(s)?.waitingForUser()!=true
         internal fun teamFault():String=when{
             rendererUnresponsive->"Renderer unresponsive"
@@ -750,6 +750,9 @@ class BrowserService:Service() {
             s.phase==Phase.ERROR->s.error.ifBlank{"Chat error"}
             else->""
         }
+        internal fun agentTemporaryFault(state:AgentWork)=!rendererUnresponsive&&
+            (teamPageFault=="NETWORK"||s.phase==Phase.ERROR&&teamPageFault.isBlank()&&
+                (state in setOf(AgentWork.OPENING,AgentWork.RECOVERING,AgentWork.HANDSHAKE)||pendingDelivery!=null))
         private var teamOnline=true
         private var teamPageFault=""
         private var teamSendUncertain=false
@@ -841,7 +844,7 @@ class BrowserService:Service() {
         private var teamProgress=""
         private var teamProgressAt=0L
         internal fun inspectTeam(kind:String,done:(String)->Unit){
-            val status=s.url+" · "+s.phase+" · "+teamFault()+" · "+(if(teamOnline)"online" else "offline")+" · "+(SmartLoops.agentDiagnostics[s.id]?:"")+" · "+(if(teamSendUncertain)"send uncertain" else "no uncertain send")+" · "+teamSendDiagnostic
+            val status=s.url+" · "+s.phase+" · "+teamFault()+" · "+(if(teamOf(s.id)?.let{agentTabReady(it,web.url.orEmpty())}==true)"tab ready" else "tab waiting")+" · "+(if(teamOnline)"online" else "offline")+" · "+(SmartLoops.agentDiagnostics[s.id]?:"")+" · "+(if(teamSendUncertain)"send uncertain" else "no uncertain send")+" · "+teamSendDiagnostic
             if(kind in setOf("STATUS","NETWORK","LOG")){done(status);return}
             val v=web;val epoch=pageEpoch
             if(kind=="DRAFT"&&nativeDraft.text.isNotBlank()){done(nativeDraft.text.take(1200));return}
@@ -861,6 +864,7 @@ class BrowserService:Service() {
             val t=teams[rootId]
             val url=web.url.orEmpty()
             if(t==null||!teamValid(t)||teamOf(s.id)?.root!=rootId||!teamRouteAllowsSend(t,s.id,url,identity!=null)||!agentTabReady(t,url)||!teamCanSend()){done("Agent tab not ready");return}
+            agentTabGate.reset()
             val replaceAgentDraft=s.id!=rootId&&s.agentParent==rootId&&t.member(s.id)!=null
             val header=if(identity==null)"[FB_TEAM_EVENT] Delivery: "+java.util.UUID.randomUUID().toString() else null
             val message=if(identity!=null)agentIdentityMessage(agentCapabilityKey,identity,java.util.UUID.randomUUID().toString()) else header+"\n"+text.take(2400)+agentSuffix()
@@ -1509,7 +1513,7 @@ class BrowserService:Service() {
                                     if(!quickSending){
                                         tickLoop(revision,currentUrl)
                                         if(chatVisible())acknowledgeDock()
-                                        tickTeam(this@BrowserWindow,teamOnline,o.optString("agentScanStatus")!="not-configured",currentUrl,o.optBoolean("teamReady"))
+                                        tickTeam(this@BrowserWindow,teamOnline,o.optString("agentScanStatus")!="not-configured",currentUrl,o.optBoolean("teamReady"),o.optBoolean("draftClear"))
                                     }
                                 }
                             }

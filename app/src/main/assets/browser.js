@@ -187,17 +187,25 @@
      const reset=()=>{identityCandidate="";identitySince=0;return null;};
      if(!ticket||typeof ticket.source!=="string"||typeof ticket.message!=="string"||
         !/^[a-f0-9]{32}$/.test(ticket.key||"")||ticket.key!==agentKey||
-        !manualDestination(ticket.source,location.href)||
+        !(manualDestination(ticket.source,location.href)||sameProjectChat(ticket.source,location.href))||
         !/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href)))return reset();
      const state=observed();
      if(!["IDLE","UNKNOWN"].includes(state.state)||agentFault())return reset();
      const user=latestUser(),reply=latestMessage(),grant=agentEvidence(ticket.key);
      if(!grant.grant||!grant.id||!user||!reply)return reset();
-     // This is a native-generated, nonce-bearing identity message, not a
-     // general draft. Permit rendering whitespace only; every token must match.
+     // The short native-generated identity has a unique attempt and key.
+     // Full text is preferred; a collapsed bubble may omit its trailing prose.
      const canonical=x=>String(x??"").replace(/\s+/g," ").trim();
      const body=messageBody(user);
-     if(![body?.innerText,body?.textContent].some(v=>typeof v==="string"&&canonical(v)===canonical(ticket.message)))return reset();
+     const expected=ticket.message.split(/\r?\n/);
+     const unique=expected.length>=3&&/^\[FB_TEAM_EVENT\] Identity check: A[1-3] \| .+$/.test(expected[0])&&
+       /^Attempt: [a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(expected[1])&&expected[2]==="[FB_CAP:"+ticket.key+"]";
+     const prefix=canonical(expected.slice(0,3).join(" "));
+     if(![body?.innerText,body?.textContent,user.innerText,user.textContent].some(v=>{
+       if(typeof v!=="string")return false;
+       const actual=canonical(v);
+       return actual===canonical(ticket.message)||unique&&(actual===prefix||actual.startsWith(prefix+" "));
+     }))return reset();
      const text=replyText(reply).trim();
      if(text!=="[FB_TEAM:"+ticket.key+":READY:{}]"||!state.signature)return reset();
      const candidate=location.href+"|"+grant.id+"|"+state.signature+"|"+ticket.message;
@@ -214,7 +222,7 @@
    }
    function deliveryEvidence(ticket){
      if(!ticket||ticket.key!==agentKey||!agentKey||agentScope!==hookScope()||
-        ticket.source!==location.href||!manualRoute(ticket.source)||
+        !sameProjectChat(ticket.source,location.href)||
         !/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href)))return "";
      if(["ERROR","ACTION"].includes(observed().state)||agentFault())return "";
      return deliveryUser(ticket.header);
@@ -228,7 +236,7 @@
        if(label)title=label;
      }
      try{window.__floatingChatTools?.cacheTick(mini,last||"UNKNOWN",limited);}catch(_){}
-     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:agentKey?responseEvidence().signature:"",fault:agentKey?agentFault():"",draftClear:agentKey?agentDraftClear():false,teamReady:!!agentKey&&agentScope===hookScope()&&!!composer()&&observed().state==="IDLE"&&!agentFault(),identity:identityEvidence(identity),delivery:deliveryEvidence(delivery)};
+     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:agentKey?responseEvidence().signature:"",fault:agentKey?agentFault():"",draftClear:agentKey?agentDraftClear():false,teamReady:!!agentKey&&agentScope===hookScope()&&!!composer()&&!composerHasAttachment(composer())&&observed().state==="IDLE"&&!busySeen&&!agentFault(),identity:identityEvidence(identity),delivery:deliveryEvidence(delivery)};
    };
    function mediaAttachments(e){
      const links=Array.from(e?.querySelectorAll?.('a[href]')||[]);
@@ -507,6 +515,11 @@
    function manualRoute(url){
      return /^https:\/\/(?:chatgpt\.com|chat\.openai\.com)(?=\/|$)/.test(url)&&
        /^\/(?:g\/[A-Za-z0-9_-]+(?:\/project)?(?:\/c\/[A-Za-z0-9_-]+)?|c\/[A-Za-z0-9_-]+)?$/.test(route(url));
+   }
+   function sameProjectChat(from,to){
+     return typeof from==="string"&&typeof to==="string"&&manualRoute(from)&&manualRoute(to)&&
+       from.split("/")[2]===to.split("/")[2]&&route(from)===route(to)&&
+       /^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(to));
    }
    function manualDestination(from,to){
      if(from===to)return true;

@@ -22,6 +22,10 @@ internal object AgentProject {
         return "https://"+u.host+"/g/"+m.groupValues[1]+"/project"
     }
     fun same(project:String,url:String)=fromChat(url)==project||fromHome(url)==project
+    fun sameConversation(a:String,b:String):Boolean{
+        val project=fromChat(a)?:return false
+        return fromChat(b)==project&&uri(a)?.rawPath?.trimEnd('/')==uri(b)?.rawPath?.trimEnd('/')
+    }
     // A same-origin route without a different explicit project is quarantined,
     // not trusted. Neither same(), fromChat() nor send/command scope changes.
     fun routeKind(project:String,url:String):String{
@@ -64,9 +68,9 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
         }
         val w=member(sender)?:return false
         if(AgentProject.fromChat(url)!=project||w.state.terminal())return false
-        if(c.op!="READY"&&(w.boundUrl.isBlank()||url!=w.boundUrl))return false
+        if(c.op!="READY"&&!AgentProject.sameConversation(w.boundUrl,url))return false
         return when(c.op){
-            "READY"->target==null&&w.state==AgentWork.HANDSHAKE&&(w.oldUrl.isBlank()||url!=w.oldUrl)
+            "READY"->target==null&&w.state==AgentWork.HANDSHAKE&&!AgentProject.sameConversation(w.oldUrl,url)
             "STOP"->target==null&&w.state!=AgentWork.QUEUED
             "DONE","WAIT"->target==null&&w.state in setOf(AgentWork.WORKING,AgentWork.WAITING)
             "SIGNAL"->w.state in setOf(AgentWork.WORKING,AgentWork.WAITING)&&
@@ -84,15 +88,15 @@ internal fun agentTabRoute(project:String,w:AgentWorker,url:String,ticket:AgentI
     if(kind=="unverified-route"||url.isBlank()||url=="about:blank")return AgentTabRoute.WAIT
     if(kind!="verified")return AgentTabRoute.WRONG
     if(w.state in setOf(AgentWork.OPENING,AgentWork.RECOVERING)){
-        if(w.oldUrl.isNotBlank()&&url==w.oldUrl)return AgentTabRoute.WAIT
+        if(AgentProject.sameConversation(w.oldUrl,url))return AgentTabRoute.WAIT
         return AgentTabRoute.VERIFIED
     }
     if(w.state==AgentWork.HANDSHAKE){
         if(ticket==null||AgentProject.fromChat(url)==null)return AgentTabRoute.WAIT
-        return if(ticket.project==project&&NativeChatInput.destination(ticket.source,url)&&url!=w.oldUrl)AgentTabRoute.VERIFIED else AgentTabRoute.WRONG
+        return if(ticket.project==project&&(NativeChatInput.destination(ticket.source,url)||AgentProject.sameConversation(ticket.source,url))&&!AgentProject.sameConversation(w.oldUrl,url))AgentTabRoute.VERIFIED else AgentTabRoute.WRONG
     }
     if(w.boundUrl.isBlank()||AgentProject.fromChat(url)==null)return AgentTabRoute.WAIT
-    return if(url==w.boundUrl)AgentTabRoute.VERIFIED else AgentTabRoute.WRONG
+    return if(AgentProject.sameConversation(w.boundUrl,url))AgentTabRoute.VERIFIED else AgentTabRoute.WRONG
 }
 /** Independent per-WebView readiness; an old document or another tab cannot grant a send. */
 internal class AgentTabGate{
@@ -121,8 +125,8 @@ internal fun teamRouteAllowsSend(t:AgentTeam,id:String,url:String,identity:Boole
     if(t.closed)return false
     if(id==t.root)return !identity&&url==t.rootUrl&&AgentProject.fromChat(url)==t.project
     val w=t.member(id)?:return false
-    if(identity)return w.state==AgentWork.HANDSHAKE&&AgentProject.same(t.project,url)&&url!=w.oldUrl
-    return t.canDeliver(id)&&w.boundUrl.isNotBlank()&&url==w.boundUrl&&AgentProject.fromChat(url)==t.project
+    if(identity)return w.state==AgentWork.HANDSHAKE&&AgentProject.same(t.project,url)&&!AgentProject.sameConversation(w.oldUrl,url)
+    return t.canDeliver(id)&&AgentProject.sameConversation(w.boundUrl,url)&&AgentProject.fromChat(url)==t.project
 }
 /** UI grouping only. Saved workspaces must never resume queued automation. */
 internal fun agentGroupRoot(session:Session,sessions:List<Session>):String{
@@ -159,20 +163,10 @@ internal object AgentDotLayout{
 internal fun agentIdentityMessage(key:String,a:AgentAssignment,attempt:String):String=
     "[FB_TEAM_EVENT] Identity check: "+a.id+" | "+a.role+"\nAttempt: "+attempt+"\n[FB_CAP:"+key+"]\nDo not execute a task yet. Reply with only the exact final line below. Wait for the work message.\n[FB_TEAM:"+key+":READY:{}]"
 internal data class AgentIdentityTicket(val source:String,val project:String,val key:String,val message:String,val deadline:Long){
-    fun accepts(url:String,now:Long)=now<deadline&&AgentProject.fromChat(url)==project&&NativeChatInput.destination(source,url)
-}
-/** Deferring an address check never permits a send or accepts an identity proof. */
-internal fun awaitAgentRoute(project:String,url:String,state:AgentWork,since:Long,now:Long,ticket:AgentIdentityTicket?):Boolean{
-    if(now-since>=120000L||AgentProject.routeKind(project,url)!="unverified-route")return false
-    return when(state){
-        AgentWork.OPENING,AgentWork.RECOVERING->true
-        AgentWork.HANDSHAKE->ticket!=null&&ticket.project==project&&now<ticket.deadline&&
-            AgentProject.fromHome(ticket.source)==project
-        else->false
-    }
+    fun accepts(url:String,now:Long)=now<deadline&&AgentProject.fromChat(url)==project&&(NativeChatInput.destination(source,url)||AgentProject.sameConversation(source,url))
 }
 internal data class AgentDeliveryTicket(val source:String,val project:String,val key:String,val header:String,val deadline:Long){
-    fun accepts(url:String,now:Long)=now<deadline&&url==source&&AgentProject.fromChat(url)==project
+    fun accepts(url:String,now:Long)=now<deadline&&AgentProject.sameConversation(source,url)&&AgentProject.fromChat(url)==project
 }
 internal object AgentTeamProtocol {
     private val keyPattern=Regex("[a-f0-9]{32}")

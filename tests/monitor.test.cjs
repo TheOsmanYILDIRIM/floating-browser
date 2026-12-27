@@ -854,3 +854,26 @@ test("team receipt survives a new document and never treats busy or empty draft 
  g.editor.innerText=msg;g.click();g.user.innerText=g.user.textContent=header+"\nBegin…";
  assert.ok(g.w.__floatingSnapshot(false,false,null,ticket).delivery);
 });
+
+test("team readiness is per tab and excludes busy, unconfigured, attachment and changed scope",()=>{
+ const key="a".repeat(32),aUrl="https://chatgpt.com/g/g-p-test/c/a",bUrl="https://chatgpt.com/g/g-p-test/c/b";
+ const a=sendFixture("idle",aUrl),b=sendFixture("busy",bUrl);
+ const configure=(f,url)=>f.w.__floatingSetPromptHook({scope:"chatgpt.com"+url.replace("https://chatgpt.com",""),prefix:"",suffix:"",agentKey:key});
+ const ready=f=>f.w.__floatingSnapshot().teamReady;
+ assert.equal(ready(a),false);configure(a,aUrl);configure(b,bUrl);
+ assert.equal(ready(a),true);assert.equal(ready(b),false);
+ b.change("idle");b.advance(5000);assert.equal(ready(b),true);
+ b.setAttachment(true);assert.equal(ready(b),false);assert.equal(ready(a),true);
+ b.setAttachment(false);b.loc.href="https://chatgpt.com/c/b";assert.equal(ready(b),false);
+ b.loc.href=bUrl;configure(b,bUrl);assert.equal(ready(b),true);
+});
+test("collapsed identity still requires the exact unique attempt, capability and paired READY",()=>{
+ const key="a".repeat(32),source="https://chatgpt.com/g/g-p-test/project",dest="https://chatgpt.com/g/g-p-test/c/worker";
+ const prefix="[FB_TEAM_EVENT] Identity check: A2 | Test\nAttempt: 12345678-1234-1234-1234-123456789abc\n[FB_CAP:"+key+"]";
+ const ticket={source,key,message:prefix+"\nDo not execute a task yet.\n[FB_TEAM:"+key+":READY:{}]"};
+ for(const [user,valid] of [[prefix+" …",true],[prefix.replace("789abc","789abd"),false],[prefix.replace(key,"b".repeat(32)),false]]){
+   const f=fixture(dest);f.agentUser(user,{"data-message-id":"u"});f.agentResponse("[FB_TEAM:"+key+":READY:{}]");f.change("AGENT_TEAM_REPLY");f.setAgent(key);
+   assert.equal(f.identity(ticket),null);f.advance(5000);
+   assert.equal(!!f.identity(ticket),valid);
+ }
+});
