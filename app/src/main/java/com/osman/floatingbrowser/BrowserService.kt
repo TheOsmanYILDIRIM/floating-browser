@@ -41,6 +41,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
@@ -66,6 +68,10 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import org.json.JSONArray
 import kotlin.math.roundToInt
+
+// The scroll strip owns the whole touch sequence from DOWN to UP.
+internal fun toolbarOwnsDrag(x:Float,y:Float,width:Int,height:Int,strip:ComposeRect?):Boolean =
+    x>=0f&&x<width&&y>=0f&&y<height&&strip?.contains(Offset(x,y))!=true
 
 private class WindowOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistryOwner {
     private val life=LifecycleRegistry(this)
@@ -564,6 +570,7 @@ class BrowserService:Service() {
         private val owner=WindowOwner()
         private var toolbarEditing by mutableStateOf(false)
         private var toolbarGesture:ToolbarDragGesture?=null
+        private var agentStripBounds:ComposeRect?=null
         private var toolbarCancelled=false
         private val root=object:FrameLayout(overlayContext){
             override fun startActionModeForChild(originalView:View,callback:ActionMode.Callback):ActionMode? =
@@ -595,8 +602,7 @@ class BrowserService:Service() {
                     // Use screen coordinates: local coordinates move with the overlay.
                     if(s.mode==Mode.FLOAT&&!toolbarEditing&&!nativeOpen&&!managerOpen&&!menuOpen&&keyboard==0&&!imeVisible()){
                         val pos=IntArray(2);chrome.getLocationOnScreen(pos)
-                        if(event.rawX>=pos[0]&&event.rawX<pos[0]+chrome.width&&
-                            event.rawY>=pos[1]&&event.rawY<pos[1]+chrome.height){
+                        if(toolbarOwnsDrag(event.rawX-pos[0],event.rawY-pos[1],chrome.width,chrome.height,agentStripBounds)){
                             toolbarGesture=ToolbarDragGesture(event.rawX,event.rawY,ViewConfiguration.get(overlayContext).scaledTouchSlop.toFloat())
                         }
                     }
@@ -2471,7 +2477,10 @@ class BrowserService:Service() {
                     val group=teams[groupId]
                     val children=agentGroupMembers(groupId,BrowserState.sessions.toList())
                     if((children.isNotEmpty()||group!=null)&&!nativeOpen&&!editing&&s.mode!=Mode.MINI){
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically){
+                        DisposableEffect(Unit){onDispose{agentStripBounds=null}}
+                        Row(Modifier.fillMaxWidth()
+                            .onGloballyPositioned{agentStripBounds=it.boundsInRoot()}
+                            .horizontalScroll(rememberScrollState()).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically){
                             TextButton(onClick={selectWindow(groupId)},contentPadding=PaddingValues(horizontal=6.dp)){Text(if(groupId==s.id)"● Ana" else "Ana",fontSize=11.sp)}
                             if(group!=null&&!group.closed)TextButton(onClick={stopTeam(groupId)},contentPadding=PaddingValues(horizontal=5.dp)){Text("■",color=Color(0xFFFF7585),fontSize=12.sp)}
                             children.forEach{child->
