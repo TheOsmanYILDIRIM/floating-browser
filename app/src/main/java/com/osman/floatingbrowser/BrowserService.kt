@@ -927,22 +927,30 @@ class BrowserService:Service() {
                 val current=live.member(s.id)?:return false
                 val here=v.url.orEmpty()
                 val same=AgentProject.sameConversation(url,here)
+                val readOnly=confirmed&&c.op=="DELETE"
                 return attached&&web===v&&s.agentParent==t.root&&live.historyAllowed(current,c)&&
-                    (same||confirmed&&c.op=="DELETE"&&AgentProject.fromHome(here)==t.project)&&
-                    windows.values.none{it!==this&&AgentProject.sameConversation(it.s.url,w.boundUrl)}&&teamCanSend(true)&&!managerOpen&&SystemClock.elapsedRealtime()<until
+                    (same||readOnly&&AgentProject.deleteLanding(t.project,here))&&
+                    windows.values.none{it!==this&&AgentProject.sameConversation(it.s.url,w.boundUrl)}&&
+                    (if(readOnly) !rendererUnresponsive&&!quickSending&&!nativeSending&&!nativeOpen&&nativeDraft.text.isBlank()&&
+                        !Picker.active&&MediaPermissionFlow.current==null&&s.phase!=Phase.ACTION&&s.phase!=Phase.BUSY&&teamOnline
+                     else teamCanSend(true))&&!managerOpen&&SystemClock.elapsedRealtime()<until
             }
             root.postDelayed({finish(if(confirmed)"RESULT_UNVERIFIED_NO_RETRY" else "TIMEOUT_NO_RETRY")},45000L)
             fun step(){
                 if(finished)return
                 if(!valid()){finish(if(confirmed)"RESULT_UNVERIFIED_NO_RETRY" else "NOT_SAFE");return}
-                v.evaluateJavascript("window.__floatingAgentHistory?window.__floatingAgentHistory("+JSONObject.quote(url)+","+JSONObject.quote(t.project)+","+JSONObject.quote(c.op)+","+JSONObject.quote(title)+","+JSONObject.quote(token)+"):null"){raw->
+                val readOnly=confirmed&&c.op=="DELETE"
+                val js=if(readOnly) "window.__floatingAgentDeleteResult?window.__floatingAgentDeleteResult("+JSONObject.quote(url)+","+JSONObject.quote(t.project)+","+JSONObject.quote(token)+"):null"
+                    else "window.__floatingAgentHistory?window.__floatingAgentHistory("+JSONObject.quote(url)+","+JSONObject.quote(t.project)+","+JSONObject.quote(c.op)+","+JSONObject.quote(title)+","+JSONObject.quote(token)+"):null"
+                v.evaluateJavascript(js){raw->
                     if(finished)return@evaluateJavascript
                     val status=runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull()?:"UNAVAILABLE"
                     if(status=="COMMITTED")confirmed=true
                     when(status){
-                        "OPENED","WAITING","EDITED","COMMITTED"->root.postDelayed({step()},600L)
+                        "OPENED","WAITING","EDITED","COMMITTED"->root.postDelayed({step()},if(confirmed&&c.op=="DELETE")150L else 600L)
                         "DELETED","RENAMED"->finish(if(valid())status else "RESULT_UNVERIFIED_NO_RETRY")
-                        else->finish(if(confirmed||c.op=="DELETE"&&status=="UNAVAILABLE")"RESULT_UNVERIFIED_NO_RETRY" else status)
+                        "UNAVAILABLE"->if(readOnly)root.postDelayed({step()},250L) else finish(if(c.op=="DELETE")"RESULT_UNVERIFIED_NO_RETRY" else status)
+                        else->finish(if(confirmed)"RESULT_UNVERIFIED_NO_RETRY" else status)
                     }
                 }
             }

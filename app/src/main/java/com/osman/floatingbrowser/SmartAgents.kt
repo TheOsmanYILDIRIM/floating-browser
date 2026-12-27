@@ -22,6 +22,13 @@ internal object AgentProject {
         return "https://"+u.host+"/g/"+m.groupValues[1]+"/project"
     }
     fun same(project:String,url:String)=fromChat(url)==project||fromHome(url)==project
+    // Only a post-confirmation read-only result check can use these routes.
+    // This does not expand project membership or command/send authority.
+    fun deleteLanding(project:String,url:String):Boolean{
+        val p=uri(project)?.takeIf{fromHome(project)==project}?:return false
+        val u=uri(url)?.takeIf{it.host==p.host}?:return false
+        return fromHome(url)==project||u.rawPath.orEmpty().trimEnd('/') in setOf("","/c/new")
+    }
     fun sameConversation(a:String,b:String):Boolean{
         val project=fromChat(a)?:return false
         return fromChat(b)==project&&uri(a)?.rawPath?.trimEnd('/')==uri(b)?.rawPath?.trimEnd('/')

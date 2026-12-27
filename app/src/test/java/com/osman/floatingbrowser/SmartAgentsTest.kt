@@ -38,6 +38,17 @@ class SmartAgentsTest {
         assertNull(AgentProject.fromChat("https://chatgpt.com@evil.test/g/g-p-one/c/abc"))
         assertNull(AgentProject.fromChat("https://chatgpt.com/g/g-p-one/c/new"))
     }
+    @Test fun deleteResultLandingNeverExpandsProjectScope(){
+        val project="https://chatgpt.com/g/g-p-one/project"
+        assertTrue(AgentProject.deleteLanding(project,project))
+        assertTrue(AgentProject.deleteLanding(project,"https://chatgpt.com/"))
+        assertTrue(AgentProject.deleteLanding(project,"https://chatgpt.com/c/new"))
+        assertFalse(AgentProject.same(project,"https://chatgpt.com/"))
+        assertFalse(AgentProject.deleteLanding(project,"https://chatgpt.com/c/other"))
+        assertFalse(AgentProject.deleteLanding(project,"https://chatgpt.com/g/g-p-two/project"))
+        assertFalse(AgentProject.deleteLanding(project,"https://chatgpt.com.evil.test/"))
+        assertFalse(AgentProject.deleteLanding(project,"https://chatgpt.com@evil.test/"))
+    }
     @Test fun onlyOneFinalKeyedCommandAndStrictJson(){
         assertEquals("READY",parse("READY")?.op)
         assertNull(AgentTeamProtocol.parse("[FB_TEAM:$key:READY:{}]","ffffffffffffffffffffffffffffffff"))

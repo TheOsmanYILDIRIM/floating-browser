@@ -1174,7 +1174,7 @@ test("mobile Turkish generic delete dialog is bound to fresh header menu and nev
  const checkbox={tagName:"INPUT",type:"checkbox",get checked(){return checked},getClientRects:visible,getAttribute:()=>null};
  const ariaCheckbox={tagName:"BUTTON",getClientRects:visible,getAttribute:k=>k==="role"?"checkbox":k==="aria-checked"?ariaChecked:null};
  const cancel={getClientRects:visible,innerText:"İptal",getAttribute:()=>null};
- const button={getClientRects:visible,innerText:"Sohbeti sil",getAttribute:()=>null,click(){confirmed++;dialogOpen=false;loc.href=project}};
+ const button={getClientRects:visible,innerText:"Sohbeti sil",getAttribute:()=>null,click(){confirmed++;dialogOpen=false;loc.href="https://chatgpt.com/"}};
  const dialog={getClientRects:visible,get innerText(){return headingText+"\nBu işlem geri alınamaz. Bu sohbete bağlı tüm zamanlanmış görevler de duraklatılacak.\nBu sohbette yüklenen veya oluşturulan dosyaları da sil\nİptal\nSohbeti sil"},querySelectorAll:s=>s==="button"?[cancel,button]:s.startsWith("h1")?[heading]:s.includes('type="checkbox"')?[checkbox,ariaCheckbox].slice(0,checkCount):[]};
  const toast={getClientRects:visible,innerText:"Sohbet silindi"};
  const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
@@ -1198,5 +1198,10 @@ test("mobile Turkish generic delete dialog is bound to fresh header menu and nev
  checkCount=2;current="Other chat";assert.equal(remove("fresh"),"DELETE_CONFIRMATION_UNVERIFIED");assert.equal(confirmed,0);
  current="Silme testi V3";headingText="Other confirmation";assert.equal(remove("fresh"),"DELETE_CONFIRMATION_UNVERIFIED");assert.equal(confirmed,0);
  headingText="Sohbet silinsin mi?";assert.equal(remove("fresh"),"COMMITTED");assert.equal(confirmed,1);
- assert.equal(remove("fresh"),"WAITING");notice=true;assert.equal(remove("fresh"),"DELETED");assert.equal(confirmed,1);
+  const result=(token="fresh")=>w.__floatingAgentDeleteResult(url,project,token);
+ assert.equal(result(),"WAITING"); // landing alone never proves deletion
+ notice=true;assert.equal(result("other"),"WAITING");
+ loc.href="https://chatgpt.com/g/g-p-other/c/other";assert.equal(result(),"UNSAFE");
+ loc.href="https://chatgpt.com/c/new";assert.equal(result(),"DELETED");
+ assert.equal(confirmed,1);assert.equal(result(),"WAITING");
 });

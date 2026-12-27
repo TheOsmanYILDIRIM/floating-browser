@@ -459,6 +459,22 @@
      const path=route(expected),id=path.split("/").pop();
      return [...new Set(historyLinks())].filter(e=>typeof e.href==="string"&&e.href.startsWith(location.origin+"/")&&[path,"/c/"+id].includes(route(e.href)));
    };
+   // Only a read-only, token-bound result check may follow an accepted
+   // delete. A redirect to new chat is not itself proof of deletion.
+   const deleteLanding=(here,project)=>here.startsWith(location.origin+"/")&&
+     [route(project),"/","/c/new"].includes(route(here));
+   window.__floatingAgentDeleteResult=(expected,project,token)=>{
+     const h=historyAction;
+     if(!h||h.token!==token||h.op!=="DELETE"||h.expected!==expected||h.stage!=="committed"||
+        project!==location.origin+route(expected).replace(/\/c\/[^/]+$/,"/project"))return "WAITING";
+     const here=location.href;
+     if(here!==expected&&!deleteLanding(here,project))return "UNSAFE";
+     if(deletedNotices().some(e=>!h.priorNotices.includes(e)))h.deleteNoticeSeen=true;
+     if(deleteLanding(here,project)&&historyMatches(expected).length===0&&h.deleteNoticeSeen){
+       h.deleteObserver?.disconnect?.();historyAction=null;return "DELETED";
+     }
+     return "WAITING";
+   };
    window.__floatingAgentHistory=(expected,project,op,title,token)=>{
      if(!["DELETE","RENAME"].includes(op)||typeof token!=="string"||!token||
         !/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(expected))||
@@ -471,7 +487,7 @@
          const headers=h.header?conversationHeader():[];
          if(h.header?headers.length===1&&historyText(headers[0])===title:matched.length===1&&historyText(matched[0])===title){historyAction=null;return "RENAMED";}
        }
-       if(op==="DELETE"&&route(here)===route(project)&&matched.length===0&&deletedNotices().some(e=>!h.priorNotices.includes(e))){historyAction=null;return "DELETED";}
+       if(op==="DELETE")return window.__floatingAgentDeleteResult(expected,project,token);
        return "WAITING";
      }
      if(here!==expected||!["IDLE","UNKNOWN"].includes(observed().state)||agentFault()||!composer()||!agentDraftClear())return "UNSAFE";
@@ -580,7 +596,16 @@
          fileOption&&filesPreserved&&cancel.length===1&&buttons.length===1&&historyLabel(buttons[0],["sohbeti sil"]);
        const named=exact&&/(delete|sil)/i.test(body);
        if(buttons.length!==1||(!named&&!(sameHeader&&actualMobile)))return "DELETE_CONFIRMATION_UNVERIFIED";
-       h.priorNotices=deletedNotices();h.stage="committed";buttons[0].click();return "COMMITTED";
+       h.priorNotices=deletedNotices();h.stage="committed";
+       // Capture short-lived provider success notices during the transition.
+       h.deleteObserver=new MutationObserver(()=>{
+         if(historyAction!==h||h.stage!=="committed")return;
+         const here=location.href;
+         if((here===expected||deleteLanding(here,project))&&deletedNotices().some(e=>!h.priorNotices.includes(e)))h.deleteNoticeSeen=true;
+       });
+       h.deleteObserver.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true});
+       setTimeout(()=>h.deleteObserver?.disconnect?.(),45000);
+       buttons[0].click();return "COMMITTED";
      }
      const inputs=Array.from(dialog.querySelectorAll('input[type="text"],input:not([type])')).filter(e=>effortEnabled(e)&&!e.readOnly);
      const saves=Array.from(dialog.querySelectorAll('button')).filter(e=>effortEnabled(e)&&historyLabel(e,["save","rename","kaydet","yeniden adlandır"]));
