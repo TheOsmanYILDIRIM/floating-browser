@@ -452,6 +452,8 @@
      }
      return null;
    }
+   const historyDialogs=()=>[...new Set([...all('[role="dialog"]'),...all('[role="alertdialog"]')])];
+   const historyPopupOpen=()=>historyDialogs().length>0||all('[role="dialog"],[role="menu"],[role="listbox"]').length>0;
    const deletedNotices=()=>all('[role="status"],[role="alert"],[data-sonner-toast]').filter(e=>/^(chat deleted|conversation deleted|sohbet silindi|konuşma silindi|sohbetiniz silindi)[.!]?$/i.test(historyText(e)));
    const historyMatches=(expected)=>{
      const path=route(expected),id=path.split("/").pop();
@@ -477,7 +479,7 @@
      // the menu opener. The exact current URL is already independently bound
      // and ownership-checked by native code; never navigate to another chat.
      if((!h||h.token!==token)&&matched.length===0){
-       if(all('[role="dialog"],[role="menu"],[role="listbox"]').length)return "UNSAFE";
+       if(historyPopupOpen())return "UNSAFE";
        const headers=conversationHeader();
        if(headers.length>1)return "HISTORY_HEADER_AMBIGUOUS";
        if(headers.length===1){
@@ -490,7 +492,7 @@
        if(matched.length>1)return "HISTORY_ROW_AMBIGUOUS";
        if(h?.token===token&&h.stage==="sidebar")return "WAITING";
        if(h?.token===token)return "HISTORY_ROW_UNAVAILABLE";
-       if(all('[role="dialog"],[role="menu"],[role="listbox"]').length)return "UNSAFE";
+       if(historyPopupOpen())return "UNSAFE";
        const openers=sidebarOpeners();
        if(openers.length!==1)return "HISTORY_ROW_UNAVAILABLE";
        historyAction={token,op,expected,title,stage:"sidebar"};
@@ -499,7 +501,7 @@
      const link=matched[0];
      if(!h||h.token!==token||h.stage==="sidebar"){
        if(op==="RENAME"&&historyText(link)===title)return "RENAMED";
-       if(all('[role="dialog"],[role="menu"],[role="listbox"]').length)return "UNSAFE";
+       if(historyPopupOpen())return "UNSAFE";
        const found=historyRow(link);
        if(!found||!historyText(link))return "HISTORY_CONTROL_UNAVAILABLE";
        const {trigger,region:list}=found;
@@ -526,9 +528,11 @@
        const options=items.filter(e=>historyLabel(e,labels));
        if(options.length!==1)return "HISTORY_OPTION_UNAVAILABLE";
        if(h.header&&op==="RENAME"&&h.oldTitle===title){historyAction=null;h.trigger.click();return "RENAMED";}
-       h.stage="dialog";options[0].click();return "OPENED";
+       // Snapshot before opening the confirmation; an existing modal is never adopted.
+       if(historyDialogs().length)return "UNSAFE";
+       h.menuVerified=true;h.stage="dialog";options[0].click();return "OPENED";
      }
-     const dialogs=[...new Set([...all('[role="dialog"]'),...all('[role="alertdialog"]')])];
+     const dialogs=historyDialogs();
      if(!dialogs.length&&h.header&&op==="RENAME"){
        const inputs=Array.from(h.list?.querySelectorAll?.('input[type="text"],input:not([type])')||[]).filter(e=>effortEnabled(e)&&!e.readOnly);
        if(inputs.length!==1)return "WAITING";
@@ -546,13 +550,32 @@
      if(dialogs.length!==1)return "UNSAFE";
      const dialog=dialogs[0],body=historyText(dialog);
      if(op==="DELETE"){
-       // Confirm only the exact, visible conversation title in the provider's
-       // own deletion dialog; ambiguous or generic dialogs require manual action.
+       // The current mobile dialog has no conversation name. It is accepted
+       // only after opening the exact bound chat's verified header menu in this
+       // attempt, while the same header/title and exact URL remain unchanged.
+       if(h.stage!=="dialog"||!h.menuVerified||all('[role="menu"],[role="listbox"]').length)return "DELETE_CONFIRMATION_UNVERIFIED";
        const exact=Array.from(dialog.querySelectorAll('strong,b,[data-testid="conversation-title"]')).some(e=>visible(e)&&historyText(e)===h.oldTitle)||
          ['"'+h.oldTitle+'"','“'+h.oldTitle+'”','«'+h.oldTitle+'»'].some(v=>body.includes(v));
-       if(!exact||!/(delete|sil)/i.test(body))return "DELETE_CONFIRMATION_UNVERIFIED";
-       const buttons=Array.from(dialog.querySelectorAll('button')).filter(e=>effortEnabled(e)&&historyLabel(e,["delete","sil","sohbeti sil"]));
-       if(buttons.length!==1)return "DELETE_CONFIRMATION_UNVERIFIED";
+       const buttons=Array.from(dialog.querySelectorAll('button')).filter(e=>effortEnabled(e)&&historyLabel(e,["delete","sil","sohbeti sil","delete chat"]));
+       const cancel=Array.from(dialog.querySelectorAll('button')).filter(e=>effortEnabled(e)&&historyLabel(e,["cancel","iptal"]));
+       // Never select deletion of uploaded/generated files. If the option
+       // exists but its state cannot be read as explicitly unchecked, stop.
+       const checks=Array.from(dialog.querySelectorAll('input[type="checkbox"],[role="checkbox"]')).filter(e=>visible(e)&&(e.tagName==="INPUT"&&e.type==="checkbox"||e.getAttribute?.("role")==="checkbox"));
+       const unchecked=e=>e.tagName==="INPUT"&&e.type==="checkbox"?e.checked===false&&!e.indeterminate:e.getAttribute?.("aria-checked")==="false";
+       if(checks.some(e=>!unchecked(e)))return "DELETE_FILES_OPTION_UNSAFE";
+       const normalize=v=>v.replace(/\s+/g," ").trim();
+       const modalText=normalize(body);
+       const fileOption=/Bu sohbette yüklenen veya oluşturulan dosyaları da sil/i.test(modalText);
+       if(fileOption&&(checks.length!==1||!unchecked(checks[0])))return "DELETE_FILES_OPTION_UNSAFE";
+       const headers=h.header?conversationHeader():[];
+       const sameHeader=h.header&&headers.length===1&&headers[0]===h.trigger&&h.trigger.isConnected!==false&&historyText(headers[0])===h.oldTitle;
+       const heading=Array.from(dialog.querySelectorAll('h1,h2,h3,[role="heading"],[data-testid="dialog-title"]')).filter(visible);
+       const actualMobile=heading.length===1&&historyText(heading[0])==="Sohbet silinsin mi?"&&
+         modalText.includes("Bu işlem geri alınamaz.")&&
+         modalText.includes("Bu sohbete bağlı tüm zamanlanmış görevler de duraklatılacak.")&&
+         fileOption&&checks.length===1&&cancel.length===1&&buttons.length===1&&historyLabel(buttons[0],["sohbeti sil"]);
+       const named=exact&&/(delete|sil)/i.test(body);
+       if(buttons.length!==1||(!named&&!(sameHeader&&actualMobile)))return "DELETE_CONFIRMATION_UNVERIFIED";
        h.priorNotices=deletedNotices();h.stage="committed";buttons[0].click();return "COMMITTED";
      }
      const inputs=Array.from(dialog.querySelectorAll('input[type="text"],input:not([type])')).filter(e=>effortEnabled(e)&&!e.readOnly);
@@ -581,7 +604,7 @@
      const e=latestMessage();
      if(kind==="DRAFT")return draft(composer()).slice(0,1200);
      if(kind==="REPLY"){const assistant=latestMessage("assistant");return assistant?replyText(assistant).slice(-2000):"";}
-     if(kind==="ERROR")return all('[role="alert"],[role="dialog"]').map(x=>x.innerText||"").join("\n").slice(0,1200);
+     if(kind==="ERROR")return [...new Set([...all('[role="alert"],[role="dialog"]'),...all('[role="alertdialog"]')])].map(x=>x.innerText||"").join("\n").slice(0,1200);
      if(kind==="SCREEN")return (document.querySelector("main")?.innerText||"").slice(-1600);
      if(kind==="UI"){
        const describe=e=>({tag:e.tagName||"",testid:(e.getAttribute?.("data-testid")||"").slice(0,80),popup:e.getAttribute?.("aria-haspopup")||"",expanded:e.getAttribute?.("aria-expanded")||"",effort:Object.keys(effortLabels).filter(k=>effortLabel(e,k))});
@@ -590,6 +613,7 @@
          options:menu.flatMap(m=>Array.from(m.querySelectorAll('[role="menuitem"],[role="menuitemradio"],[role="option"]')).filter(visible).map(describe)).slice(0,12),
          sliders:menu.flatMap(m=>sliderNodes(m).map(e=>({tag:e.tagName||"",min:e.getAttribute?.("aria-valuemin")||e.min||"",max:e.getAttribute?.("aria-valuemax")||e.max||"",now:e.getAttribute?.("aria-valuenow")||e.value||"",level:sliderLevel(m,e)}))),
          titleControls:conversationHeader().map(describe),
+         dialogs:historyDialogs().map(d=>({deleteDialog:historyText(d).includes("Sohbet silinsin mi?"),buttons:Array.from(d.querySelectorAll("button")).filter(effortEnabled).map(e=>["delete","sil","sohbeti sil","delete chat","cancel","iptal"].find(x=>historyLabel(e,[x]))||"other").slice(0,8),checks:Array.from(d.querySelectorAll('input[type="checkbox"],[role="checkbox"]')).filter(visible).map(e=>e.tagName==="INPUT"?String(e.checked):e.getAttribute?.("aria-checked")||"unknown").slice(0,4)})).slice(0,2),
          sidebarOpeners:sidebarOpeners().map(describe),boundRows:historyMatches(location.href).length,historyRows:historyLinks().length,
          boundRowControl:historyMatches(location.href).length===1&&!!historyRow(historyMatches(location.href)[0])}).slice(0,1500);
      }

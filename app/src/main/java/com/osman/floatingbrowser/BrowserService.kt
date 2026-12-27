@@ -942,7 +942,7 @@ class BrowserService:Service() {
                     when(status){
                         "OPENED","WAITING","EDITED","COMMITTED"->root.postDelayed({step()},600L)
                         "DELETED","RENAMED"->finish(if(valid())status else "RESULT_UNVERIFIED_NO_RETRY")
-                        else->finish(if(confirmed)"RESULT_UNVERIFIED_NO_RETRY" else status)
+                        else->finish(if(confirmed||c.op=="DELETE"&&status=="UNAVAILABLE")"RESULT_UNVERIFIED_NO_RETRY" else status)
                     }
                 }
             }

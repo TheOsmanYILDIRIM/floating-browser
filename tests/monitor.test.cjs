@@ -1158,3 +1158,40 @@ test("mobile header deletion requires exact title in confirmation and fresh succ
  wrong=false;assert.equal(remove(),"COMMITTED");assert.equal(confirmed,1);
  assert.equal(remove(),"WAITING");notice=true;assert.equal(remove(),"DELETED");assert.equal(confirmed,1);
 });
+
+test("mobile Turkish generic delete dialog is bound to fresh header menu and never deletes files",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker",project="https://chatgpt.com/g/g-p-test/project";
+ const loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"},w={};w.top=w;
+ const visible=()=>[{}],editor={getClientRects:visible,innerText:"",getAttribute:()=>null,closest:()=>({querySelector:()=>null})};
+ const header={querySelectorAll:()=>[]};
+ let open=false,dialogOpen=false,checked=false,headingText="Sohbet silinsin mi?",current="Silme testi V3",confirmed=0,notice=false;
+ const trigger={getClientRects:visible,get innerText(){return current},closest:()=>header,getAttribute:k=>k==="aria-expanded"?String(open):null,click(){open=true}};
+ const rename={getClientRects:visible,innerText:"Yeniden adlandır",getAttribute:()=>null};
+ const del={getClientRects:visible,innerText:"Sil",getAttribute:()=>null,click(){open=false;dialogOpen=true}};
+ const copy={getClientRects:visible,innerText:"Bağlantıyı kopyala",getAttribute:()=>null};
+ const menu={getClientRects:visible,querySelectorAll:()=>[rename,del,copy]};
+ const heading={getClientRects:visible,get innerText(){return headingText}};
+ const checkbox={tagName:"INPUT",type:"checkbox",get checked(){return checked},getClientRects:visible,getAttribute:()=>null};
+ const cancel={getClientRects:visible,innerText:"İptal",getAttribute:()=>null};
+ const button={getClientRects:visible,innerText:"Sohbeti sil",getAttribute:()=>null,click(){confirmed++;dialogOpen=false;loc.href=project}};
+ const dialog={getClientRects:visible,get innerText(){return headingText+"\nBu işlem geri alınamaz. Bu sohbete bağlı tüm zamanlanmış görevler de duraklatılacak.\nBu sohbette yüklenen veya oluşturulan dosyaları da sil\nİptal\nSohbeti sil"},querySelectorAll:s=>s==="button"?[cancel,button]:s.startsWith("h1")?[heading]:s.includes('type="checkbox"')?[checkbox]:[]};
+ const toast={getClientRects:visible,innerText:"Sohbet silindi"};
+ const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
+   if(s.includes("stop-button"))return [];
+   if(s.includes("prompt-textarea"))return [editor];
+   if(s.includes('conversation-title-button'))return [trigger];
+   if(s==='[role="menu"]')return open?[menu]:[];
+   if(s==='[role="alertdialog"]')return dialogOpen?[dialog]:[];
+   if(s.startsWith('[role="status"]'))return notice?[toast]:[];
+   return [];
+ }};
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{}});
+ const remove=id=>w.__floatingAgentHistory(url,project,"DELETE","",id);
+ dialogOpen=true;assert.equal(remove("preexisting"),"UNSAFE");assert.equal(confirmed,0);
+ dialogOpen=false;assert.equal(remove("fresh"),"OPENED");assert.equal(remove("fresh"),"OPENED");
+ checked=true;assert.equal(remove("fresh"),"DELETE_FILES_OPTION_UNSAFE");assert.equal(confirmed,0);
+ checked=false;current="Other chat";assert.equal(remove("fresh"),"DELETE_CONFIRMATION_UNVERIFIED");assert.equal(confirmed,0);
+ current="Silme testi V3";headingText="Other confirmation";assert.equal(remove("fresh"),"DELETE_CONFIRMATION_UNVERIFIED");assert.equal(confirmed,0);
+ headingText="Sohbet silinsin mi?";assert.equal(remove("fresh"),"COMMITTED");assert.equal(confirmed,1);
+ assert.equal(remove("fresh"),"WAITING");notice=true;assert.equal(remove("fresh"),"DELETED");assert.equal(confirmed,1);
+});
