@@ -248,6 +248,20 @@ class SmartAgentsTest {
         assertTrue(stopped.completionMessage()!!.contains("not all tasks succeeded"))
         assertNull(t.replace(t.worker("A2")!!.copy(state=AgentWork.BLOCKED)).completionMessage())
     }
+    @Test fun coordinatorPromptTeachesActualSubtabCreationWithValidPlan(){
+        val prompt=AgentTeamProtocol.prompt(key)
+        val line=prompt.lines().single{it.startsWith("[FB_TEAM:$key:PLAN:")}
+        val assignments=AgentTeamProtocol.parse(line,key)?.let{AgentTeamProtocol.plan(it)}!!
+        assertEquals(listOf("A1","A2","A3"),assignments.map{it.id})
+        assertTrue(assignments.all{it.after.isEmpty()&&it.reasoning=="inherit"})
+        assertTrue(prompt.contains("alt sekmelerini"))
+        assertTrue(prompt.contains("AYNI yanıtta son satıra PLAN"))
+        assertTrue(prompt.contains("PLAN gönderilmesi sekmelerin açıldığına kanıt değildir"))
+        val childPrompt=AgentTeamProtocol.prompt(key,assignments.first())
+        assertFalse(childPrompt.lines().any{it.startsWith("[FB_TEAM:$key:PLAN:")})
+        assertTrue(childPrompt.contains("başka ajan veya alt sekme açma yetkin yok"))
+    }
+
     @Test fun parallelPlanAcceptsExactMarkdownGithubSelfLinksOnly(){
         val url="https://github.com/TheOsmanYILDIRIM/TAMU-Voxel"
         val assignments=plan("""{"agents":[{"id":"A1","role":"Android ve motor optimizasyonu","task":"Release APK hazırla","ref":"[$url]($url)","after":[],"delaySeconds":0,"reasoning":"high"},{"id":"A2","role":"GPU optimizasyonu","task":"GPU ölç","ref":"[$url]($url)","after":[],"delaySeconds":0,"reasoning":"high"},{"id":"A3","role":"CPU ve FPS takılma optimizasyonu","task":"CPU ölç","ref":"[$url]($url)","after":[],"delaySeconds":0,"reasoning":"high"}]}""")!!
