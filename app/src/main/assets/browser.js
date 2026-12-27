@@ -134,6 +134,8 @@
      if(busySeen&&o.signature&&o.signature!==baseline)responseSeen=true;
      const fallback=state==="UNKNOWN"&&responseSeen&&!!o.signature;
      if(busySeen&&(state==="IDLE"||fallback)){
+       // Display-only observation of the existing stability window.
+       if(agentKey&&agentScope===hookScope()&&responseSeen&&o.signature)agentScanStatus+=":settling";
        const fingerprint=state+":"+o.signature+":"+o.terminal;
        if(readyTimer&&readySignature!==fingerprint)cancelReady();
        if(!readyTimer){

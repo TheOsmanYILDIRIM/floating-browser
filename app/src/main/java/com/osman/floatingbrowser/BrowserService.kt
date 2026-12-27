@@ -86,7 +86,7 @@ class BrowserService:Service() {
     private val windows=LinkedHashMap<String,BrowserWindow>()
     private val teams=mutableStateMapOf<String,AgentTeam>()
     private data class TeamMail(val root:String,val target:String,val text:String,val retries:Int=0,val kind:String="event")
-    private val teamMail=mutableListOf<TeamMail>()
+    private val teamMail=mutableStateListOf<TeamMail>()
     private val teamCounts=mutableMapOf<String,Int>()
     private val teamLoopNotices=mutableSetOf<String>()
     private fun nativeTeamOnline():Boolean?=runCatching{
@@ -856,6 +856,9 @@ class BrowserService:Service() {
         private var pollPending=false
         private var pollTicket=0L
         private var replyReadTicket=0L
+        private var agentScanSettling by mutableStateOf(false)
+        private var agentReplyReading by mutableStateOf(false)
+        private var agentSendFailed by mutableStateOf(false)
         var completedReply:CompletedReply?=null
             private set
         private var readRevision=-1
@@ -890,7 +893,7 @@ class BrowserService:Service() {
             val team=if(t?.let{teamValid(it)}==true||AgentProject.fromChat(s.url)!=null)"\n\n"+AgentTeamProtocol.prompt(agentCapabilityKey,member?.assignment) else ""
             return "\n\n"+AgentLoopProtocol.capability(agentCapabilityKey)+team
         }
-        internal var historyBusy=false
+        internal var historyBusy by mutableStateOf(false)
             private set
         private var historyUncertainUrl=""
         private var historyTouched=false
@@ -916,15 +919,15 @@ class BrowserService:Service() {
         internal fun agentTemporaryFault(state:AgentWork)=!rendererUnresponsive&&
             (teamPageFault=="NETWORK"||s.phase==Phase.ERROR&&teamPageFault.isBlank()&&
                 (state in setOf(AgentWork.OPENING,AgentWork.RECOVERING,AgentWork.HANDSHAKE)||pendingDelivery!=null))
-        private var teamOnline=true
+        private var teamOnline by mutableStateOf(true)
         private var teamPageFault=""
-        private var teamSendUncertain=false
-        private var teamSendDiagnostic=""
+        private var teamSendUncertain by mutableStateOf(false)
+        private var teamSendDiagnostic by mutableStateOf("")
         private val agentTabGate=AgentTabGate()
-        private var pendingIdentity:AgentIdentityTicket?=null
+        private var pendingIdentity by mutableStateOf<AgentIdentityTicket?>(null)
         private var identityInFlight=false
-        private var pendingDelivery:AgentDeliveryTicket?=null
-        private var standaloneDelivery:AgentDeliveryTicket?=null
+        private var pendingDelivery by mutableStateOf<AgentDeliveryTicket?>(null)
+        private var standaloneDelivery by mutableStateOf<AgentDeliveryTicket?>(null)
         private var standaloneSourceTurn=""
         private var deliveryInFlight=false
         private var lastTeamDeliveryHeader=""
@@ -934,7 +937,7 @@ class BrowserService:Service() {
         private var reasoningApplied=false
         private var reasoningAttempts=0
         private var reasoningTicket=0L
-        private var reasoningInFlight=false
+        private var reasoningInFlight by mutableStateOf(false)
         internal fun resetTeamReasoning(){
             reasoningScope="";reasoningAttemptId="";reasoningApplied=false;reasoningAttempts=0;reasoningInFlight=false;reasoningTicket++
         }
@@ -1340,7 +1343,8 @@ class BrowserService:Service() {
             attached&&s.mode==Mode.MINI&&s.phase==Phase.READY&&completedReply==reply&&web.url==reply.url&&chatHost(Uri.parse(reply.url).host)
         private var completedReplyFreshGrant=false
         private fun clearCompletedReply(){
-            replyReadTicket++;completedReplyFreshGrant=false;completedReply=null;readRevision=-1;readUrl=""
+            replyReadTicket++;agentReplyReading=false;agentScanSettling=false
+            completedReplyFreshGrant=false;completedReply=null;readRevision=-1;readUrl=""
             if(replyPopupId==s.id)closeReplyPopup()
         }
         private fun tickLoop(revision:Int,url:String){
@@ -1369,16 +1373,19 @@ class BrowserService:Service() {
             val v=web;val epoch=pageEpoch
             val grantKey=agentCommandKey()
             val ticket=++replyReadTicket
+            agentReplyReading=SmartLoops.agentEnabled&&grantKey.isNotBlank()
             val timeout=Runnable{
                 if(ticket==replyReadTicket&&attached&&v===web&&pageEpoch==epoch&&v.url==url&&readRevision==revision){
-                    replyReadTicket++;readRevision=-1
+                    replyReadTicket++;readRevision=-1;agentReplyReading=false
                     SmartLoops.agentDiagnostics[s.id]="reply read timed out; read-only retry"
                 }
             }
             root.postDelayed(timeout,12000L)
             v.evaluateJavascript("typeof window.__floatingReadReply==='function'?window.__floatingReadReply("+JSONObject.quote(grantKey)+"):null"){raw->
                 root.removeCallbacks(timeout)
-                if(ticket!=replyReadTicket||!attached||v!==web||pageEpoch!=epoch||v.url!=url||s.phase!=Phase.READY)return@evaluateJavascript
+                if(ticket!=replyReadTicket)return@evaluateJavascript
+                agentReplyReading=false
+                if(!attached||v!==web||pageEpoch!=epoch||v.url!=url||s.phase!=Phase.READY)return@evaluateJavascript
                 val reply=runCatching{
                     val o=JSONObject(raw?:"null")
                     if(o.optString("url")!=url||o.optInt("revision")!=revision)null
@@ -1502,6 +1509,9 @@ class BrowserService:Service() {
         }
         private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,evidence:((Boolean)->Unit)?=null,replaceAgentDraft:Boolean=false,deliveryHeader:String?=null,receiptRevision:Int?=null,done:(String)->Unit){
             val v=web;val epoch=pageEpoch
+            val agentSend=deliveryHeader!=null||replaceAgentDraft||SmartLoops.active(s.id)
+            if(agentSend)agentSendFailed=false
+            teamSendDiagnostic="prepare: starting"
             quickSending=true
             val started=SystemClock.elapsedRealtime()
             var clicked=false
@@ -1529,6 +1539,7 @@ class BrowserService:Service() {
                         root.removeCallbacks(phasePoll);root.post(phasePoll)
                     }
                 }
+                if(agentSend&&v===web&&pageEpoch==epoch)agentSendFailed=error.isNotEmpty()
                 evidence?.invoke(error.isNotEmpty()&&clicked)
                 done(error)
             }
@@ -1559,6 +1570,7 @@ class BrowserService:Service() {
                     if(v.url!=url){finish(tr("Sohbet değişti.","Chat changed."));return}
                     // The JS commit checks the exact URL immediately before clicking.
                     clicked=true
+                    teamSendDiagnostic="commit: sending"
                     evaluate("window.__floatingQuickCommit("+arg+")"){state->
                         teamSendDiagnostic="commit: "+state.take(40)
                         if(state in setOf("WAIT_BUTTON","WAIT_INSERT","STALE"))clicked=false
@@ -1987,6 +1999,7 @@ class BrowserService:Service() {
                                     val progress=phase.name+":"+o.optString("progress")
                                     if(progress!=teamProgress){teamProgress=progress;teamProgressAt=now}
                                     if(!quickSending)applyPhase(phase)
+                                    agentScanSettling=SmartLoops.agentEnabled&&o.optString("agentScanStatus").endsWith(":settling")
                                     val revision=o.optInt("revision")
                                     teamObservedRevision=revision
                                     val currentUrl=o.optString("url")
@@ -2153,6 +2166,7 @@ class BrowserService:Service() {
         private fun applyPhase(p:Phase){
             val target=AutomationSettings.value.completion(s.phase,p,s.mode,wasMode,pickerOpen||Picker.active)
             s.phase=p
+            if(p==Phase.BUSY)agentSendFailed=false
             if(p!=Phase.READY&&completedReply!=null)clearCompletedReply()
             if(target!=null&&attached&&!SmartLoops.active(s.id)&&groupRoot(s)==s.id&&teamOf(s.id)?.let{teamValid(it)}!=true&&ReplySettings.value.mode==ReplyMode.EXPAND)autoExpand(s.id)
         }
@@ -2964,6 +2978,49 @@ class BrowserService:Service() {
                 }
             }
         }
+        // Uses the existing scrollable agent strip. No overlay, new toolbar
+        // row, change to dock geometry or extra WebView polling.
+        private fun visualAgentStage(group:AgentTeam?,worker:AgentWorker?=null):AgentVisualStage{
+            if(!SmartLoops.agentEnabled)return AgentVisualStage.IDLE
+            if(group==null&&AgentProject.fromChat(s.url)==null)return AgentVisualStage.IDLE
+            val groupWork=if(worker==null&&group!=null&&!group.closed){
+                val states=group.workers.map{it.state}
+                when{
+                    states.any{it==AgentWork.BLOCKED}->AgentWork.BLOCKED
+                    states.any{it==AgentWork.OPENING||it==AgentWork.RECOVERING}->AgentWork.OPENING
+                    states.any{it==AgentWork.HANDSHAKE}->AgentWork.HANDSHAKE
+                    states.any{it==AgentWork.WORKING}->AgentWork.WORKING
+                    states.any{it==AgentWork.QUEUED}->AgentWork.QUEUED
+                    states.any{it==AgentWork.WAITING}->AgentWork.WAITING
+                    else->null
+                }
+            }else null
+            val diagnostic=SmartLoops.agentDiagnostics[s.id].orEmpty()
+            return agentVisualStage(s.phase,worker?.state,groupWork,
+                online=teamOnline&&worker?.online!=false,
+                issue=agentSendFailed||diagnostic=="team:rejected"||diagnostic.startsWith("team-send:"),
+                uncertain=teamSendUncertain,history=historyBusy,reasoning=reasoningInFlight,
+                sending=quickSending,sendStep=teamSendDiagnostic,
+                receipt=pendingDelivery!=null||standaloneDelivery!=null||pendingIdentity!=null,
+                verifying=agentScanSettling||agentReplyReading,
+                queued=group!=null&&!group.closed&&teamMail.any{it.root==group.root&&it.target==s.id})
+        }
+        private fun visualStageColor(stage:AgentVisualStage)=when(stage){
+            AgentVisualStage.DONE->Color(0xFF72E4CE)
+            AgentVisualStage.BLOCKED,AgentVisualStage.ERROR,AgentVisualStage.UNCERTAIN->Color(0xFFFF7585)
+            AgentVisualStage.QUEUED,AgentVisualStage.WAITING,AgentVisualStage.OFFLINE,AgentVisualStage.BUTTON->Color(0xFFFFC477)
+            AgentVisualStage.IDLE,AgentVisualStage.STOPPED->Muted
+            else->Color(0xFFC4A5FF)
+        }
+        @Composable private fun AgentStripLabel(title:String,stage:AgentVisualStage,size:Int=10){
+            val tint=visualStageColor(stage)
+            val label=tr(stage.trLabel,stage.enLabel)
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                if(stage.moving)CircularProgressIndicator(modifier=Modifier.size(10.dp),color=tint,strokeWidth=1.5.dp)
+                else if(stage!=AgentVisualStage.IDLE)Box(Modifier.size(6.dp).background(tint,CircleShape))
+                Text(title+if(label.isBlank())"" else " · "+label,color=if(stage==AgentVisualStage.IDLE)Color(0xFFE8E5F0) else tint,fontSize=size.sp,maxLines=1)
+            }
+        }
         @Composable private fun Toolbar(){
             var address by remember{mutableStateOf("")}
             var editing by remember{mutableStateOf(false)}
@@ -2989,22 +3046,25 @@ class BrowserService:Service() {
                     val groupId=groupRoot(s)
                     val group=teams[groupId]
                     val children=agentGroupMembers(groupId,BrowserState.sessions.toList())
-                    if((children.isNotEmpty()||group?.workers?.any{!it.state.terminal()}==true)&&!nativeOpen&&!editing&&s.mode!=Mode.MINI){
+                    val rootStage=windows[groupId]?.visualAgentStage(group)?:AgentVisualStage.IDLE
+                    if((children.isNotEmpty()||group?.workers?.any{!it.state.terminal()}==true||rootStage!=AgentVisualStage.IDLE)&&!nativeOpen&&!editing&&s.mode!=Mode.MINI){
                         DisposableEffect(Unit){onDispose{agentStripBounds=null}}
                         Row(Modifier.fillMaxWidth()
                             .onGloballyPositioned{agentStripBounds=it.boundsInRoot()}
                             .horizontalScroll(rememberScrollState()).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically){
-                            TextButton(onClick={selectWindow(groupId)},contentPadding=PaddingValues(horizontal=6.dp)){Text(if(groupId==s.id)"● Ana" else "Ana",fontSize=11.sp)}
+                            TextButton(onClick={selectWindow(groupId)},contentPadding=PaddingValues(horizontal=6.dp)){
+                                AgentStripLabel((if(groupId==s.id)"● " else "")+tr("Ana","Main"),rootStage,11)
+                            }
                             if(group!=null&&!group.closed)TextButton(onClick={stopTeam(groupId)},contentPadding=PaddingValues(horizontal=5.dp)){Text("■",color=Color(0xFFFF7585),fontSize=12.sp)}
                             children.forEach{child->
                                 val w=group?.member(child.id)
-                                val tint=when(w?.state){AgentWork.DONE->Color(0xFF72E4CE);AgentWork.BLOCKED->Color(0xFFFF7585);AgentWork.WORKING->Color(0xFFC4A5FF);AgentWork.RECOVERING->Color(0xFFFFC477);else->Muted}
+                                val stage=if(w==null)AgentVisualStage.STOPPED else windows[child.id]?.visualAgentStage(group,w)?:agentWorkVisual(w.state)
                                 TextButton(onClick={selectWindow(child.id)},contentPadding=PaddingValues(horizontal=5.dp)){
-                                    Text((if(child.id==s.id)"● " else "")+child.agentAlias+" "+child.agentRole+" · "+(if(w?.online==false)"OFFLINE" else w?.state?.name?:tr("Durdu","Stopped")),color=tint,fontSize=10.sp,maxLines=1)
+                                    AgentStripLabel((if(child.id==s.id)"● " else "")+child.agentAlias+" "+child.agentRole,stage)
                                 }
                             }
                             group?.workers?.filter{it.window==null&&!it.state.terminal()}?.forEach{w->
-                                Text(w.assignment.id+" · "+w.state.name,color=Muted,fontSize=10.sp,modifier=Modifier.padding(horizontal=5.dp))
+                                Box(Modifier.padding(horizontal=5.dp)){AgentStripLabel(w.assignment.id,agentWorkVisual(w.state))}
                             }
                         }
                         val blocked=group?.member(s.id)?.takeIf{it.state==AgentWork.BLOCKED}

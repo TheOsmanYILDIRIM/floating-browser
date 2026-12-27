@@ -32,7 +32,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
+ return{out,loc,mediaErrors,scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
 test('only confirmed idle after active generation is ready',()=>{
  const f=fixture();assert.deepEqual(f.out,['IDLE']);f.change('BUSY');f.change('UNKNOWN');f.advance(2000);
@@ -98,6 +98,15 @@ test('AI exact command recovers with idle composer and no terminal controls',()=
  f.change('AGENT_REPLY_NO_TERMINAL');f.advance(4499);assert.equal(f.readReply(key),null);
  f.advance(1);f.tick();const reply=f.readReply(key);
  assert.equal(reply.agentGrant,true);assert.equal(reply.revision,1);
+});
+test('status exposes verification during existing response stability window without authorizing early',()=>{
+ const key='0123456789abcdef0123456789abcdef',f=fixture();
+ f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+'] protocol',{'data-turn-id':'visible-progress'});
+ f.change('BUSY');f.change('AGENT_TEAM_REPLY');
+ assert.match(f.scanStatus(),/:settling$/);
+ assert.equal(f.readReply(key),null);
+ f.advance(1800);assert.ok(f.readReply(key));
+ assert.doesNotMatch(f.scanStatus(),/:settling$/);
 });
 test('team command without action controls needs a fresh capability and stable completion',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();

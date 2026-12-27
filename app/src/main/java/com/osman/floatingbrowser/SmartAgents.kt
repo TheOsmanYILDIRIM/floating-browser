@@ -48,6 +48,52 @@ internal data class AgentAssignment(val id:String,val role:String,val task:Strin
 internal val agentReasoningLevels=setOf("inherit","instant","medium","high","extra_high")
 internal enum class AgentWork { QUEUED, OPENING, HANDSHAKE, WORKING, WAITING, RECOVERING, BLOCKED, DONE, STOPPED }
 internal fun AgentWork.terminal()=this==AgentWork.DONE||this==AgentWork.STOPPED
+// Display only: these stages do not change the protocol, send gates or timers.
+internal enum class AgentVisualStage(val trLabel:String,val enLabel:String,val moving:Boolean=false){
+    IDLE("",""), RESPONSE("Yanıt","Reply",true), VERIFY("Kontrol","Checking",true),
+    PREPARE("Hazırlık","Preparing",true), BUTTON("Düğme bekliyor","Waiting for button",true),
+    SEND("Gönderim","Sending",true), RECEIPT("Teyit","Verifying send",true),
+    HISTORY("Sohbet işlemi","History action",true), REASON("Düzey seçimi","Reasoning",true),
+    QUEUED("Kuyrukta","Queued"), OPENING("Açılıyor","Opening",true),
+    HANDSHAKE("Kimlik kontrolü","Identity check",true), WORKING("Çalışıyor","Working",true),
+    WAITING("Bekliyor","Waiting"), BLOCKED("Engellendi","Blocked"),
+    OFFLINE("Çevrimdışı","Offline"), UNCERTAIN("Teyit yok","Unconfirmed"),
+    ERROR("Hata","Error"), DONE("Tamam","Done"), STOPPED("Durdu","Stopped")
+}
+internal fun agentWorkVisual(work:AgentWork?):AgentVisualStage=when(work){
+    AgentWork.QUEUED->AgentVisualStage.QUEUED
+    AgentWork.OPENING,AgentWork.RECOVERING->AgentVisualStage.OPENING
+    AgentWork.HANDSHAKE->AgentVisualStage.HANDSHAKE
+    AgentWork.WORKING->AgentVisualStage.WORKING
+    AgentWork.WAITING->AgentVisualStage.WAITING
+    AgentWork.BLOCKED->AgentVisualStage.BLOCKED
+    AgentWork.DONE->AgentVisualStage.DONE
+    AgentWork.STOPPED->AgentVisualStage.STOPPED
+    null->AgentVisualStage.IDLE
+}
+internal fun agentVisualStage(phase:Phase,work:AgentWork?=null,groupWork:AgentWork?=null,
+    online:Boolean=true,issue:Boolean=false,uncertain:Boolean=false,history:Boolean=false,
+    reasoning:Boolean=false,sending:Boolean=false,sendStep:String="",receipt:Boolean=false,
+    verifying:Boolean=false,queued:Boolean=false):AgentVisualStage=when{
+    work==AgentWork.BLOCKED||phase==Phase.ACTION->AgentVisualStage.BLOCKED
+    !online->AgentVisualStage.OFFLINE
+    uncertain&&!receipt->AgentVisualStage.UNCERTAIN
+    history->AgentVisualStage.HISTORY
+    reasoning->AgentVisualStage.REASON
+    sending->when{
+        sendStep=="commit: WAIT_BUTTON"||sendStep=="commit: WAIT_INSERT"->AgentVisualStage.BUTTON
+        sendStep.startsWith("confirm:")||sendStep=="commit: WAIT"->AgentVisualStage.RECEIPT
+        sendStep.startsWith("commit:")->AgentVisualStage.SEND
+        else->AgentVisualStage.PREPARE
+    }
+    receipt->AgentVisualStage.RECEIPT
+    verifying->AgentVisualStage.VERIFY
+    phase==Phase.BUSY->AgentVisualStage.RESPONSE
+    issue||phase==Phase.ERROR->AgentVisualStage.ERROR
+    queued->AgentVisualStage.QUEUED
+    work!=null->agentWorkVisual(work)
+    else->agentWorkVisual(groupWork)
+}
 internal data class AgentWorker(val assignment:AgentAssignment,val window:String?=null,val state:AgentWork=AgentWork.QUEUED,
     val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true,val log:List<String> = emptyList(),val fresh:Boolean=false,val bootRetries:Int=0,val boundUrl:String="",val repairCount:Int=0,val lastReply:String="",val reasoningNotice:Boolean=false,val ownedUrl:String="")
 internal data class AgentTeam(val root:String,val rootUrl:String,val project:String,val deadline:Long,val workers:List<AgentWorker>,val closed:Boolean=false,val completionQueued:Boolean=false,val startedAt:Long=0L){

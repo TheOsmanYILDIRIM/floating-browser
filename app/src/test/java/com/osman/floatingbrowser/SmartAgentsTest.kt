@@ -7,6 +7,20 @@ class SmartAgentsTest {
     private val key="0123456789abcdef0123456789abcdef"
     private fun parse(op:String,payload:String="{}")=AgentTeamProtocol.parse("[FB_TEAM:$key:$op:$payload]",key)
     private fun plan(payload:String)=parse("PLAN",payload)?.let{AgentTeamProtocol.plan(it)}
+    @Test fun agentVisualStageIsDisplayOnlyAndPrioritizesActualOperations(){
+        assertEquals(AgentVisualStage.VERIFY,agentVisualStage(Phase.BUSY,verifying=true))
+        assertEquals(AgentVisualStage.RESPONSE,agentVisualStage(Phase.BUSY))
+        assertEquals(AgentVisualStage.PREPARE,agentVisualStage(Phase.READY,sending=true))
+        assertEquals(AgentVisualStage.BUTTON,agentVisualStage(Phase.READY,sending=true,sendStep="commit: WAIT_BUTTON"))
+        assertEquals(AgentVisualStage.RECEIPT,agentVisualStage(Phase.READY,sending=true,sendStep="confirm: WAIT"))
+        assertEquals(AgentVisualStage.UNCERTAIN,agentVisualStage(Phase.READY,uncertain=true))
+        assertEquals(AgentVisualStage.HISTORY,agentVisualStage(Phase.READY,work=AgentWork.DONE,history=true))
+        assertEquals(AgentVisualStage.BLOCKED,agentVisualStage(Phase.ACTION,sending=true))
+        assertEquals(AgentVisualStage.QUEUED,agentVisualStage(Phase.READY,queued=true))
+        assertEquals(AgentVisualStage.WORKING,agentVisualStage(Phase.READY,groupWork=AgentWork.WORKING))
+        assertEquals(AgentVisualStage.DONE,agentVisualStage(Phase.READY,work=AgentWork.DONE))
+        assertEquals(AgentVisualStage.IDLE,agentVisualStage(Phase.READY))
+    }
     @Test fun historyChangesRequireOwnedConversationAndRetainedResults(){
         val project="https://chatgpt.com/g/g-p-test/project"
         val url=project.removeSuffix("/project")+"/c/worker"
