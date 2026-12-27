@@ -32,8 +32,19 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
+ return{out,loc,mediaErrors,diagnostics:()=>w.__floatingDiagnostics(),scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
+test('diagnostic export reports command type without transcript or capability',()=>{
+ const f=fixture(),key='0123456789abcdef0123456789abcdef';
+ f.setAgent(key);f.agentUser('private user text [FB_CAP:'+key+']');
+ f.agentResponse('private assistant text\nFB SIGNAL secret note');
+ f.change('AGENT_REPLY');
+ const result=f.diagnostics(),encoded=JSON.stringify(result);
+ assert.equal(result.command,'SIGNAL');
+ assert.equal(result.grant,true);
+ assert.ok(!encoded.includes(key)&&!encoded.includes('private')&&!encoded.includes('secret note'));
+ assert.ok(Array.isArray(result.nodes));
+});
 test('only confirmed idle after active generation is ready',()=>{
  const f=fixture();assert.deepEqual(f.out,['IDLE']);f.change('BUSY');f.change('UNKNOWN');f.advance(2000);
  assert.deepEqual(f.out,['IDLE','BUSY','UNKNOWN']);f.change('IDLE');f.advance(1799);

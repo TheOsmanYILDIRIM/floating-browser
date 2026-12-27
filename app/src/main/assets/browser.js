@@ -685,6 +685,51 @@
      if(observed().state==="ACTION")return "APPROVAL";
      return "";
    }
+   // Explicit export only; no transcript, raw HTML, arbitrary attributes,
+   // cookies, storage, network bodies or credentials. Parent indexes preserve structure.
+   window.__floatingDiagnostics=()=>{
+     const limit=4000,nodes=[],stack=document.documentElement?[[document.documentElement,-1,0]]:[];
+     const ids=new Set(["prompt-textarea","composer-background","thread","main","sidebar","headlessui-portal-root"]);
+     const tests=new Set(["send-button","stop-button","composer","conversation-turn","assistant-message","user-message","conversation-error","model-switcher-dropdown-button","attach-button","voice-mode-button","profile-button","conversation-options-button","sidebar-toggle-button"]);
+     const roles=new Set(["button","textbox","dialog","alertdialog","alert","menu","menuitem","menuitemradio","listbox","option","slider","checkbox","radio","navigation","main","status","tab","tabpanel","tablist","group","form","list","listitem","link","heading","region","article","toolbar","combobox","presentation","img"]);
+     const flags=["aria-expanded","aria-checked","aria-selected","aria-pressed","aria-disabled","aria-hidden","contenteditable","disabled","hidden","data-stream-active"];
+     const labels=new Set(["send","send message","gönder","mesaj gönder","stop","stop generating","durdur","yanıtı durdur","cancel","iptal","delete","sil","delete chat","sohbeti sil","more","more options","daha fazla","high","medium","instant","extra high"]);
+     let clipped=false;
+     while(stack.length&&nodes.length<limit){
+       const [e,parent,depth]=stack.pop();
+       if(!e||depth>64){clipped=true;continue;}
+       const tag=String(e.tagName||"").toLowerCase();
+       if(!/^[a-z][a-z0-9-]{0,30}$/.test(tag))continue;
+       const get=k=>e.getAttribute?.(k),n={p:parent,t:tag};
+       const id=get("id"),testid=get("data-testid"),r=get("role");
+       if(ids.has(id))n.id=id;
+       if(tests.has(testid))n.testid=testid;
+       else if(/^conversation-turn-[0-9]+$/.test(testid||""))n.testid="conversation-turn-N";
+       else if(testid!=null)n.hasTestid=true;
+       if(roles.has(r))n.role=r;
+       const mr=role(e);if(mr==="assistant"||mr==="user")n.messageRole=mr;
+       for(const key of flags){const value=get(key);if(value!=null)n[key]=["","true","false","mixed","plaintext-only"].includes(value)?value:"present";}
+       const popup=get("aria-haspopup");if(["true","false","menu","listbox","dialog","grid","tree"].includes(popup))n.popup=popup;
+       const label=(get("aria-label")||"").trim().toLowerCase();if(label)n.label=labels.has(label)?label:"present";
+       if(get("data-message-id")!=null||get("data-turn-id")!=null)n.hasMessageId=true;
+       if(["button","input","textarea","select","form"].includes(tag)||n.role||n.id||n.testid)n.visible=visible(e);
+       const index=nodes.push(n)-1;
+       if(!["script","style","noscript","iframe","svg","canvas","template"].includes(tag)){
+         const children=e.children||[];
+         if(children.length>limit)clipped=true;
+         for(let i=Math.min(children.length,limit)-1;i>=0;i--)stack.push([children[i],index,depth+1]);
+       }
+     }
+     const latest=latestMessage("assistant"),value=latest?replyText(latest):"";
+     const line=value.trimEnd().split(/\r?\n/).at(-1)||"";
+     const op=/^FB (HELP|OPEN|LIST|SEND|INSPECT|DONE|WAIT|BLOCKED|SIGNAL|STOP|CLOSE|DELETE|RENAME|REASON|RECOVER|HANDOFF|LOOP|READY)(?: |$)/.exec(line)?.[1]||
+       /^\[FB_TEAM:[a-f0-9]{32}:(PLAN|READY|WAKE|WAIT|DONE|STOP|BLOCKED|SIGNAL|INSPECT|RECOVER|HANDOFF|CLOSE|REASON|DELETE|RENAME):/.exec(line)?.[1]||
+       (/^\[FB_(?:START|AGENT):/.test(line)?"LOOP":"NONE");
+     const grant=agentEvidence(agentKey),c=composer();
+     return {schema:1,revision,phase:observed().state,grant:grant.grant,grantKind:grant.kind,wakeStep:grant.wakeStep??-1,
+       deliveryHeaderPresent:!!grant.teamHeader,command:op,replyLength:value.length,
+       composerPresent:!!c,draftPresent:!!c&&!!draft(c),fault:agentFault(),nodes,truncated:clipped||stack.length>0||nodes.length>=limit};
+   };
    // Read only the active tab, on explicit coordinator request. No history scan.
    window.__floatingAgentInspect=kind=>{
      const e=latestMessage();

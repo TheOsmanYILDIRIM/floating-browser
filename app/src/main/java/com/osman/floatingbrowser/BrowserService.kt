@@ -84,6 +84,63 @@ private class WindowOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistryO
 }
 class BrowserService:Service() {
     private val windows=LinkedHashMap<String,BrowserWindow>()
+    private val diagnosticLog=GroupDiagnosticLog()
+    private var diagnosticExporting=false
+    private fun diagnostic(id:String,event:String,code:String=""){
+        val session=windows[id]?.s
+        val rootId=session?.agentParent?.takeIf{it.isNotBlank()}?:id
+        diagnosticLog.add(rootId,id,event,code,System.currentTimeMillis())
+    }
+    private fun exportGroupDiagnostics(source:BrowserWindow){
+        if(diagnosticExporting)return
+        val rootId=source.s.agentParent.ifBlank{source.s.id}
+        val parent=windows[rootId]?:source
+        val project=AgentProject.fromChat(parent.s.url)
+        val group=windows.values.filter{it.s.id==parent.s.id||it.s.agentParent==parent.s.id}.take(16)
+        diagnosticExporting=true
+        val started=System.currentTimeMillis()
+        val tabs=linkedMapOf<String,JSONObject>()
+        val native=JSONObject().put("schema",1).put("createdAt",started)
+            .put("appVersion",runCatching{packageManager.getPackageInfo(packageName,0).versionName}.getOrNull()?:"unknown")
+            .put("androidApi",Build.VERSION.SDK_INT).put("root",parent.s.id)
+            .put("scope","selected coordinator and direct children only")
+            .put("privacy","No message text, drafts, raw URLs, credentials, cookies, storage or network bodies. Structural snapshot only.")
+        val team=teams[parent.s.id]
+        native.put("team",JSONObject().put("present",team!=null).put("active",team?.let{teamValid(it)}==true)
+            .put("sentCount",teamCounts[parent.s.id]?:0)
+            .put("queue",JSONArray(teamMail.filter{it.root==parent.s.id}.map{JSONObject().put("target",it.target).put("kind",it.kind).put("retries",it.retries)}))
+            .put("workers",JSONArray(team?.workers.orEmpty().map{w->JSONObject().put("tab",w.window?:"").put("slot",w.assignment.id)
+                .put("state",w.state.name).put("online",w.online).put("attempts",w.attempts).put("reasoning",w.assignment.reasoning)
+                .put("bound",diagnosticRoute(w.boundUrl)).put("old",diagnosticRoute(w.oldUrl))})))
+        fun finish(){
+            native.put("tabs",JSONArray(tabs.values.toList()))
+            native.put("events",diagnosticLog.snapshot(parent.s.id))
+            // Compression and file IO do not run on the main thread.
+            Thread{
+                val result=runCatching{writeDiagnosticZip(cacheDir,native,started)}
+                Handler(Looper.getMainLooper()).post{
+                    diagnosticExporting=false
+                    if(shuttingDown)return@post
+                    result.onSuccess{file->
+                        runCatching{
+                            val uri=androidx.core.content.FileProvider.getUriForFile(this,packageName+".uploads",file)
+                            val intent=Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM,uri)
+                                .setClipData(ClipData.newRawUri("Floating Browser diagnostics",uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            startActivity(Intent.createChooser(intent,tr("Tanılama paketini paylaş","Share diagnostic package")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure{Toast.makeText(this,tr("Paket hazır, paylaşım açılamadı","Package created; sharing unavailable"),Toast.LENGTH_LONG).show()}
+                    }.onFailure{Toast.makeText(this,tr("Tanılama paketi oluşturulamadı","Could not create diagnostic package"),Toast.LENGTH_LONG).show()}
+                }
+            }.start()
+        }
+        if(group.isEmpty()){finish();return}
+        group.forEach{child->
+            val permitted=child===parent||project!=null&&AgentProject.same(project,child.s.url)
+            child.captureDiagnostics(permitted){data->
+                tabs[child.s.id]=data
+                if(tabs.size==group.size)finish()
+            }
+        }
+    }
     private val teams=mutableStateMapOf<String,AgentTeam>()
     private data class TeamMail(val root:String,val target:String,val text:String,val retries:Int=0,val kind:String="event")
     private val teamMail=mutableStateListOf<TeamMail>()
@@ -102,16 +159,18 @@ class BrowserService:Service() {
         val now=SystemClock.elapsedRealtime()
         val previous=teams[root]?.worker(w.assignment.id)
         val logs=((previous?.log?:w.log)+("$now "+state.name+" "+note.take(180))).takeLast(8)
+        diagnostic(w.window?:root,"worker_state",(previous?.state?.name?:"NONE")+"->"+state.name)
         updateWorker(root,w.copy(state=state,note=note.take(500),since=now,log=logs,online=previous?.online?:w.online))
     }
     private fun cleanTeamText(text:String)=text.replace(Regex("\\[FB_(?:CAP|START|AGENT|WAKE|TEAM):[^\\n]*|(?m)^FB [^\\n]*"),"[control omitted]").take(2400)
     private fun mail(t:AgentTeam,target:String,text:String,kind:String="event"):Boolean{
-        if(!teamValid(t)||(teamCounts[t.root]?:0)>=30)return false
-        if(target!=t.root&&t.member(target)?.state?.terminal()!=false)return false
+        if(!teamValid(t)||(teamCounts[t.root]?:0)>=30){diagnostic(target,"queue_rejected","team_or_budget");return false}
+        if(target!=t.root&&t.member(target)?.state?.terminal()!=false){diagnostic(target,"queue_rejected","target_unavailable");return false}
         val item=TeamMail(t.root,target,cleanTeamText(text),kind=kind)
         if(item in teamMail)return true
-        if(teamMail.count{it.root==t.root}>=32)return false
+        if(teamMail.count{it.root==t.root}>=32){diagnostic(target,"queue_rejected","full");return false}
         if(kind=="assignment")teamMail.add(0,item) else teamMail.add(item)
+        diagnostic(target,"queued",kind)
         return true
     }
     private fun report(t:AgentTeam,w:AgentWorker,note:String)=mail(t,t.root,agentRoleLabel(w.assignment.role)+" · "+note)
@@ -392,7 +451,7 @@ class BrowserService:Service() {
                 if(w.state!=AgentWork.HANDSHAKE||AgentProject.fromChat(reply.url)!=t.project)return false
                 val owned=window.identityOwnedUrl(t,w,reply.url)
                 if(mail(t,id,t.beginMessage(w),kind="assignment")){
-                    workerState(t.root,w.copy(boundUrl=reply.url,ownedUrl=owned),AgentWork.WORKING,"Identity confirmed")
+                    workerState(t.root,w.copy(boundUrl=reply.url,ownedUrl=owned),AgentWork.WAITING,"Identity confirmed; assignment queued")
                 }else{
                     workerState(t.root,w.copy(boundUrl=reply.url,ownedUrl=owned),AgentWork.BLOCKED,"Assignment queue unavailable; inspect before retry")
                     report(t,w,"Assignment queue unavailable; inspect before retry")
@@ -409,9 +468,12 @@ class BrowserService:Service() {
                 report(t,w,"BLOCKED · "+note+"\nLast reply (data only): "+w.lastReply)
             }
             "SIGNAL"->{
-                if(target==null)report(t,w,"SIGNAL · "+note)
-                else if(target.window!=null&&target.state in setOf(AgentWork.WORKING,AgentWork.WAITING))mail(t,target.window,agentRoleLabel(w.assignment.role)+" SIGNAL: "+note)
-                else return false
+                val accepted=if(target==null)report(t,w,"SIGNAL · "+note)
+                    else if(target.window!=null&&target.state in setOf(AgentWork.WORKING,AgentWork.WAITING))mail(t,target.window,agentRoleLabel(w.assignment.role)+" SIGNAL: "+note)
+                    else false
+                if(!accepted)return false
+                // A final SIGNAL is not ongoing execution.
+                workerState(t.root,w,AgentWork.WAITING,"Signal sent; awaiting next instruction")
             }
             else->return false
         }
@@ -497,8 +559,9 @@ class BrowserService:Service() {
         }
         if((teamCounts[live.root]?:0)>=30){stopTeam(live.root);return}
         teamMail.remove(item);teamCounts[live.root]=(teamCounts[live.root]?:0)+1
-        if(w?.state==AgentWork.WAITING)workerState(live.root,w,AgentWork.WORKING,"Wake sent")
+        diagnostic(id,"dequeued",item.kind)
         window.sendTeam(item.text,live.root,reminder=item.kind=="reminder"){error->
+            diagnostic(id,"delivery_result",if(error.isBlank())"confirmed" else if(window.teamUncertain())"uncertain" else "failed_before_confirmation")
             if(error.isNotBlank()){
                 val active=teams[live.root]?.takeIf{teamValid(it)&&it.deadline==live.deadline}
                 val current=active?.member(id)
@@ -609,6 +672,7 @@ class BrowserService:Service() {
     private fun refreshDock(){if(Picker.active||MediaPermissionFlow.current!=null)closeSessionChooser();if(!switching){windows.values.toList().forEach{it.layout()};downloadBar?.sync()}}
     private fun selectWindow(id:String,requestFocus:Boolean=true){
         val target=windows[id]?:return
+        diagnostic(id,"tab_selected")
         closeSessionChooser();closeReplyPopup()
         switching=true
         try{
@@ -1208,7 +1272,15 @@ class BrowserService:Service() {
             pendingDelivery=null;teamSendUncertain=false
             teamSendDiagnostic="delivery: confirmed"
             SmartLoops.agentDiagnostics[s.id]="team:delivery-confirmed"
+            diagnostic(s.id,"delivery_proof","confirmed")
+            confirmWorkerWake(team.root,team.deadline,url)
             if(ticket.reminder)reportReminderDelivery(team.root,team.deadline,url)
+        }
+        private fun confirmWorkerWake(rootId:String,deadline:Long,url:String){
+            val live=teams[rootId]?.takeIf{teamValid(it)&&it.deadline==deadline}?:return
+            val worker=live.member(s.id)?.takeIf{AgentProject.sameConversation(it.boundUrl,url)}?:return
+            val state=confirmedWakeState(worker.state,true)
+            if(state!=worker.state)workerState(rootId,worker,state,"Delivery confirmed")
         }
         private fun reportReminderDelivery(rootId:String,deadline:Long,url:String){
             val live=teams[rootId]?.takeIf{teamValid(it)&&it.deadline==deadline}?:return
@@ -1264,6 +1336,36 @@ class BrowserService:Service() {
         private var teamLastSnapshot=0L
         private var teamProgress=""
         private var teamProgressAt=0L
+        internal fun captureDiagnostics(permitted:Boolean,done:(JSONObject)->Unit){
+            val v=web;val epoch=pageEpoch;val url=v.url.orEmpty()
+            val loop=SmartLoops.visibleRun(s)
+            val native=JSONObject().put("tab",s.id).put("parent",s.agentParent).put("slot",s.agentAlias)
+                .put("route",diagnosticRoute(url)).put("mode",s.mode.name).put("phase",s.phase.name)
+                .put("revision",teamObservedRevision).put("readRevision",readRevision).put("pageEpoch",epoch)
+                .put("online",teamOnline).put("fault",diagnosticCode(teamPageFault))
+                .put("draftClear",teamDraftClear).put("nativeDraftPresent",nativeDraft.text.isNotBlank())
+                .put("nativeOpen",nativeOpen).put("nativeSending",nativeSending).put("quickSending",quickSending)
+                .put("pendingDelivery",pendingDelivery!=null).put("pendingIdentity",pendingIdentity!=null)
+                .put("uncertain",teamSendUncertain).put("reasoningInFlight",reasoningInFlight)
+                .put("historyBusy",historyBusy).put("rendererUnresponsive",rendererUnresponsive)
+                .put("sendStage",diagnosticCode(teamSendDiagnostic))
+                .put("lastDecision",diagnosticCode(SmartLoops.agentDiagnostics[s.id].orEmpty()))
+                .put("loop",JSONObject().put("status",loop?.status?.name?:"NONE").put("count",loop?.count?:0)
+                    .put("pending",loop?.pending==true).put("userWait",loop?.waitingForUser()==true))
+                .put("eligibleToSend",teamCanSend()).put("managerOpen",managerOpen)
+                .put("routeReady",teamOf(s.id)?.let{agentTabReady(it,url)}==true)
+            if(!permitted||!NativeChatInput.allowed(url)||!attached||rendererUnresponsive){done(native.put("domStatus","unavailable_or_outside_scope"));return}
+            var finished=false
+            val timeout=Runnable{if(!finished){finished=true;done(native.put("domStatus","timeout"))}}
+            root.postDelayed(timeout,4000L)
+            runCatching{v.evaluateJavascript("typeof window.__floatingDiagnostics==='function'?window.__floatingDiagnostics():null"){raw->
+                if(finished)return@evaluateJavascript
+                finished=true;root.removeCallbacks(timeout)
+                if(v!==web||epoch!=pageEpoch||url!=v.url||!attached){done(native.put("domStatus","changed"));return@evaluateJavascript}
+                val dom=runCatching{JSONObject(raw.orEmpty())}.getOrNull()
+                done(if(dom!=null)native.put("domStatus","captured").put("dom",dom) else native.put("domStatus","unavailable"))
+            }}.onFailure{if(!finished){finished=true;root.removeCallbacks(timeout);done(native.put("domStatus","failed"))}}
+        }
         internal fun inspectTeam(kind:String,done:(String)->Unit){
             val status=s.url+" · "+s.phase+" · "+teamFault()+" · "+(if(teamOf(s.id)?.let{agentTabReady(it,web.url.orEmpty())}==true)"tab ready" else "tab waiting")+" · "+(if(teamOnline)"online" else "offline")+" · "+(SmartLoops.agentDiagnostics[s.id]?:"")+" · "+(if(teamSendUncertain)"send uncertain" else "no uncertain send")+" · "+teamSendDiagnostic
             if(kind in setOf("STATUS","NETWORK","LOG")){done(status);return}
@@ -1308,7 +1410,10 @@ class BrowserService:Service() {
                     deliveryInFlight=false
                     if(error.isEmpty()||!teamSendUncertain)pendingDelivery=null
                     if(error.isNotEmpty()&&!teamSendUncertain)lastTeamDeliveryHeader=""
-                    if(error.isEmpty()&&reminder)reportReminderDelivery(t.root,t.deadline,url)
+                    if(error.isEmpty()){
+                        confirmWorkerWake(t.root,t.deadline,url)
+                        if(reminder)reportReminderDelivery(t.root,t.deadline,url)
+                    }
                 }
                 if(identity!=null){
                     identityInFlight=false
@@ -1545,6 +1650,8 @@ class BrowserService:Service() {
                         }
                     }
                     SmartLoops.agentDiagnostics[s.id]=diagnostic
+                    this@BrowserService.diagnostic(s.id,"command",teamCommand?.op?:if(command!=null)"LOOP" else "NONE")
+                    this@BrowserService.diagnostic(s.id,"decision",diagnostic)
                     android.util.Log.i("FloatingSmartLoop","reply revision="+revision+" result="+diagnostic)
                 }
                 if(SmartLoops.watchesReply(s.id))tickLoop(revision,url)
@@ -1602,6 +1709,7 @@ class BrowserService:Service() {
             val agentSend=deliveryHeader!=null||replaceAgentDraft||SmartLoops.active(s.id)
             if(agentSend)agentSendFailed=false
             teamSendDiagnostic="prepare: starting"
+            diagnostic(s.id,"send_stage","prepare")
             quickSending=true
             val started=SystemClock.elapsedRealtime()
             var clicked=false
@@ -1630,6 +1738,7 @@ class BrowserService:Service() {
                     }
                 }
                 if(agentSend&&v===web&&pageEpoch==epoch)agentSendFailed=error.isNotEmpty()
+                diagnostic(s.id,"send_finish",if(error.isEmpty())"confirmed" else if(clicked)"uncertain" else "not_confirmed")
                 evidence?.invoke(error.isNotEmpty()&&clicked)
                 done(error)
             }
@@ -1645,6 +1754,7 @@ class BrowserService:Service() {
                 override fun run(){
                     evaluate("window.__floatingQuickStatus("+arg+")"){state->
                         teamSendDiagnostic="confirm: "+state.take(40)
+                        diagnostic(s.id,"send_confirm",state)
                         when {
                             state=="SENT"->finish("")
                             state=="WAIT"&&SystemClock.elapsedRealtime()-started<(if(revision==null)15000L else 9000L)->root.postDelayed(this,300)
@@ -1663,6 +1773,7 @@ class BrowserService:Service() {
                     teamSendDiagnostic="commit: sending"
                     evaluate("window.__floatingQuickCommit("+arg+")"){state->
                         teamSendDiagnostic="commit: "+state.take(40)
+                        diagnostic(s.id,"send_commit",state)
                         if(state in setOf("WAIT_BUTTON","WAIT_INSERT","STALE"))clicked=false
                         when {
                             state=="WAIT"->root.postDelayed(confirm,300)
@@ -1688,6 +1799,7 @@ class BrowserService:Service() {
             if(guard!=null&&!guard()){finish(tr("Gönderim durduruldu; web taslağını kontrol et.","Send stopped; check the web draft."));return}
             evaluate(prepare){state->
                 teamSendDiagnostic="prepare: "+state.take(40)
+                        diagnostic(s.id,"send_prepare",state)
                 when(state){
                     "PREPARED"->root.postDelayed(commit,160)
                     "DRAFT_EXISTS"->finish(tr("Web mesaj alanında taslak veya ek var. Önce onu kontrol et.","The web composer has a draft or attachment. Check it first."))
@@ -2254,6 +2366,7 @@ class BrowserService:Service() {
             }
         }
         private fun applyPhase(p:Phase){
+            if(p!=s.phase)diagnostic(s.id,"phase",s.phase.name+"->"+p.name)
             val target=AutomationSettings.value.completion(s.phase,p,s.mode,wasMode,pickerOpen||Picker.active)
             s.phase=p
             if(p==Phase.BUSY)agentSendFailed=false
@@ -2491,16 +2604,18 @@ class BrowserService:Service() {
                 }
                 override fun onReceivedHttpError(view:WebView,request:WebResourceRequest,errorResponse:WebResourceResponse){
                     super.onReceivedHttpError(view,request,errorResponse)
+                    if(view===web&&request.isForMainFrame)diagnostic(s.id,"http_error",errorResponse.statusCode.toString())
                     if(view===web&&historyBusy&&historyProbeUrl.isNotBlank()&&request.isForMainFrame&&
                         request.method=="GET"&&AgentProject.sameConversation(request.url.toString(),historyProbeUrl)){
                         historyProbeHttpStatus=errorResponse.statusCode
                     }
                 }
                 override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){
-                    if(view===web&&request.isForMainFrame){s.phase=Phase.ERROR;s.error=error.description.toString()}
+                    if(view===web&&request.isForMainFrame){diagnostic(s.id,"web_error",error.errorCode.toString());s.phase=Phase.ERROR;s.error=error.description.toString()}
                 }
                 override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean {
                     if(view!==web)return true
+                    diagnostic(s.id,"renderer_gone",if(detail.didCrash())"crash" else "killed")
                     replaceWebView(dead=true,load=false);return true
                 }
             }
@@ -3252,6 +3367,7 @@ class BrowserService:Service() {
                                 BrowserMenuSection.CHAT->{
                                     MenuRow(tr("Prompt ve Hook araçları","Prompt and hook tools"),onClick={openPromptHooks()},arrow=true,detail=PromptHooks.displayName(s.url))
                                     MenuRow("Compact",onClick={close();openChatCompact()},detail=tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),arrow=true)
+                                    MenuRow(tr("Tanılama ZIP paylaş","Share diagnostics ZIP"),onClick={close();exportGroupDiagnostics(this@BrowserWindow)},detail=tr("Ana sohbet + alt sekmeler · metin ve oturum bilgileri hariç","Main chat + children · excludes message text and credentials"))
                                     MenuRow(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),onClick={close();nativeEnabled=!nativeEnabled;closeNativeComposer()})
                                     if(contextTransfer.available(SystemClock.elapsedRealtime())!=null)MenuRow(tr("Bağlamı yapıştır","Paste context"),onClick={close();pasteChatContext()})
                                 }

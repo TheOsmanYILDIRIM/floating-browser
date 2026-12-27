@@ -94,6 +94,8 @@ internal fun agentVisualStage(phase:Phase,work:AgentWork?=null,groupWork:AgentWo
     work!=null->agentWorkVisual(work)
     else->agentWorkVisual(groupWork)
 }
+internal fun confirmedWakeState(state:AgentWork,confirmed:Boolean)=
+    if(confirmed&&state==AgentWork.WAITING)AgentWork.WORKING else state
 internal data class AgentWorker(val assignment:AgentAssignment,val window:String?=null,val state:AgentWork=AgentWork.QUEUED,
     val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true,val log:List<String> = emptyList(),val fresh:Boolean=false,val bootRetries:Int=0,val boundUrl:String="",val repairCount:Int=0,val lastReply:String="",val reasoningNotice:Boolean=false,val ownedUrl:String="")
 internal data class AgentTeam(val root:String,val rootUrl:String,val project:String,val deadline:Long,val workers:List<AgentWorker>,val closed:Boolean=false,val completionQueued:Boolean=false,val startedAt:Long=0L){

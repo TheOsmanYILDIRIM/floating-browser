@@ -308,6 +308,12 @@ class SmartAgentsTest {
         assertTrue(hook.length*5<AgentTeamProtocol.prompt(key).length)
     }
 
+    @Test fun wakeStateRequiresConfirmedDelivery(){
+        assertEquals(AgentWork.WAITING,confirmedWakeState(AgentWork.WAITING,false))
+        assertEquals(AgentWork.WORKING,confirmedWakeState(AgentWork.WAITING,true))
+        assertEquals(AgentWork.BLOCKED,confirmedWakeState(AgentWork.BLOCKED,true))
+        assertEquals(AgentWork.DONE,confirmedWakeState(AgentWork.DONE,true))
+    }
     @Test fun compactSendResolvesCurrentRoleAfterHandoffAndRejectsAmbiguity(){
         val role="GPU optimizasyonu"
         val project="https://chatgpt.com/g/g-p-test/project"
