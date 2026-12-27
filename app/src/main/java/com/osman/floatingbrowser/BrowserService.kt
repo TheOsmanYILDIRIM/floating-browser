@@ -276,8 +276,9 @@ class BrowserService:Service() {
             if(!AgentProject.same(live.project,currentUrl)){
                 if(window.waitForAgentRoute(live,w,currentUrl,now))return
                 if(w.state!=AgentWork.BLOCKED&&window.s.phase!=Phase.UNKNOWN){
-                    workerState(live.root,w,AgentWork.BLOCKED,"Project route mismatch")
-                    report(live,w,"Wrong project route; stopped")
+                    val reason="Project route mismatch ("+w.state.name+", "+AgentProject.routeKind(live.project,currentUrl)+")"
+                    workerState(live.root,w,AgentWork.BLOCKED,reason)
+                    report(live,w,reason+"; stopped")
                 }
                 return
             }
@@ -820,8 +821,10 @@ class BrowserService:Service() {
             }
         }
         internal fun waitForAgentRoute(t:AgentTeam,w:AgentWorker,url:String,now:Long):Boolean{
-            if(teamPageFault.isNotBlank()||s.phase in setOf(Phase.ACTION,Phase.ERROR))return false
+            if(teamPageFault in setOf("APPROVAL","USAGE_LIMIT","CONTEXT_LIMIT")||s.phase==Phase.ACTION)return false
             val ticket=pendingIdentity?.takeIf{it.key==agentCapabilityKey}
+            // On an unverified route, including a transient error page, do not
+            // execute any command, send or retry; wait for the verified project.
             return awaitAgentRoute(t.project,url,w.state,w.since,now,ticket)
         }
         internal fun teamUncertain()=teamSendUncertain
@@ -976,7 +979,7 @@ class BrowserService:Service() {
                         reply.userMessageId.isBlank()->"no-user-id"
                         teamCommand!=null->{
                             if(pendingDelivery!=null){readRevision=-1;"team:delivery-proof-pending"}
-                            else if(teamCommand.op=="READY"&&pendingIdentity!=null)"team:identity-proof-pending"
+                            else if(teamCommand.op=="READY")"team:identity-proof-required"
                             else if(turnKey in consumedAgentTurns||consumedAgentTurns.size>=10000)"team:already-consumed"
                             else if(SmartLoops.active(s.id))"team:loop-active"
                             else{

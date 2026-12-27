@@ -176,7 +176,7 @@ class SmartAgentsTest {
         val placeholder=alias+"/c/new"
         val transient="https://chatgpt.com/c/abc"
         val established=alias+"/c/abc"
-        for(url in listOf(alias,placeholder)){
+        for(url in listOf(alias,placeholder,"https://chatgpt.com/","https://chatgpt.com/g/g-p-one/new","https://chatgpt.com/c/new","https://chatgpt.com/c/abc","https://chatgpt.com/g/g-p-one/project/c/new")){
             assertTrue(awaitAgentRoute(project,url,AgentWork.OPENING,0,1000,null))
             assertTrue(awaitAgentRoute(project,url,AgentWork.RECOVERING,0,1000,null))
             assertTrue(awaitAgentRoute(project,url,AgentWork.HANDSHAKE,0,1000,ticket))
@@ -185,12 +185,17 @@ class SmartAgentsTest {
         }
         assertTrue(awaitAgentRoute(project,transient,AgentWork.HANDSHAKE,0,1000,ticket))
         assertFalse(awaitAgentRoute(project,transient,AgentWork.HANDSHAKE,0,1000,null))
-        assertFalse(awaitAgentRoute(project,transient,AgentWork.OPENING,0,1000,ticket))
+        assertTrue(awaitAgentRoute(project,transient,AgentWork.OPENING,0,1000,ticket))
         assertFalse(awaitAgentRoute(project,transient,AgentWork.WORKING,0,1000,ticket))
         assertFalse(awaitAgentRoute(project,transient,AgentWork.HANDSHAKE,0,120000,ticket))
         assertFalse(awaitAgentRoute(project,transient,AgentWork.HANDSHAKE,0,1000,ticket.copy(source=established)))
-        for(url in listOf("https://chatgpt.com/g/g-p-other/c/new","https://evil.test/c/abc","https://chatgpt.com@evil.test/c/abc","https://chat.openai.com/c/abc")){
+        assertFalse(awaitAgentRoute(project,transient,AgentWork.RECOVERING,0,120000,null))
+        assertFalse(awaitAgentRoute(project,transient,AgentWork.HANDSHAKE,0,1000,ticket.copy(deadline=1000)))
+        assertEquals("unverified-route",AgentProject.routeKind(project,transient))
+        assertEquals("verified",AgentProject.routeKind(project,established))
+        for(url in listOf("https://chatgpt.com/g/g-p-other/c/new","https://chatgpt.com/g/g-p-other","https://evil.test/c/abc","https://chatgpt.com@evil.test/c/abc","https://chat.openai.com/c/abc")){
             assertFalse(awaitAgentRoute(project,url,AgentWork.HANDSHAKE,0,1000,ticket))
+            assertFalse(awaitAgentRoute(project,url,AgentWork.OPENING,0,1000,null))
             assertFalse(AgentProject.same(project,url))
         }
         assertFalse(ticket.accepts(transient,1000))

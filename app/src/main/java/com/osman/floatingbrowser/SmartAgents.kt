@@ -22,21 +22,15 @@ internal object AgentProject {
         return "https://"+u.host+"/g/"+m.groupValues[1]+"/project"
     }
     fun same(project:String,url:String)=fromChat(url)==project||fromHome(url)==project
-    // Navigation can briefly expose a project alias or a new-chat placeholder.
-    // These addresses are WAIT-only: same() remains the sole scope gate.
-    fun openingPlaceholder(project:String,url:String):Boolean{
-        val p=uri(project)?:return false
-        if(fromHome(project)!=project)return false
-        val u=uri(url)?:return false
-        if(u.host!=p.host)return false
-        val base=p.rawPath.removeSuffix("/project")
-        return u.rawPath.trimEnd('/') in setOf(base,base+"/c/new")
-    }
-    fun unscopedChat(project:String,url:String):Boolean{
-        val p=uri(project)?:return false
-        if(fromHome(project)!=project)return false
-        val u=uri(url)?:return false
-        return u.host==p.host&&Regex("^/c/[A-Za-z0-9_-]+/?$").matches(u.rawPath.orEmpty())
+    // A same-origin route without a different explicit project is quarantined,
+    // not trusted. Neither same(), fromChat() nor send/command scope changes.
+    fun routeKind(project:String,url:String):String{
+        val p=uri(project)?.takeIf{fromHome(project)==project}?:return "invalid-project"
+        val u=uri(url)?.takeIf{it.host==p.host}?:return "different-origin"
+        if(same(project,url))return "verified"
+        val expected=p.rawPath.removeSuffix("/project").substringAfter("/g/")
+        val explicit=Regex("^/g/([A-Za-z0-9_-]+)(?:/|$)").find(u.rawPath.orEmpty())?.groupValues?.get(1)
+        return if(explicit!=null&&explicit!=expected)"different-project" else "unverified-route"
     }
 }
 internal data class AgentAssignment(val id:String,val role:String,val task:String,val ref:String,val after:Set<String>)
@@ -120,12 +114,11 @@ internal data class AgentIdentityTicket(val source:String,val project:String,val
 }
 /** Deferring an address check never permits a send or accepts an identity proof. */
 internal fun awaitAgentRoute(project:String,url:String,state:AgentWork,since:Long,now:Long,ticket:AgentIdentityTicket?):Boolean{
-    if(now-since>=120000L)return false
+    if(now-since>=120000L||AgentProject.routeKind(project,url)!="unverified-route")return false
     return when(state){
-        AgentWork.OPENING,AgentWork.RECOVERING->AgentProject.openingPlaceholder(project,url)
+        AgentWork.OPENING,AgentWork.RECOVERING->true
         AgentWork.HANDSHAKE->ticket!=null&&ticket.project==project&&now<ticket.deadline&&
-            AgentProject.fromHome(ticket.source)==project&&
-            (AgentProject.openingPlaceholder(project,url)||AgentProject.unscopedChat(project,url))
+            AgentProject.fromHome(ticket.source)==project
         else->false
     }
 }
