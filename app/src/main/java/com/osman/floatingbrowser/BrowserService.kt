@@ -56,7 +56,6 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.*
@@ -351,7 +350,7 @@ class BrowserService:Service() {
     private fun showSessionChooser(shortcuts:Boolean){
         if(shuttingDown||Picker.active||MediaPermissionFlow.current!=null||windows.isEmpty()||windows.values.any{it.s.mode!=Mode.MINI})return
         closeSessionChooser();closeReplyPopup()
-        val cards=dockRoots().mapNotNull{session->windows[session.id]?.let{window->SessionCard(session,if(shortcuts)null else window.capturePreview())}}
+        val cards=dockSessions().mapNotNull{session->windows[session.id]?.let{window->SessionCard(session,if(shortcuts)null else window.capturePreview())}}
         val chooser=SessionChooser(overlayContext,wm,bounds(),cards,shortcuts,
             canAdd={windows.size<MAX_LIVE_SESSIONS},
             capture={id->windows[id]?.capturePreview()},
@@ -416,18 +415,7 @@ class BrowserService:Service() {
     }
     private fun recent()=orderedSessions(BrowserState.sessions.toList())
     private fun groupRoot(session:Session)=agentGroupRoot(session,BrowserState.sessions.toList())
-    private fun dockRoots()=recent().map{session->windows[groupRoot(session)]?.s?:session}.distinctBy{it.id}
-    private fun dockSessions()=agentDockSessions(BrowserState.sessions.toList())
-    private fun agentDockLabel(session:Session):String?{
-        val root=groupRoot(session)
-        if(root!=session.id)return session.agentAlias.takeIf{it in setOf("A1","A2","A3")}?: "A"
-        return if(agentGroupMembers(root,BrowserState.sessions.toList()).isNotEmpty()||teams[root]!=null)tr("ANA","MAIN") else null
-    }
-    private fun agentDockState(session:Session):AgentDockStatus{
-        val root=groupRoot(session)
-        val team=teams[root]
-        return if(root==session.id)coordinatorDockStatus(team) else agentDockStatus(team?.member(session.id))
-    }
+    private fun dockSessions()=recent().map{session->windows[groupRoot(session)]?.s?:session}.distinctBy{it.id}
     private fun dockHost(id:String)=!switching&&windows.isNotEmpty()&&windows.values.all{it.s.mode==Mode.MINI}&&dockSessions().firstOrNull()?.id==id
     private fun refreshDock(){if(Picker.active||MediaPermissionFlow.current!=null)closeSessionChooser();if(!switching){windows.values.toList().forEach{it.layout()};downloadBar?.sync()}}
     private fun selectWindow(id:String,requestFocus:Boolean=true){
@@ -1992,9 +1980,7 @@ class BrowserService:Service() {
             baseH=(h*s.height).roundToInt().coerceIn(dp(220).coerceAtMost(h),h)
             val mode=s.mode
             dockShown=mode==Mode.MINI&&dockHost(s.id)
-            val dockItems=dockSessions()
-            val grouped=dockItems.any{agentDockLabel(it)!=null}
-            dockGeometry=DockGeometry.create(dp(AppearanceSettings.value.miniSize),dp(if(grouped)39 else 28),dp(3),dockItems.size,w,h,separate=grouped)
+            dockGeometry=DockGeometry.create(dp(AppearanceSettings.value.miniSize),dp(28),dp(3),dockSessions().size,w,h)
             val permissionUi=MediaPermissionFlow.current!=null||Picker.active||LoopLibraryVisibility.visible
             // Keep the input window opaque to WindowManager; only its drawn badge is translucent.
             lp.alpha=if(permissionUi)0f else if(dockShown)1f else if(mode==Mode.MINI)0f else s.opacity
@@ -2347,20 +2333,18 @@ class BrowserService:Service() {
             AgentDockStatus.DONE->tr("Tamamlandı","Done")
             AgentDockStatus.STOPPED->tr("Durdu","Stopped")
         }
-        @Composable private fun DockAgentMark(label:String,status:AgentDockStatus,diameter:Dp,modifier:Modifier){
-            val tint=agentStatusColor(status)
-            val coordinator=label in setOf("ANA","MAIN")
-            val shape=if(coordinator)RoundedCornerShape(28) else CircleShape
-            Box(modifier.size(diameter).background(Color(0xFF171321),shape).border(2.dp,tint,shape),contentAlignment=Alignment.Center){
-                Text(label,color=Color(0xFFF5F3FF),fontWeight=FontWeight.Bold,
-                    fontSize=(diameter.value*(if(coordinator).28f else .34f)).coerceIn(9f,25f).sp,
-                    maxLines=1,softWrap=false)
-            }
+        private fun dockAgentDots(session:Session)=agentDockChildren(session.id,BrowserState.sessions.toList()).map{child->
+            child.agentAlias to agentDockStatus(teams[session.id]?.member(child.id))
         }
-        @Composable private fun DockAgentStatusBadge(status:AgentDockStatus,diameter:Dp,modifier:Modifier){
-            val tint=agentStatusColor(status)
-            Box(modifier.size(diameter).background(Color(0xFF171321),CircleShape).border(1.dp,tint,CircleShape),contentAlignment=Alignment.Center){
-                Text(status.glyph,color=tint,fontWeight=FontWeight.Bold,fontSize=(diameter.value*.70f).coerceIn(8f,20f).sp,maxLines=1,softWrap=false)
+        @Composable private fun DockAgentDots(dots:List<Pair<String,AgentDockStatus>>,modifier:Modifier){
+            if(dots.isEmpty())return
+            Canvas(modifier){
+                val d=size.minDimension
+                dots.forEachIndexed{i,(_,status)->
+                    val center=Offset(size.width*AgentDotLayout.X,size.height*AgentDotLayout.y(i))
+                    drawCircle(Color(0xFF10151C),d*(AgentDotLayout.RADIUS+AgentDotLayout.OUTLINE),center)
+                    drawCircle(agentStatusColor(status),d*AgentDotLayout.RADIUS,center)
+                }
             }
         }
         @Composable private fun Mini(){
@@ -2390,22 +2374,21 @@ class BrowserService:Service() {
                             val tiny=with(density){position.size.toDp()}
                             val task=windows[other.id]?.dockTask()
                             val otherPhase=windows[other.id]?.dockPhase()?:other.phase
-                            val role=agentDockLabel(other)
-                            val agentState=agentDockState(other)
-                            val description=(role?.let{it+" "+other.agentRole+" · "+agentStatusText(agentState)+" · "}?:"")+miniTitle(other.title)+" · "+miniPhaseText(otherPhase)+(task?.let{" · Smart Loop: "+runStatus(it)}?:"")
+                            val dots=dockAgentDots(other)
+                            val description=miniTitle(other.title)+" · "+miniPhaseText(otherPhase)+(task?.let{" · Smart Loop: "+runStatus(it)}?:"")+dots.joinToString(""){(alias,state)->" · "+alias+" "+agentStatusText(state)}
                             Box(Modifier.absoluteOffset(x=with(density){position.left.toDp()},y=with(density){position.top.toDp()})
                                 .size(tiny).semantics{contentDescription=description},
                                 contentAlignment=Alignment.Center){
                                 DockAura(otherPhase,otherColor,otherMotion,Modifier.matchParentSize(),false,task,clock,other.phase)
-                                if(role!=null)DockAgentMark(role,agentState,tiny*.92f,Modifier.align(Alignment.Center))
-                                else if(other.siteIcon!=null)SiteMark(other,Modifier.fillMaxSize(.78f).graphicsLayer{
+                                if(other.siteIcon!=null)SiteMark(other,Modifier.fillMaxSize(if(dots.isEmpty()).78f else AgentDotLayout.SITE_SIZE).graphicsLayer{
+                                    translationX=if(dots.isEmpty())0f else tiny.toPx()*(AgentDotLayout.SITE_X-.5f)
                                     val pulse=DockAttention.pulse(otherPhase,otherMotion.value)
                                     scaleX=1f+.06f*pulse;scaleY=scaleX
                                 })
                                 else Box(Modifier.size((tiny*.43f).coerceAtLeast(2.dp)).background(otherColor,CircleShape))
-                                if(otherPhase!=Phase.IDLE)Box(Modifier.align(if(role==null)Alignment.BottomEnd else Alignment.BottomStart).size((tiny*(if(role==null).29f else .23f)).coerceAtLeast(6.dp)).background(otherColor,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape))
+                                if(otherPhase!=Phase.IDLE)Box(Modifier.align(Alignment.BottomEnd).size((tiny*.29f).coerceAtLeast(6.dp)).background(otherColor,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape))
                                 if(task!=null)DockLoopBadge(task,Modifier.align(Alignment.TopStart).size((tiny*.38f).coerceAtLeast(10.dp)))
-                                if(role!=null)DockAgentStatusBadge(agentState,(tiny*.40f).coerceAtLeast(12.dp),Modifier.align(Alignment.BottomEnd))
+                                DockAgentDots(dots,Modifier.matchParentSize())
                             }
                         }
                     }
@@ -2413,22 +2396,21 @@ class BrowserService:Service() {
                     val (color,motion)=key(current.id){dockMotion(current)}
                     val badge=(main*.28f).coerceIn(14.dp,32.dp)
                     val task=windows[current.id]?.dockTask()
-                    val role=agentDockLabel(current)
-                    val agentState=agentDockState(current)
-                    val description=(role?.let{it+" "+current.agentRole+" · "+agentStatusText(agentState)+" · "}?:"")+miniTitle(current.title)+" · "+miniPhaseText(phase)+(task?.let{" · Smart Loop: "+runStatus(it)}?:"")
+                    val dots=dockAgentDots(current)
+                    val description=miniTitle(current.title)+" · "+miniPhaseText(phase)+(task?.let{" · Smart Loop: "+runStatus(it)}?:"")+dots.joinToString(""){(alias,state)->" · "+alias+" "+agentStatusText(state)}
                     val position=geometry.icons.first()
                     Box(Modifier.absoluteOffset(x=with(density){position.left.toDp()},y=with(density){position.top.toDp()}).size(main).semantics{contentDescription=description}){
                         DockAura(phase,color,motion,Modifier.matchParentSize(),true,task,clock,current.phase)
-                        if(role!=null)DockAgentMark(role,agentState,main*DockGeometry.MAIN_ICON_RATIO,Modifier.align(Alignment.Center))
-                        else SiteMark(current,Modifier.align(Alignment.Center).size(main*DockGeometry.MAIN_ICON_RATIO).graphicsLayer{
+                        SiteMark(current,Modifier.align(Alignment.Center).size(main*(if(dots.isEmpty())DockGeometry.MAIN_ICON_RATIO else AgentDotLayout.SITE_SIZE)).graphicsLayer{
+                            translationX=if(dots.isEmpty())0f else main.toPx()*(AgentDotLayout.SITE_X-.5f)
                             val pulse=DockAttention.pulse(phase,motion.value)
                             scaleX=1f+.065f*pulse;scaleY=scaleX
                         })
                         if(task!=null)DockLoopBadge(task,Modifier.align(Alignment.TopStart).size(badge))
-                        if(role!=null)DockAgentStatusBadge(agentState,badge,Modifier.align(Alignment.BottomEnd))
+                        DockAgentDots(dots,Modifier.matchParentSize())
                         // Normal chat completion is always green and round.
                         // Automation completion is a separate square badge.
-                        if(phase!=Phase.IDLE)Box(Modifier.align(if(role==null)Alignment.BottomEnd else Alignment.BottomStart).size(if(role==null)badge else badge*.75f)
+                        if(phase!=Phase.IDLE)Box(Modifier.align(Alignment.BottomEnd).size(badge)
                             .background(color,CircleShape).border(1.dp,Color(0xFF151A20),CircleShape),
                             contentAlignment=Alignment.Center){
                             Canvas(Modifier.fillMaxSize(.58f)){

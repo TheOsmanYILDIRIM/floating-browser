@@ -139,40 +139,33 @@ class SmartAgentsTest {
         assertFalse(ticket.accepts(project,999L))
     }
 
-    @Test fun dockKeepsCoordinatorAndEachAgentAsSeparateStableTargets(){
-        val root=Session("root","https://chatgpt.com/g/g-p-test/c/main").apply{lastUsed=1L}
-        val a=Session("a","https://chatgpt.com/g/g-p-test/c/a").apply{agentParent=root.id;agentAlias="A1";lastUsed=2L}
+    @Test fun compactDockDotsAreStableAndDoNotChangeGroupBounds(){
+        val root=Session("root","https://chatgpt.com/g/g-p-test/c/main")
+        val a=Session("a","https://chatgpt.com/g/g-p-test/c/a").apply{agentParent=root.id;agentAlias="A1"}
         val b=Session("b","https://chatgpt.com/g/g-p-test/c/b").apply{agentParent=root.id;agentAlias="A2";lastUsed=9L}
-        val other=Session("other","https://example.com").apply{lastUsed=4L}
-        val items=agentDockSessions(listOf(other,b,a,root))
-        assertEquals(listOf("root","a","b","other"),items.map{it.id})
-        for(size in listOf(52,76,120)){
-            for(count in 2..items.size){
-                val geometry=DockGeometry.create(size,39,3,count,360,800,separate=true)
-                assertEquals(count,geometry.icons.size)
-                geometry.icons.forEachIndexed{i,icon->
-                    assertEquals(i,geometry.target(icon.left+icon.size/2f,icon.top+icon.size/2f))
-                    geometry.icons.drop(i+1).forEach{other->
-                        assertTrue("overlapping dock bounds at "+size+" dp",
-                            icon.left+icon.size<=other.left||other.left+other.size<=icon.left||
-                            icon.top+icon.size<=other.top||other.top+other.size<=icon.top)
-                    }
-                }
-            }
+        val c=Session("c","https://chatgpt.com/g/g-p-test/c/c").apply{agentParent=root.id;agentAlias="A3"}
+        val other=Session("other","https://example.com")
+        val sessions=listOf(b,other,c,root,a)
+        assertEquals(listOf("a","b","c"),agentDockChildren(root.id,sessions).map{it.id})
+        assertEquals(listOf("root","other"),sessions.map{agentGroupRoot(it,sessions)}.distinct())
+        assertTrue(agentDockChildren(other.id,sessions).isEmpty())
+        val radius=AgentDotLayout.RADIUS+AgentDotLayout.OUTLINE
+        assertTrue(AgentDotLayout.X+radius<=1f)
+        assertTrue(AgentDotLayout.X-radius>=AgentDotLayout.SITE_X+AgentDotLayout.SITE_SIZE/2f)
+        for(i in 0..2){
+            assertTrue(AgentDotLayout.y(i)-radius>=0f)
+            assertTrue(AgentDotLayout.y(i)+radius<.71f)
+            if(i>0)assertTrue(AgentDotLayout.y(i)-AgentDotLayout.y(i-1)>radius*2f)
         }
-        other.lastUsed=10L
-        assertEquals(listOf("other","root","a","b"),agentDockSessions(listOf(other,b,a,root)).map{it.id})
     }
-    @Test fun agentDockStatusIsIndependentOfPagePhaseAndOfflineDoesNotEraseCompletion(){
+    @Test fun compactDockStatusUsesWorkerStateNotChatPhase(){
         val a=AgentAssignment("A1","Test","Verify","",emptySet())
-        val worker=AgentWorker(a,"child",AgentWork.WORKING)
-        val team=AgentTeam("root","https://chatgpt.com/g/g-p-test/c/main","https://chatgpt.com/g/g-p-test/project",1000,listOf(worker))
-        assertEquals(AgentDockStatus.WORKING,coordinatorDockStatus(team))
-        assertEquals(AgentDockStatus.WAITING,agentDockStatus(worker.copy(state=AgentWork.WAITING)))
-        assertEquals(AgentDockStatus.OFFLINE,agentDockStatus(worker.copy(online=false)))
-        assertEquals(AgentDockStatus.DONE,agentDockStatus(worker.copy(state=AgentWork.DONE,online=false)))
-        assertEquals(AgentDockStatus.DONE,coordinatorDockStatus(team.replace(worker.copy(state=AgentWork.DONE)).copy(closed=true)))
-        assertEquals(AgentDockStatus.BLOCKED,coordinatorDockStatus(team.replace(worker.copy(state=AgentWork.BLOCKED))))
+        val w=AgentWorker(a,"child",AgentWork.WORKING)
+        assertEquals(AgentDockStatus.WORKING,agentDockStatus(w))
+        assertEquals(AgentDockStatus.WAITING,agentDockStatus(w.copy(state=AgentWork.WAITING)))
+        assertEquals(AgentDockStatus.BLOCKED,agentDockStatus(w.copy(state=AgentWork.BLOCKED)))
+        assertEquals(AgentDockStatus.OFFLINE,agentDockStatus(w.copy(online=false)))
+        assertEquals(AgentDockStatus.DONE,agentDockStatus(w.copy(state=AgentWork.DONE,online=false)))
         assertEquals(AgentDockStatus.STOPPED,agentDockStatus(null))
     }
 }

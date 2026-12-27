@@ -73,18 +73,10 @@ internal fun agentGroupRoot(session:Session,sessions:List<Session>):String{
     return if(AgentProject.same(project,session.url))parent.id else session.id
 }
 internal fun agentGroupMembers(root:String,sessions:List<Session>)=sessions.filter{it.id!=root&&agentGroupRoot(it,sessions)==root}
-/** Keep the coordinator first within its group; each child retains a separate hit target. */
-internal fun agentDockSessions(sessions:List<Session>):List<Session>{
-    val recent=orderedSessions(sessions)
-    val roots=recent.map{agentGroupRoot(it,sessions)}.distinct()
-    return roots.flatMap{root->
-        listOfNotNull(sessions.firstOrNull{it.id==root})+
-            agentGroupMembers(root,sessions).sortedWith(compareBy<Session>{it.agentAlias}.thenByDescending{it.lastUsed})
-    }.distinctBy{it.id}
-}
-internal enum class AgentDockStatus(val glyph:String){
-    STARTING("…"), WORKING("▶"), WAITING("Ⅱ"), RECOVERING("↻"), BLOCKED("!"), OFFLINE("×"), DONE("✓"), STOPPED("■")
-}
+/** The compact dock shows one status dot per child, in stable top-to-bottom order. */
+internal fun agentDockChildren(root:String,sessions:List<Session>)=
+    agentGroupMembers(root,sessions).sortedWith(compareBy<Session>{it.agentAlias}.thenBy{it.id}).take(3)
+internal enum class AgentDockStatus{ STARTING, WORKING, WAITING, RECOVERING, BLOCKED, OFFLINE, DONE, STOPPED }
 internal fun agentDockStatus(worker:AgentWorker?):AgentDockStatus=when{
     worker==null||worker.state==AgentWork.STOPPED->AgentDockStatus.STOPPED
     worker.state==AgentWork.DONE->AgentDockStatus.DONE
@@ -97,14 +89,13 @@ internal fun agentDockStatus(worker:AgentWorker?):AgentDockStatus=when{
         else->AgentDockStatus.STARTING
     }
 }
-internal fun coordinatorDockStatus(team:AgentTeam?):AgentDockStatus{
-    val states=team?.workers.orEmpty().map(::agentDockStatus)
-    if(states.isEmpty())return AgentDockStatus.STOPPED
-    if(states.all{it==AgentDockStatus.DONE})return AgentDockStatus.DONE
-    if(team?.closed==true)return AgentDockStatus.STOPPED
-    return listOf(AgentDockStatus.BLOCKED,AgentDockStatus.OFFLINE,AgentDockStatus.RECOVERING,
-        AgentDockStatus.WORKING,AgentDockStatus.STARTING,AgentDockStatus.WAITING,AgentDockStatus.STOPPED)
-        .firstOrNull{it in states}?:AgentDockStatus.STOPPED
+internal object AgentDotLayout{
+    const val X=.87f
+    const val RADIUS=.065f
+    const val OUTLINE=.018f
+    const val SITE_SIZE=.70f
+    const val SITE_X=.42f
+    fun y(index:Int)=.21f+.19f*index
 }
 internal fun agentIdentityMessage(key:String,a:AgentAssignment,attempt:String):String=
     "[FB_TEAM_EVENT] Identity check: "+a.id+" | "+a.role+"\nAttempt: "+attempt+"\n[FB_CAP:"+key+"]\nDo not execute a task yet. Reply with only the exact final line below. Wait for the work message.\n[FB_TEAM:"+key+":READY:{}]"
