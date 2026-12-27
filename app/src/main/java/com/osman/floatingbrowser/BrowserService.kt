@@ -217,7 +217,7 @@ class BrowserService:Service() {
                 "INSPECT"->{
                     val w=target?:return false
                     val kind=c.data.optString("kind","STATUS").uppercase()
-                    if(kind !in setOf("STATUS","REPLY","ERROR","DRAFT","NETWORK","LOG","SCREEN"))return false
+                    if(kind !in setOf("STATUS","REPLY","ERROR","DRAFT","NETWORK","LOG","SCREEN","UI"))return false
                     val child=w.window?.let{windows[it]}
                     val summary=w.assignment.id+" "+w.assignment.role+" · "+w.state+" · task: "+w.assignment.task+" · ref: "+w.assignment.ref+
                         " · "+w.note+" · age "+((SystemClock.elapsedRealtime()-w.since)/1000)+"s · previous: "+w.oldUrl

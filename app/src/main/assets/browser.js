@@ -324,6 +324,11 @@
      if(scoped.length)return [...new Set(scoped)];
      return all('button[data-testid="model-switcher-dropdown-button"]').filter(effortEnabled);
    }
+   function menuGesture(trigger){
+     if(typeof PointerEvent!=="function"||typeof trigger.dispatchEvent!=="function")return false;
+     trigger.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,cancelable:true,pointerType:"mouse",button:0,buttons:1,isPrimary:true}));
+     return true;
+   }
    window.__floatingAgentReasoning=(expectedUrl,level,attempt)=>{
      if(location.href!==expectedUrl||!/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href))||
         typeof attempt!=="string"||!attempt||!Object.hasOwn(effortLabels,level)||!["IDLE","UNKNOWN"].includes(observed().state)||agentFault()||!composer()||!agentDraftClear())return "UNSAFE";
@@ -336,9 +341,11 @@
      const menus=all('[role="menu"],[role="listbox"]');
      if(!menus.length){
        if(a.verified||effortLabel(trigger,level)){reasonAction=null;return "VERIFIED";}
-       if(a.opened&&!a.clicked)return "SETTLING";
-       if(a.clicked&&a.openedAfterClick)return "SETTLING";
-       if(a.clicked)a.openedAfterClick=true;
+       if(a.opened&&!a.clicked||a.clicked&&a.openedAfterClick){
+         if(trigger.getAttribute?.("aria-expanded")!=="true"&&!a.alternate&&menuGesture(trigger)){a.alternate=true;return "OPENED";}
+         return "SETTLING";
+       }
+       if(a.clicked){a.openedAfterClick=true;a.alternate=false;}
        a.opened=true;trigger.click();return "OPENED";
      }
      // Refuse other menus, nested/ambiguous options, disabled choices, or an unowned popup.
@@ -360,7 +367,22 @@
    let historyAction=null;
    const historyText=e=>(e?.innerText||e?.textContent||"").trim();
    const historyLabel=(e,labels)=>[e?.getAttribute?.("aria-label"),historyText(e)].some(v=>typeof v==="string"&&labels.includes(v.trim().toLocaleLowerCase("en-US")));
-   const historyLinks=()=>all('nav a[href],aside a[href],a[data-testid^="history-item"],[data-testid="history-item"] a[href],[data-testid="conversation-item"] a[href]');
+   const historyRegion='nav,aside,[role="navigation"],#history,[data-testid="sidebar"],[data-testid="conversation-list"]';
+   const historyLinks=()=>all('nav a[href],aside a[href],a[data-testid^="history-item"],[data-testid="history-item"] a[href],[data-testid="conversation-item"] a[href],[role="navigation"] a[href],#history a[href],[data-testid="sidebar"] a[href],[data-testid="conversation-list"] a[href]');
+   const sidebarOpeners=()=>all('button[data-testid="open-sidebar-button"],button[aria-label="Open sidebar"],button[aria-label="Kenar çubuğunu aç"],button[aria-label="Kenar menüsünü aç"],button[aria-label="Yan çubuğu aç"]').filter(e=>effortEnabled(e)&&e.getAttribute?.("aria-expanded")!=="true");
+   function historyRow(link){
+     const region=link.closest?.(historyRegion)||link.closest?.('nav,aside');
+     if(!region)return null;
+     let row=link.closest?.('li,[data-testid="history-item"],[data-testid="conversation-item"]')||link.parentElement;
+     for(let i=0;row&&row!==region&&i<5;i++,row=row.parentElement){
+       const links=Array.from(row.querySelectorAll?.('a[href]')||[]).filter(visible);
+       if(links.length!==1||links[0]!==link)return null;
+       const controls=Array.from(row.querySelectorAll?.('button[aria-haspopup="menu"],button[data-testid="history-item-options"],button[data-testid="conversation-options"],[role="button"][aria-haspopup="menu"]')||[]).filter(effortEnabled);
+       if(controls.length===1)return {row,region,trigger:controls[0]};
+       if(controls.length>1)return null;
+     }
+     return null;
+   }
    const deletedNotices=()=>all('[role="status"],[role="alert"],[data-sonner-toast]').filter(e=>/^(chat deleted|conversation deleted|sohbet silindi|konuşma silindi|sohbetiniz silindi)[.!]?$/i.test(historyText(e)));
    const historyMatches=(expected)=>{
      const path=route(expected),id=path.split("/").pop();
@@ -379,23 +401,33 @@
        return "WAITING";
      }
      if(here!==expected||!["IDLE","UNKNOWN"].includes(observed().state)||agentFault()||!composer()||!agentDraftClear())return "UNSAFE";
-     if(matched.length!==1)return "HISTORY_ROW_UNAVAILABLE";
+     if(matched.length!==1){
+       if(matched.length>1)return "HISTORY_ROW_AMBIGUOUS";
+       if(h?.token===token&&h.stage==="sidebar")return "WAITING";
+       if(h?.token===token)return "HISTORY_ROW_UNAVAILABLE";
+       if(all('[role="dialog"],[role="menu"],[role="listbox"]').length)return "UNSAFE";
+       const openers=sidebarOpeners();
+       if(openers.length!==1)return "HISTORY_ROW_UNAVAILABLE";
+       historyAction={token,op,expected,title,stage:"sidebar"};
+       openers[0].click();return "OPENED";
+     }
      const link=matched[0];
-     if(!h||h.token!==token){
+     if(!h||h.token!==token||h.stage==="sidebar"){
        if(op==="RENAME"&&historyText(link)===title)return "RENAMED";
        if(all('[role="dialog"],[role="menu"],[role="listbox"]').length)return "UNSAFE";
-       const row=link.closest?.('li,[data-testid="history-item"],[data-testid="conversation-item"]')||link.parentElement;
-       const list=link.closest?.('nav,aside');
-       const buttons=Array.from(row?.querySelectorAll?.('button[aria-haspopup="menu"],button[data-testid="history-item-options"],button[data-testid="conversation-options"]')||[]).filter(effortEnabled);
-       if(!row||!list||buttons.length!==1||Array.from(row.querySelectorAll('a[href]')).filter(visible).length!==1||!historyText(link))return "HISTORY_CONTROL_UNAVAILABLE";
-       const trigger=buttons[0];
+       const found=historyRow(link);
+       if(!found||!historyText(link))return "HISTORY_CONTROL_UNAVAILABLE";
+       const {trigger,region:list}=found;
        h=historyAction={token,op,expected,title,oldTitle:historyText(link),trigger,list,stage:"menu"};
        trigger.click();return "OPENED";
      }
      if(h.expected!==expected||h.op!==op||h.title!==title||historyText(link)!==h.oldTitle)return "UNSAFE";
      if(h.stage==="menu"){
        const menus=all('[role="menu"]'),controlled=h.trigger.getAttribute?.("aria-controls");
-       if(!menus.length)return "WAITING";
+       if(!menus.length){
+         if(!h.alternate&&h.trigger.getAttribute?.("aria-expanded")!=="true"&&menuGesture(h.trigger)){h.alternate=true;return "OPENED";}
+         return "WAITING";
+       }
        if(h.trigger.getAttribute?.("aria-expanded")!=="true"||menus.length!==1||controlled&&menus[0].id!==controlled)return "UNSAFE";
        const labels=op==="DELETE"?["delete","sil","sohbeti sil"]:["rename","yeniden adlandır","adını değiştir"];
        const options=Array.from(menus[0].querySelectorAll('[role="menuitem"],[role="menuitemradio"]')).filter(e=>effortEnabled(e)&&historyLabel(e,labels));
@@ -444,6 +476,14 @@
      if(kind==="REPLY"){const assistant=latestMessage("assistant");return assistant?replyText(assistant).slice(-2000):"";}
      if(kind==="ERROR")return all('[role="alert"],[role="dialog"]').map(x=>x.innerText||"").join("\n").slice(0,1200);
      if(kind==="SCREEN")return (document.querySelector("main")?.innerText||"").slice(-1600);
+     if(kind==="UI"){
+       const describe=e=>({tag:e.tagName||"",testid:(e.getAttribute?.("data-testid")||"").slice(0,80),popup:e.getAttribute?.("aria-haspopup")||"",expanded:e.getAttribute?.("aria-expanded")||"",effort:Object.keys(effortLabels).filter(k=>effortLabel(e,k))});
+       const menu=all('[role="menu"],[role="listbox"]');
+       return JSON.stringify({effort:effortTriggers().map(describe),menus:menu.length,
+         options:menu.flatMap(m=>Array.from(m.querySelectorAll('[role="menuitem"],[role="menuitemradio"],[role="option"]')).filter(visible).map(describe)).slice(0,12),
+         sidebarOpeners:sidebarOpeners().map(describe),boundRows:historyMatches(location.href).length,historyRows:historyLinks().length,
+         boundRowControl:historyMatches(location.href).length===1&&!!historyRow(historyMatches(location.href)[0])}).slice(0,1500);
+     }
      return "";
    };
    // Chromium/ProseMirror can render adjacent paragraphs as two newlines

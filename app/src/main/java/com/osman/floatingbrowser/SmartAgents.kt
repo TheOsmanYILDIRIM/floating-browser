@@ -291,7 +291,7 @@ reasoning: inherit (değiştirme), instant, medium, high, extra_high. Yalnız ar
 Normal ilerleme yereldir; yalnız toplu sonuç veya müdahale olayı gelir. Ajan yanıtı seni doğrudan uyandırmaz.
 ## Koordinatör — Gerektiğinde müdahale
 ${prefix}WAIT:{}] — uygulama olayını bekle.
-${prefix}INSPECT:{"id":"A1","kind":"REPLY"}] — STATUS, REPLY, ERROR, DRAFT, NETWORK, LOG, SCREEN.
+${prefix}INSPECT:{"id":"A1","kind":"REPLY"}] — STATUS, REPLY, ERROR, DRAFT, NETWORK, LOG, SCREEN, UI (yalnız menü kontrol bilgileri).
 ${prefix}HANDOFF:{"id":"A1","note":"son doğrulanmış kontrol noktası"}] — yeni sohbet; RECOVER aynı sohbeti yeniden yükler.
 ${prefix}WAKE:{"id":"A1","note":"hatırlatma"}] — yalnız gerekli olduğunda; SIGNAL da kullanılabilir.
 ${prefix}STOP:{"id":"A1"}] — ajanı durdur; boş nesne tüm takımı durdurur.

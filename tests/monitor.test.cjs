@@ -975,7 +975,7 @@ test("history delete verifies exact target, explicit dialog and fresh provider s
  const list={getClientRects:visible,isConnected:true};
  const trigger={getClientRects:visible,getAttribute:k=>k==="aria-expanded"?String(open):null,click(){open=true}};
  const row={querySelectorAll:s=>s==='a[href]'?[link]:[trigger]};
- const link={getClientRects:visible,href:url,innerText:"Worker title",closest:s=>s==="nav,aside"?list:row};
+ const link={getClientRects:visible,href:url,innerText:"Worker title",closest:s=>s.startsWith("nav,aside")?list:row};
  const rootLink={getClientRects:visible,href:project.replace("/project","/c/root"),innerText:"Root"};
  const option={getClientRects:visible,innerText:"Delete",getAttribute:()=>null,click(){open=false;dialogOpen=true}};
  const menu={getClientRects:visible,querySelectorAll:()=>[option]};
@@ -1008,7 +1008,7 @@ test("history rename verifies existing title and saves exact replacement",()=>{
  const list={getClientRects:visible,isConnected:true};
  const trigger={getClientRects:visible,getAttribute:k=>k==="aria-expanded"?String(open):null,click(){open=true}};
  const row={querySelectorAll:s=>s==='a[href]'?[link]:[trigger]};
- const link={getClientRects:visible,href:url,get innerText(){return current},closest:s=>s==="nav,aside"?list:row};
+ const link={getClientRects:visible,href:url,get innerText(){return current},closest:s=>s.startsWith("nav,aside")?list:row};
  class Input{constructor(){this.val=current}get value(){return this.val}set value(x){this.val=x}getClientRects(){return visible()}getAttribute(){return null}dispatchEvent(){}}
  const input=new Input();
  const option={getClientRects:visible,innerText:"Rename",getAttribute:()=>null,click(){open=false;dialogOpen=true}};
@@ -1028,4 +1028,44 @@ test("history rename verifies existing title and saves exact replacement",()=>{
  assert.equal(rename(),"OPENED");assert.equal(rename(),"OPENED");
  assert.equal(rename(),"EDITED");assert.equal(rename(),"COMMITTED");
  assert.equal(rename(),"RENAMED");assert.equal(current,"A1 Görev");assert.equal(saves,1);
+});
+
+test("history opens one explicit sidebar control and still requires exact chat row",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker",project="https://chatgpt.com/g/g-p-test/project";
+ const loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"},w={};w.top=w;
+ let opens=0,rows=[],otherClicks=0;
+ const visible=()=>[{}],editor={getClientRects:visible,innerText:"",getAttribute:()=>null,closest:()=>({querySelector:()=>null})};
+ const opener={getClientRects:visible,getAttribute:()=>null,click(){opens++}};
+ const unrelated={getClientRects:visible,href:project.replace("/project","/c/root"),innerText:"Root",click(){otherClicks++}};
+ const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
+   if(s.includes("stop-button"))return [];
+   if(s.includes("prompt-textarea"))return [editor];
+   if(s.startsWith("nav a[href]"))return rows;
+   if(s.includes("open-sidebar-button"))return [opener];
+   return [];
+ }};
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{}});
+ const del=()=>w.__floatingAgentHistory(url,project,"DELETE","","one");
+ assert.equal(del(),"OPENED");rows=[unrelated];assert.equal(del(),"WAITING");
+ assert.equal(opens,1);assert.equal(otherClicks,0);
+});
+test("effort popup can open on pointerdown when click does not open it",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker",loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"};
+ let selected="Yüksek",open=false,gestures=0,clicks=0;
+ const visible=()=>[{}],w={};w.top=w;
+ const trigger={getClientRects:visible,get innerText(){return selected},getAttribute:k=>k==="aria-haspopup"?"menu":k==="aria-expanded"?String(open):null,click(){},dispatchEvent(){gestures++;open=true}};
+ const area={querySelector:()=>null,querySelectorAll:()=>[trigger]};
+ const editor={getClientRects:visible,innerText:"",getAttribute:()=>null,closest:()=>area};
+ const option={getClientRects:visible,innerText:"Orta",getAttribute:()=>null,click(){clicks++;selected="Orta";open=false}};
+ const menu={getClientRects:visible,querySelectorAll:()=>[option]};
+ const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
+   if(s.includes("stop-button"))return [];
+   if(s.includes("prompt-textarea"))return [editor];
+   if(s==='[role="menu"],[role="listbox"]')return open?[menu]:[];
+   return [];
+ }};
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{},PointerEvent:class{}});
+ const reason=()=>w.__floatingAgentReasoning(url,"medium","one");
+ assert.equal(reason(),"OPENED");assert.equal(reason(),"OPENED");assert.equal(reason(),"SELECTED");
+ assert.equal(reason(),"VERIFIED");assert.equal(gestures,1);assert.equal(clicks,1);
 });
