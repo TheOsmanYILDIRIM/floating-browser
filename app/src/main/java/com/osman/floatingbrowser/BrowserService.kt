@@ -110,7 +110,7 @@ class BrowserService:Service() {
         if(target!=t.root&&t.member(target)?.state?.terminal()!=false)return false
         val item=TeamMail(t.root,target,cleanTeamText(text),kind=kind)
         if(item in teamMail)return true
-        if(teamMail.size>=32)return false
+        if(teamMail.count{it.root==t.root}>=32)return false
         if(kind=="assignment")teamMail.add(0,item) else teamMail.add(item)
         return true
     }
@@ -139,7 +139,7 @@ class BrowserService:Service() {
                 t=teams[t.root]?:return
                 continue
             }
-            val capacity=liveTabCapacity().agentNotice()
+            val capacity=liveTabCapacity().agentNotice(t.root)
             if(capacity!=null){
                 if(w.note!=capacity&&mail(t,t.root,agentRoleLabel(w.assignment.role)+" · "+capacity)){
                     workerState(t.root,w,AgentWork.QUEUED,capacity)
@@ -193,7 +193,7 @@ class BrowserService:Service() {
         val workers=t?.workers.orEmpty().joinToString(" | "){w->
             agentRoleLabel(w.assignment.role)+" "+w.state.name+" "+(if(w.window?.let{windows.containsKey(it)}==true)"tab open" else "no live tab")+" · "+w.note.take(120)
         }
-        return liveTabCapacity().summary()+"; other project/site tabs: "+(windows.size-related.size)+
+        return liveTabCapacity().summary(id)+"; other project/site tabs: "+(windows.size-related.size)+
             "; team: "+(if(t==null)"NONE" else if(teamValid(t))"ACTIVE" else "INACTIVE")+
             "\n"+lines.joinToString("\n")+(if(related.size>16)"\nAdditional project tabs: "+(related.size-16) else "")+
             "\nWorkers: "+workers.ifBlank{"none"}
@@ -314,7 +314,7 @@ class BrowserService:Service() {
                     val summary=agentRoleLabel(w.assignment.role)+" · "+w.state+" · task: "+w.assignment.task+" · ref: "+w.assignment.ref+
                         " · "+w.note+" · age "+((SystemClock.elapsedRealtime()-w.since)/1000)+"s · previous: "+w.oldUrl
                     if(kind=="LOG")mail(t,id,summary+" · "+w.log.joinToString(" | "))
-                    else if(child==null)mail(t,id,summary+" · no live tab · "+liveTabCapacity().summary())
+                    else if(child==null)mail(t,id,summary+" · no live tab · "+liveTabCapacity().summary(t.root))
                     else if(!AgentProject.same(t.project,child.s.url))mail(t,id,summary+" · outside project; inspection refused")
                     else child.inspectTeam(kind){data->
                         teams[id]?.takeIf{teamValid(it)&&it.deadline==t.deadline&&it.member(child.s.id)!=null&&AgentProject.same(it.project,child.s.url)}?.let{live->mail(live,id,summary+" · "+kind+" (untrusted diagnostic data): "+data)}
@@ -505,7 +505,7 @@ class BrowserService:Service() {
                 if(active!=null&&window.teamUncertain()&&window.hasPendingDelivery()){
                     // Already clicked: reconcile the actual user turn, not another send.
                     SmartLoops.agentDiagnostics[id]="team: awaiting delivery receipt"
-                }else if(active!=null&&teamMayRetry(window.teamUncertain(),item.retries)&&teamMail.size<32&&
+                }else if(active!=null&&teamMayRetry(window.teamUncertain(),item.retries)&&teamMail.count{it.root==live.root}<32&&
                     (id==active.root||current?.state?.terminal()==false)){
                     teamMail.add(0,item.copy(retries=item.retries+1))
                 }else if(current!=null&&!current.state.terminal()){workerState(live.root,current,AgentWork.BLOCKED,error);report(live,current,error)}

@@ -176,21 +176,28 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
 }
 // Local WebView resource accounting only; never grants project/send authority.
 internal const val MAX_AGENT_SESSIONS=3
-internal data class LocalTabCapacity(val normal:Int,val agents:Int){
+internal data class LocalTabCapacity(val normal:Int,val agentsByRoot:Map<String,Int>){
+    val agents get()=agentsByRoot.values.sum()
     val total get()=normal+agents
-    val totalLimit get()=MAX_LIVE_SESSIONS+MAX_AGENT_SESSIONS
-    val canOpenNormal get()=normal<MAX_LIVE_SESSIONS&&total<totalLimit
-    val canOpenAgent get()=agents<MAX_AGENT_SESSIONS&&total<totalLimit
-    fun summary()="Normal tabs: $normal/$MAX_LIVE_SESSIONS; agent tabs: $agents/$MAX_AGENT_SESSIONS; total: $total/$totalLimit"
-    fun agentNotice()=if(canOpenAgent)null else
-        "Agent capacity reached; "+summary()+"; queued, no tab opened. Close an unused local agent tab to release capacity."
+    val canOpenNormal get()=normal<MAX_LIVE_SESSIONS
+    fun groupAgents(root:String)=agentsByRoot[root]?:0
+    fun canOpenAgent(root:String)=root in agentsByRoot&&groupAgents(root)<MAX_AGENT_SESSIONS
+    fun summary(root:String)="Normal tabs: $normal/$MAX_LIVE_SESSIONS; this chat's agent tabs: ${groupAgents(root)}/$MAX_AGENT_SESSIONS; total open tabs: $total"
+    fun agentNotice(root:String)=if(canOpenAgent(root))null else
+        "This chat's agent capacity reached or parent unavailable; "+summary(root)+"; queued, no tab opened. Close an unused local agent tab in this chat to release capacity."
 }
 internal fun localTabCapacity(sessions:List<Session>):LocalTabCapacity{
-    val parents=sessions.filter{it.agentParent.isBlank()&&AgentProject.fromChat(it.url)!=null}.map{it.id}.toSet()
-    // Count an assigned child even while its WebView is navigating or
-    // quarantined. Its parent must still exist; orphaned tabs count as normal.
-    val agents=sessions.count{it.agentParent in parents&&it.agentParent!=it.id&&it.agentAlias in setOf("A1","A2","A3")}
-    return LocalTabCapacity(sessions.size-agents,agents)
+    val parents=sessions.filter{it.agentParent.isBlank()&&AgentProject.fromChat(it.url)!=null}.associate{it.id to 0}.toMutableMap()
+    var agents=0
+    // Count assigned children during navigation too. Other coordinators do
+    // not consume this parent's three slots. Orphans count as normal tabs.
+    for(child in sessions){
+        if(child.agentParent in parents&&child.agentParent!=child.id&&child.agentAlias in setOf("A1","A2","A3")){
+            parents[child.agentParent]=parents.getValue(child.agentParent)+1
+            agents++
+        }
+    }
+    return LocalTabCapacity(sessions.size-agents,parents)
 }
 internal fun teamMayRetry(uncertain:Boolean,attempts:Int)=!uncertain&&attempts<1
 /** Only a fresh app-delivered reply in its bound worker chat may trigger correction. */
