@@ -127,7 +127,7 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  const visible=()=>[{}];
  const reply={id:"a1",getClientRects:visible,getAttribute:attrs({"data-message-role":"assistant"}),innerText:"Yeni cevap",textContent:"Yeni cevap"};
  const user={id:"u2",getClientRects:visible,getAttribute:attrs({"data-message-role":"user"}),innerText:"",textContent:""};
- let attachment=false,buttonEnabled=true,sendMode="normal",insertMode="normal",projectForm=false,submits=0;
+ let attachment=false,buttonEnabled=true,sendMode="normal",insertMode="normal",projectForm=false,submits=0,paired=false;
  const send={getClientRects:visible,get disabled(){return !buttonEnabled},getAttribute:k=>projectForm?({"data-composer-primary-action":"","type":"submit","aria-label":"Gönder"}[k]??null):({"data-testid":"composer-submit-button","aria-label":"Send message"}[k]??null),click(){clicks++;if(sendMode==="no-op")return;if(sendMode==="different"){user.innerText=user.textContent="Different";editor.innerText="";state="sent";return}if(sendMode==="hidden"){editor.innerText="";state="busy";return}if(sendMode==="silent"){editor.innerText="";state="idle";return}user.innerText=user.textContent=editor.innerText;editor.innerText="";state="sent"}};
  const area={querySelectorAll:()=>[send],querySelector:()=>attachment?{}:null,
    getAttribute:k=>projectForm?({"data-composer-placement":"home","data-chatgpt-composer":""}[k]??null):null,
@@ -139,7 +139,7 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  // Model a full DOM Range separately from a collapsed start/end caret.
  w.getSelection=()=>({removeAllRanges(){boundary=null;selectionTarget=null},addRange(r){selectionTarget=r.target;boundary=r.collapsed?r.start:"all"},rangeCount:selectionTarget?1:0});
  const doc={documentElement:{},title:"Test",addEventListener(name,fn){(listeners[name]??=[]).push(fn)},createRange(){return {target:null,collapsed:false,selectNodeContents(target){this.target=target;this.collapsed=false},collapse(start){this.collapsed=true;this.start=start}}},querySelectorAll(s){
-   if(s==="[data-message-role]")return state==="idle"||state==="busy"?[]:state==="sent"?[reply,user]:[reply];
+   if(s==="[data-message-role]")return state==="idle"||state==="busy"?[]:state==="sent"?[reply,user]:paired?[user,reply]:[reply];
    if(s.includes("stop-button"))return state==="busy"?[{getClientRects:visible}]:[];
    if(s.includes("prompt-textarea"))return !projectForm||s.includes('form[data-chatgpt-composer]')?[editor]:[];
    if(projectForm&&s.includes('form[data-chatgpt-composer]')&&s.includes('contenteditable'))return [editor];
@@ -158,7 +158,7 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  if(initial==="ready"){state="busy";w.__floatingPhase();state="reply";w.__floatingPhase();advance(1800);}else{state=initial;w.__floatingPhase();}
  const r=w.__floatingReadReply();
  function intent(kind,target,extra={}){let stopped=false,prevented=false;const ev={target,isTrusted:true,...extra,preventDefault(){prevented=true},stopImmediatePropagation(){stopped=true}};for(const fn of listeners[kind]||[]){fn(ev);if(stopped)break}if(!prevented&&(kind==="click"||kind==="submit"))send.click();return prevented}
- return {r,w,get editor(){return editor},replaceEditor(text=editor.innerText){editor={...editor,innerText:text,childNodes:undefined}},errors,loc,user,setProjectForm(v){projectForm=v},submissions:()=>submits,click:()=>intent("click",send),submit:()=>intent("submit",area,{submitter:send}),key:(extra={})=>intent("keydown",editor,{key:"Enter",...extra}),setAttachment(v){attachment=v},setButton(v){buttonEnabled=v},setSendMode(v){sendMode=v},setInsertMode(v){insertMode=v},change(v){state=v;w.__floatingPhase()},advance,counts:()=>({clicks,insertions}),prepare:(msg)=>w.__floatingQuickPrepare(loc.href,r.revision,msg)};
+ return {r,w,get editor(){return editor},pairUser(text){paired=true;user.innerText=user.textContent=text;},replaceEditor(text=editor.innerText){editor={...editor,innerText:text,childNodes:undefined}},errors,loc,user,setProjectForm(v){projectForm=v},submissions:()=>submits,click:()=>intent("click",send),submit:()=>intent("submit",area,{submitter:send}),key:(extra={})=>intent("keydown",editor,{key:"Enter",...extra}),setAttachment(v){attachment=v},setButton(v){buttonEnabled=v},setSendMode(v){sendMode=v},setInsertMode(v){insertMode=v},change(v){state=v;w.__floatingPhase()},advance,counts:()=>({clicks,insertions}),prepare:(msg)=>w.__floatingQuickPrepare(loc.href,r.revision,msg)};
 }
 test("quick send verifies exact draft and clicks only once",()=>{
  const f=sendFixture();assert.equal(f.r.text,"Yeni cevap");assert.equal(f.prepare("Devam et"),"PREPARED");
@@ -835,6 +835,37 @@ test("team delivery proof rejects an old or different turn and preserves root dr
  assert.ok(f.w.__floatingSnapshot(false,false,null,ticket).delivery);
  f.loc.href=url.replace("root","other");
  assert.equal(f.w.__floatingSnapshot(false,false,null,ticket).delivery,"");
+ assert.equal(f.counts().clicks,1);
+});
+test("standalone receipt uses exact tokenized delivery and never carries a grant",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/root",key="a".repeat(32),f=sendFixture("ready",url);
+ const header="[FB_TEAM_EVENT] Delivery: 12345678-1234-1234-1234-123456789abc",msg=header+"\nNormal tabs: 1/4\nRead-only receipt.";
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-test/c/root",prefix:"",suffix:"",agentKey:key});
+ const prepare=(text=msg,rev=f.r.revision)=>f.w.__floatingReceiptPrepare(url,rev,text,"receipt",header);
+ assert.equal(prepare(),"STALE");
+ f.pairUser("Inspect\n[FB_CAP:"+key+"]");
+ assert.equal(prepare(msg,f.r.revision+1),"STALE");
+ assert.equal(prepare(msg+"\n[FB_CAP:"+key+"]"),"STALE");
+ f.editor.innerText="Keep my draft";assert.equal(prepare(),"DRAFT_EXISTS");
+ f.editor.innerText="";f.setInsertMode("paragraphs");
+ assert.equal(prepare(),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("wrong"),"STALE");
+ assert.equal(f.w.__floatingQuickCommit("receipt"),"WAIT");
+ f.user.innerText=f.user.textContent=header+"\nNormal tabs…";
+ assert.equal(f.w.__floatingQuickStatus("receipt"),"SENT");
+ assert.equal(f.counts().clicks,1);
+ assert.equal(prepare(),"STALE");
+});
+test("standalone unconfirmed receipt can release its lock without sending or overwriting a draft again",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/root",key="a".repeat(32),f=sendFixture("ready",url);
+ const header="[FB_TEAM_EVENT] Delivery: 12345678-1234-1234-1234-123456789abc",msg=header+"\nStatus";
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-test/c/root",prefix:"",suffix:"",agentKey:key});
+ f.pairUser("Inspect\n[FB_CAP:"+key+"]");f.setSendMode("no-op");
+ assert.equal(f.w.__floatingReceiptPrepare(url,f.r.revision,msg,"one",header),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus("one"),"WAIT");
+ assert.equal(f.w.__floatingNativeRelease("one"),true);
+ assert.equal(f.w.__floatingNativePrepare(url,"Fresh request","two"),"DRAFT_EXISTS");
  assert.equal(f.counts().clicks,1);
 });
 test("team receipt survives a new document and never treats busy or empty draft alone as delivered",()=>{

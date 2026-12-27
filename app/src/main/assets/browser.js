@@ -987,6 +987,20 @@
      if(state==="PREPARED")quick.deliveryHeader=header;
      return state;
    };
+   // Standalone coordinator receipts use the same tokenized insertion and
+   // exact user-turn proof as team deliveries, not the legacy quick-reply lock.
+   // The receipt itself never carries a capability or replaces a user draft.
+   window.__floatingReceiptPrepare=(url,rev,text,token,header)=>{
+     if(!agentKey||agentScope!==hookScope()||!sameReply(url,rev)||!sameProjectChat(url,location.href)||
+        !/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9-]{36}$/.test(header||"")||
+        typeof text!=="string"||!text.startsWith(header+"\n")||text.includes("[FB_CAP:")||
+        !token||agentFault()||deliveryUser(header))return "STALE";
+     const ev=agentEvidence(agentKey);
+     if(!ev.grant||ev.continuation||ev.teamHeader)return "STALE";
+     const result=prepareMessage(url,0,text,true,token,false);
+     if(result==="PREPARED")quick.deliveryHeader=header;
+     return result;
+   };
    window.__floatingNativeRelease=token=>{
      if(quick?.manual&&quick.token===token&&["WAIT","PREPARED"].includes(quick.state)){
        quick.state="UNCERTAIN";return true;
