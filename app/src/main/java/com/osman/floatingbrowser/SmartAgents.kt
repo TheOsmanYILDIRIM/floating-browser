@@ -37,7 +37,7 @@ internal data class AgentAssignment(val id:String,val role:String,val task:Strin
 internal enum class AgentWork { QUEUED, OPENING, HANDSHAKE, WORKING, WAITING, RECOVERING, BLOCKED, DONE, STOPPED }
 internal fun AgentWork.terminal()=this==AgentWork.DONE||this==AgentWork.STOPPED
 internal data class AgentWorker(val assignment:AgentAssignment,val window:String?=null,val state:AgentWork=AgentWork.QUEUED,
-    val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true,val log:List<String> = emptyList(),val fresh:Boolean=false,val bootRetries:Int=0)
+    val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true,val log:List<String> = emptyList(),val fresh:Boolean=false,val bootRetries:Int=0,val boundUrl:String="")
 internal data class AgentTeam(val root:String,val rootUrl:String,val project:String,val deadline:Long,val workers:List<AgentWorker>,val closed:Boolean=false){
     fun worker(id:String)=workers.firstOrNull{it.assignment.id==id}
     fun member(window:String)=workers.firstOrNull{it.window==window}
@@ -64,6 +64,7 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
         }
         val w=member(sender)?:return false
         if(AgentProject.fromChat(url)!=project||w.state.terminal())return false
+        if(c.op!="READY"&&(w.boundUrl.isBlank()||url!=w.boundUrl))return false
         return when(c.op){
             "READY"->target==null&&w.state==AgentWork.HANDSHAKE&&(w.oldUrl.isBlank()||url!=w.oldUrl)
             "STOP"->target==null&&w.state!=AgentWork.QUEUED
@@ -75,6 +76,54 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
     }
 }
 internal fun teamMayRetry(uncertain:Boolean,attempts:Int)=!uncertain&&attempts<1
+
+internal enum class AgentTabRoute { WAIT, VERIFIED, WRONG }
+/** Tab ownership persists through navigation. Only the verified conversation may send. */
+internal fun agentTabRoute(project:String,w:AgentWorker,url:String,ticket:AgentIdentityTicket?):AgentTabRoute{
+    val kind=AgentProject.routeKind(project,url)
+    if(kind=="unverified-route"||url.isBlank()||url=="about:blank")return AgentTabRoute.WAIT
+    if(kind!="verified")return AgentTabRoute.WRONG
+    if(w.state in setOf(AgentWork.OPENING,AgentWork.RECOVERING)){
+        if(w.oldUrl.isNotBlank()&&url==w.oldUrl)return AgentTabRoute.WAIT
+        return AgentTabRoute.VERIFIED
+    }
+    if(w.state==AgentWork.HANDSHAKE){
+        if(ticket==null||AgentProject.fromChat(url)==null)return AgentTabRoute.WAIT
+        return if(ticket.project==project&&NativeChatInput.destination(ticket.source,url)&&url!=w.oldUrl)AgentTabRoute.VERIFIED else AgentTabRoute.WRONG
+    }
+    if(w.boundUrl.isBlank()||AgentProject.fromChat(url)==null)return AgentTabRoute.WAIT
+    return if(url==w.boundUrl)AgentTabRoute.VERIFIED else AgentTabRoute.WRONG
+}
+/** Independent per-WebView readiness; an old document or another tab cannot grant a send. */
+internal class AgentTabGate{
+    private var generation=Long.MIN_VALUE
+    private var epoch=Long.MIN_VALUE
+    private var url=""
+    private var samples=0
+    private var routeWaitingSince:Long?=null
+    fun reset(){samples=0;url="";epoch=Long.MIN_VALUE}
+    fun observe(team:Long,document:Long,current:String,route:AgentTabRoute,composerReady:Boolean,now:Long):Boolean{
+        if(team!=generation){generation=team;reset();routeWaitingSince=null}
+        if(route!=AgentTabRoute.VERIFIED){
+            if(routeWaitingSince==null)routeWaitingSince=now
+            reset();return false
+        }
+        routeWaitingSince=null
+        if(!composerReady){reset();return false}
+        if(document!=epoch||url!=current){epoch=document;url=current;samples=0}
+        samples=(samples+1).coerceAtMost(2)
+        return samples>=2
+    }
+    fun routeExpired(now:Long)=routeWaitingSince?.let{now-it>=120000L}==true
+    fun ready(team:Long,document:Long,current:String)=generation==team&&epoch==document&&url==current&&samples>=2
+}
+internal fun teamRouteAllowsSend(t:AgentTeam,id:String,url:String,identity:Boolean):Boolean{
+    if(t.closed)return false
+    if(id==t.root)return !identity&&url==t.rootUrl&&AgentProject.fromChat(url)==t.project
+    val w=t.member(id)?:return false
+    if(identity)return w.state==AgentWork.HANDSHAKE&&AgentProject.same(t.project,url)&&url!=w.oldUrl
+    return t.canDeliver(id)&&w.boundUrl.isNotBlank()&&url==w.boundUrl&&AgentProject.fromChat(url)==t.project
+}
 /** UI grouping only. Saved workspaces must never resume queued automation. */
 internal fun agentGroupRoot(session:Session,sessions:List<Session>):String{
     val parent=sessions.firstOrNull{it.id==session.agentParent&&it.id!=session.id&&it.agentParent.isBlank()}

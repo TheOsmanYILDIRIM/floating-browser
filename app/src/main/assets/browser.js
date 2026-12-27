@@ -228,7 +228,7 @@
        if(label)title=label;
      }
      try{window.__floatingChatTools?.cacheTick(mini,last||"UNKNOWN",limited);}catch(_){}
-     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:agentKey?responseEvidence().signature:"",fault:agentKey?agentFault():"",draftClear:agentKey?agentDraftClear():false,identity:identityEvidence(identity),delivery:deliveryEvidence(delivery)};
+     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:agentKey?responseEvidence().signature:"",fault:agentKey?agentFault():"",draftClear:agentKey?agentDraftClear():false,teamReady:!!agentKey&&agentScope===hookScope()&&!!composer()&&observed().state==="IDLE"&&!agentFault(),identity:identityEvidence(identity),delivery:deliveryEvidence(delivery)};
    };
    function mediaAttachments(e){
      const links=Array.from(e?.querySelectorAll?.('a[href]')||[]);

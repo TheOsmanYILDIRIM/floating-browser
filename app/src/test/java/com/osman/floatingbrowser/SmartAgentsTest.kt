@@ -49,7 +49,7 @@ class SmartAgentsTest {
         val chat=project.removeSuffix("/project")+"/c/"
         val assignments=plan("""{"agents":[{"id":"A1","role":"Code","task":"Implement"},{"id":"A2","role":"Research","task":"Check"},{"id":"A3","role":"Review","task":"Review","after":["A1","A2"]}]}""")!!
         var t=AgentTeam("root",chat+"root",project,1000,assignments.map{AgentWorker(it,window=it.id)})
-        fun step(id:String,state:AgentWork){t=t.replace(t.worker(id)!!.copy(state=state))}
+        fun step(id:String,state:AgentWork){t=t.replace(t.worker(id)!!.copy(state=state,boundUrl=if(state==AgentWork.WORKING)chat+id else t.worker(id)!!.boundUrl))}
         fun allowed(id:String,op:String,payload:String="{}",url:String=chat+id)=t.allows(id,url,parse(op,payload)!!)
         assertEquals(listOf("A1","A2"),t.ready().map{it.assignment.id})
         assertFalse(allowed("A1","DONE"))
@@ -200,5 +200,36 @@ class SmartAgentsTest {
         }
         assertFalse(ticket.accepts(transient,1000))
         assertTrue(ticket.accepts(established,1000))
+    }
+
+    @Test fun parallelTabsKeepSeparateReadinessAndExactConversationBinding(){
+        val project="https://chatgpt.com/g/g-p-one/project"
+        val aUrl=project.removeSuffix("/project")+"/c/aaa"
+        val bUrl=project.removeSuffix("/project")+"/c/bbb"
+        val a=AgentWorker(AgentAssignment("A1","Code","x","",emptySet()),"a",AgentWork.WORKING,boundUrl=aUrl)
+        val b=AgentWorker(AgentAssignment("A2","Test","y","",emptySet()),"b",AgentWork.HANDSHAKE)
+        val ticket=AgentIdentityTicket(project,project,key,"unique",120000)
+        val team=AgentTeam("root",project.removeSuffix("/project")+"/c/root",project,1000000,listOf(a,b))
+        val ga=AgentTabGate();val gb=AgentTabGate()
+        assertFalse(ga.observe(team.deadline,1,aUrl,agentTabRoute(project,a,aUrl,null),true,1000))
+        assertFalse(gb.observe(team.deadline,1,"https://chatgpt.com/",agentTabRoute(project,b,"https://chatgpt.com/",ticket),false,1000))
+        assertTrue(ga.observe(team.deadline,1,aUrl,AgentTabRoute.VERIFIED,true,2000))
+        assertTrue(ga.ready(team.deadline,1,aUrl));assertFalse(gb.ready(team.deadline,1,bUrl))
+        assertFalse(gb.observe(team.deadline,2,bUrl,agentTabRoute(project,b,bUrl,ticket),true,3000))
+        assertTrue(gb.observe(team.deadline,2,bUrl,AgentTabRoute.VERIFIED,true,4000))
+        assertFalse(teamRouteAllowsSend(team,"b",bUrl,false))
+        val bound=team.replace(b.copy(state=AgentWork.WORKING,boundUrl=bUrl))
+        assertTrue(teamRouteAllowsSend(bound,"b",bUrl,false))
+        assertFalse(teamRouteAllowsSend(bound,"b",aUrl,false))
+        assertFalse(bound.allows("b",aUrl,parse("DONE")!!))
+        assertTrue(bound.allows("b",bUrl,parse("DONE")!!))
+        assertEquals(AgentTabRoute.WRONG,agentTabRoute(project,bound.member("b")!!,aUrl,null))
+        assertFalse(gb.observe(team.deadline,3,"https://chatgpt.com/c/bbb",AgentTabRoute.WAIT,false,5000))
+        assertFalse(gb.routeExpired(124999));assertTrue(gb.routeExpired(125000))
+        assertFalse(gb.observe(team.deadline,4,bUrl,AgentTabRoute.VERIFIED,true,126000))
+        assertTrue(gb.observe(team.deadline,4,bUrl,AgentTabRoute.VERIFIED,true,127000))
+        assertFalse(gb.routeExpired(127000))
+        assertFalse(gb.ready(team.deadline+1,4,bUrl))
+        assertFalse(gb.ready(team.deadline,5,bUrl))
     }
 }
