@@ -49,6 +49,20 @@ class SmartAgentsTest {
         assertFalse(AgentProject.deleteLanding(project,"https://chatgpt.com.evil.test/"))
         assertFalse(AgentProject.deleteLanding(project,"https://chatgpt.com@evil.test/"))
     }
+    @Test fun capacityAndInventoryAreExplicitAndBounded(){
+        assertNull(teamCapacityNotice(7,8))
+        assertTrue(teamCapacityNotice(8,8)!!.contains("8/8"))
+        assertTrue(teamCapacityNotice(9,8)!!.contains("no tab opened"))
+        assertTrue(AgentTeamProtocol.inventory(parse("INSPECT","""{"kind":"TABS"}""")!!))
+        assertFalse(AgentTeamProtocol.inventory(parse("INSPECT","""{"kind":"TABS","id":"A1"}""")!!))
+        assertFalse(AgentTeamProtocol.inventory(parse("DELETE","""{"kind":"TABS"}""")!!))
+        val project="https://chatgpt.com/g/g-p-test/project"
+        val root=project.removeSuffix("/project")+"/c/root"
+        val worker=AgentWorker(AgentAssignment("A1","Test","Verify","",emptySet()))
+        val t=AgentTeam("root",root,project,1000,listOf(worker))
+        assertFalse(t.allows("root",root,parse("INSPECT","""{"id":"A2","kind":"STATUS"}""")!!))
+        assertFalse(t.allows("other",root,parse("INSPECT","""{"kind":"TABS"}""")!!))
+    }
     @Test fun onlyOneFinalKeyedCommandAndStrictJson(){
         assertEquals("READY",parse("READY")?.op)
         assertNull(AgentTeamProtocol.parse("[FB_TEAM:$key:READY:{}]","ffffffffffffffffffffffffffffffff"))

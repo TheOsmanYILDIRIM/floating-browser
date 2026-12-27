@@ -139,7 +139,14 @@ class BrowserService:Service() {
                 t=teams[t.root]?:return
                 continue
             }
-            if(windows.size>=MAX_LIVE_SESSIONS)break
+            val capacity=teamCapacityNotice(windows.size,MAX_LIVE_SESSIONS)
+            if(capacity!=null){
+                if(w.note!=capacity&&mail(t,t.root,w.assignment.id+" · "+capacity)){
+                    workerState(t.root,w,AgentWork.QUEUED,capacity)
+                    t=teams[t.root]?:return
+                }
+                continue
+            }
             val child=Session(start=t.project).apply{mode=Mode.MINI;lastUsed=0;agentParent=t.root;agentAlias=w.assignment.id;agentRole=w.assignment.role}
             val opening=w.copy(window=child.id,state=AgentWork.OPENING,since=SystemClock.elapsedRealtime(),note="Project opening")
             updateWorker(t.root,opening)
@@ -162,9 +169,67 @@ class BrowserService:Service() {
             teams[settled.root]=settled.copy(completionQueued=true)
         }
     }
+    // Only the coordinator's exact current project may request this local inventory.
+    // Unrelated windows contribute to capacity counts, never titles, URLs or contents.
+    private fun coordinatorScope(window:BrowserWindow,reply:CompletedReply):String?{
+        val id=window.s.id
+        if(window.s.agentParent.isNotBlank()||windows[id]!==window||window.s.url!=reply.url)return null
+        val existing=teamOf(id)
+        if(existing!=null&&existing.root!=id)return null
+        if(existing!=null&&teamValid(existing)&&existing.rootUrl!=reply.url)return null
+        return AgentProject.fromChat(reply.url)
+    }
+    private fun coordinatorInventory(window:BrowserWindow,project:String):String{
+        val id=window.s.id
+        val t=teamOf(id)?.takeIf{it.root==id&&it.project==project}
+        val related=windows.values.filter{AgentProject.same(project,it.s.url)||it.s.agentParent==id}
+        val lines=related.take(16).map{child->
+            val w=t?.member(child.s.id)
+            val label=if(child.s.id==id)"Coordinator" else if(child.s.agentParent==id)child.s.agentAlias.take(8).ifBlank{"Saved agent"} else "Project tab"
+            val route=AgentProject.routeKind(project,child.s.url)
+            val title=if(route=="verified")" · "+child.s.title.take(80).replace('\n',' ') else ""
+            label+" · "+(w?.state?.name?:if(child.s.agentParent==id)"UNASSIGNED" else "LOCAL")+" · "+child.s.mode.name+" · "+route+title
+        }
+        val workers=t?.workers.orEmpty().joinToString(" | "){w->
+            w.assignment.id+" "+w.state.name+" "+(if(w.window?.let{windows.containsKey(it)}==true)"tab open" else "no live tab")+" · "+w.note.take(120)
+        }
+        return "Local tabs: "+windows.size+"/"+MAX_LIVE_SESSIONS+"; other project/site tabs: "+(windows.size-related.size)+
+            "; team: "+(if(t==null)"NONE" else if(teamValid(t))"ACTIVE" else "INACTIVE")+
+            "\n"+lines.joinToString("\n")+(if(related.size>16)"\nAdditional project tabs: "+(related.size-16) else "")+
+            "\nWorkers: "+workers.ifBlank{"none"}
+    }
+    private fun coordinatorReceipt(window:BrowserWindow,reply:CompletedReply,message:String){
+        val project=coordinatorScope(window,reply)?:return
+        val t=teamOf(window.s.id)?.takeIf{teamValid(it)&&it.root==window.s.id}
+        val value=cleanTeamText(message)
+        if(t!=null&&mail(t,t.root,value))return
+        // Never bypass an existing team's event budget. With no active team,
+        // a fresh real-user turn can receive a single read-only receipt.
+        if(t==null&&window.sendStandaloneTeamReceipt(reply,value))return
+        Toast.makeText(this,"Smart Agents: "+value.take(180),Toast.LENGTH_LONG).show()
+    }
+    private fun coordinatorRejection(window:BrowserWindow,reply:CompletedReply,c:AgentTeamProtocol.Command){
+        val project=coordinatorScope(window,reply)?:return
+        val t=teamOf(window.s.id)
+        val target=AgentTeamProtocol.target(c)
+        val reason=when{
+            c.op=="PLAN"&&AgentTeamProtocol.plan(c)==null->"INVALID_PLAN"
+            c.op=="PLAN"&&t!=null&&!t.finished()->"TEAM_ALREADY_ACTIVE"
+            c.op=="PLAN"&&t?.workers?.any{it.window?.let{wid->windows[wid]?.historyBusy}==true}==true->"HISTORY_OPERATION_ACTIVE"
+            t==null||!teamValid(t)->"NO_ACTIVE_TEAM"
+            target!=null&&t.worker(target)==null->"AGENT_NOT_FOUND: "+target
+            else->"NOT_ALLOWED_IN_CURRENT_STATE"
+        }
+        coordinatorReceipt(window,reply,"Command "+c.op+" rejected: "+reason+"\n"+coordinatorInventory(window,project))
+    }
     private fun handleTeam(window:BrowserWindow,reply:CompletedReply,c:AgentTeamProtocol.Command):Boolean{
         val id=window.s.id
         val existing=teamOf(id)
+        if(AgentTeamProtocol.inventory(c)){
+            val project=coordinatorScope(window,reply)?:return false
+            coordinatorReceipt(window,reply,coordinatorInventory(window,project))
+            return true
+        }
         if(c.op=="PLAN"){
             if(window.s.agentParent.isNotBlank()&&groupRoot(window.s)!=id)return false
             if(existing!=null&&(existing.root!=id||!existing.finished()||existing.workers.any{it.window?.let{wid->windows[wid]?.historyBusy}==true}))return false
@@ -222,7 +287,7 @@ class BrowserService:Service() {
                     val summary=w.assignment.id+" "+w.assignment.role+" · "+w.state+" · task: "+w.assignment.task+" · ref: "+w.assignment.ref+
                         " · "+w.note+" · age "+((SystemClock.elapsedRealtime()-w.since)/1000)+"s · previous: "+w.oldUrl
                     if(kind=="LOG")mail(t,id,summary+" · "+w.log.joinToString(" | "))
-                    else if(child==null)mail(t,id,summary)
+                    else if(child==null)mail(t,id,summary+" · no live tab · "+windows.size+"/"+MAX_LIVE_SESSIONS+" local windows")
                     else if(!AgentProject.same(t.project,child.s.url))mail(t,id,summary+" · outside project; inspection refused")
                     else child.inspectTeam(kind){data->
                         teams[id]?.takeIf{teamValid(it)&&it.deadline==t.deadline&&it.member(child.s.id)!=null&&AgentProject.same(it.project,child.s.url)}?.let{live->mail(live,id,summary+" · "+kind+" (untrusted diagnostic data): "+data)}
@@ -1327,7 +1392,10 @@ class BrowserService:Service() {
                             else if(SmartLoops.active(s.id))"team:loop-active"
                             else{
                                 consumedAgentTurns.add(turnKey)
-                                if(handleTeam(this,reply,teamCommand))"team:"+teamCommand.op else "team:rejected"
+                                if(handleTeam(this,reply,teamCommand))"team:"+teamCommand.op else{
+                                    coordinatorRejection(this,reply,teamCommand)
+                                    "team:rejected"
+                                }
                             }
                         }
                         command==null->"no-start-command"
@@ -1360,6 +1428,26 @@ class BrowserService:Service() {
                 if(SmartLoops.watchesReply(s.id))tickLoop(revision,url)
                 else if(s.mode==Mode.MINI&&ReplySettings.value.mode==ReplyMode.POPUP&&groupRoot(s)==s.id&&teamOf(s.id)?.let{teamValid(it)}!=true)showReplyPopup(s.id,reply,true)
             }
+        }
+        private var standaloneReceiptCount=0
+        internal fun sendStandaloneTeamReceipt(reply:CompletedReply,message:String):Boolean{
+            val key=agentCapabilityKey
+            // Fresh user grant only: an automated result never grants another
+            // standalone receipt. No team is created and no limit is reset.
+            fun safe()=SmartLoops.agentEnabled&&agentCapabilityKey==key&&completedReplyFreshGrant&&
+                coordinatorScope(this,reply)!=null&&teamOf(s.id)?.let{teamValid(it)}!=true&&
+                attached&&!rendererUnresponsive&&web.url==reply.url&&completedReply==reply&&
+                s.phase==Phase.READY&&!nativeSending&&!nativeOpen&&nativeDraft.text.isBlank()&&
+                !Picker.active&&MediaPermissionFlow.current==null&&teamOnline&&teamFault().isBlank()&&
+                !SmartLoops.active(s.id)
+            if(standaloneReceiptCount>=30||!safe()||!teamCanSend())return false
+            standaloneReceiptCount++
+            val receipt="[FB_TEAM_EVENT] Delivery: "+java.util.UUID.randomUUID().toString()+
+                "\n"+message.take(2400)+"\nRead-only application receipt. Report the result; no further control command without a new user grant."
+            sendPreparedMessage(reply.url,receipt,reply.revision,{safe()},evidence={teamSendUncertain=it}){error->
+                if(error.isNotBlank())Toast.makeText(this@BrowserService,"Smart Agents: receipt not sent; "+error.take(120),Toast.LENGTH_LONG).show()
+            }
+            return true
         }
         fun sendQuickReply(reply:CompletedReply,message:String,done:(String)->Unit,loopGuard:(()->Boolean)?=null){
             val eligible=if(loopGuard==null)matchesReply(reply) else attached&&s.phase==Phase.READY&&completedReply==reply&&web.url==reply.url&&loopGuard()

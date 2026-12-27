@@ -121,6 +121,8 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
         }
     }
 }
+internal fun teamCapacityNotice(live:Int,limit:Int):String?=
+    if(live>=limit)"Window limit reached ($live/$limit); queued, no tab opened. Close an unused local tab to release capacity." else null
 internal fun teamMayRetry(uncertain:Boolean,attempts:Int)=!uncertain&&attempts<1
 /** Only a fresh app-delivered reply in its bound worker chat may trigger correction. */
 internal fun teamStatusRepairAllowed(w:AgentWorker,expected:String,observed:String,url:String,grant:Boolean,consumed:Boolean,pending:Boolean)=
@@ -277,6 +279,7 @@ internal object AgentTeamProtocol {
             result
         }.getOrNull()
     }
+    fun inventory(c:Command)=c.op=="INSPECT"&&c.data.length()==1&&c.data.opt("kind")=="TABS"
     fun target(c:Command)=c.data.optString("id").takeIf{it in aliases}
     fun title(c:Command)=(c.data.opt("title") as? String)?.takeIf{it==it.trim()&&it.length in 1..80&&it.none{ch->ch.isISOControl()}&& !it.contains("[FB_")}
     fun reasoning(c:Command)=(c.data.opt("level") as? String)?.takeIf{it in agentReasoningLevels}
@@ -298,6 +301,7 @@ reasoning: inherit (değiştirme), instant, medium, high, extra_high. Yalnız ar
 Normal ilerleme yereldir; yalnız toplu sonuç veya müdahale olayı gelir. Ajan yanıtı seni doğrudan uyandırmaz.
 ## Koordinatör — Gerektiğinde müdahale
 ${prefix}WAIT:{}] — uygulama olayını bekle.
+${prefix}INSPECT:{"kind":"TABS"}] — açık sekme sayısı, kapasite, bu projenin sekmeleri ve mevcut ajan durumları; takım yokken de salt okunur.
 ${prefix}INSPECT:{"id":"A1","kind":"REPLY"}] — STATUS, REPLY, ERROR, DRAFT, NETWORK, LOG, SCREEN, UI (yalnız menü kontrol bilgileri).
 ${prefix}HANDOFF:{"id":"A1","note":"son doğrulanmış kontrol noktası"}] — yeni sohbet; RECOVER aynı sohbeti yeniden yükler.
 ${prefix}WAKE:{"id":"A1","note":"hatırlatma"}] — yalnız gerekli olduğunda; SIGNAL da kullanılabilir.
