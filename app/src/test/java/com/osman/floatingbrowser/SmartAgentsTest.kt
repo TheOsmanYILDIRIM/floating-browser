@@ -37,6 +37,33 @@ class SmartAgentsTest {
         assertEquals(listOf("A3"),team.ready().map{it.assignment.id})
         assertTrue(team.copy(closed=true).ready().isEmpty())
     }
+    @Test fun onePlanCombinesParallelDependenciesAndStartDelays(){
+        val assignments=plan("""{"agents":[{"id":"A1","role":"Code","task":"Implement"},{"id":"A2","role":"Research","task":"Check","delaySeconds":10},{"id":"A3","role":"Review","task":"Review","after":["A1","A2"],"delaySeconds":20}]}""")!!
+        var t=AgentTeam("root","chat","project",7201000,assignments.map{AgentWorker(it)},startedAt=1000)
+        assertEquals(listOf("A1"),t.ready(1000).map{it.assignment.id})
+        assertEquals(listOf("A1"),t.ready(10999).map{it.assignment.id})
+        assertEquals(listOf("A1","A2"),t.ready(11000).map{it.assignment.id})
+        t=t.replace(t.worker("A1")!!.copy(state=AgentWork.DONE,note="commit abc"))
+        assertFalse(t.ready(21000).any{it.assignment.id=="A3"})
+        t=t.replace(t.worker("A2")!!.copy(state=AgentWork.DONE,note="tests passed"))
+        assertTrue(t.ready(20999).isEmpty())
+        assertEquals(listOf("A3"),t.ready(21000).map{it.assignment.id})
+        assertTrue(t.ready(t.deadline).isEmpty())
+        val message=t.beginMessage(t.worker("A3")!!)
+        assertTrue(message.contains("A1 · commit abc"))
+        assertTrue(message.contains("A2 · tests passed"))
+        assertFalse(t.beginMessage(t.worker("A1")!!).contains("Prerequisite results"))
+        assertNull(t.completionMessage())
+        assertTrue(t.replace(t.worker("A2")!!.copy(state=AgentWork.STOPPED)).ready(21000).isEmpty())
+    }
+    @Test fun scheduleRejectsMalformedDelaysAndDependencies(){
+        for(value in listOf("-1","3601","1.5","null","\"10\"","true","9999999999999")){
+            assertNull(plan("""{"agents":[{"id":"A1","role":"Code","task":"x","delaySeconds":$value}]}"""))
+        }
+        assertNotNull(plan("""{"agents":[{"id":"A1","role":"Code","task":"x","delaySeconds":3600}]}"""))
+        assertNull(plan("""{"agents":[{"id":"A1","role":"Code","task":"x","after":"A2"},{"id":"A2","role":"Test","task":"y"}]}"""))
+        assertNull(plan("""{"agents":[{"id":"A1","role":"Code","task":"x","after":["A2","A2"]},{"id":"A2","role":"Test","task":"y"}]}"""))
+    }
     @Test fun normalTeamProgressProducesOnlyOneCombinedResult(){
         val assignments=plan("""{"agents":[{"id":"A1","role":"Code","task":"Implement"},{"id":"A2","role":"Research","task":"Check"},{"id":"A3","role":"Review","task":"Review","after":["A1","A2"]}]}""")!!
         var t=AgentTeam("root","chat","project",1000,assignments.map{AgentWorker(it)})
@@ -78,6 +105,8 @@ class SmartAgentsTest {
         fun allowed(id:String,op:String,payload:String="{}",url:String=chat+id)=t.allows(id,url,parse(op,payload)!!)
         assertEquals(listOf("A1","A2"),t.ready().map{it.assignment.id})
         assertFalse(allowed("A1","DONE"))
+        assertFalse(allowed("root","RECOVER","""{"id":"A3"}"""))
+        assertFalse(allowed("root","HANDOFF","""{"id":"A3"}"""))
         step("A1",AgentWork.HANDSHAKE);step("A2",AgentWork.HANDSHAKE)
         assertFalse(allowed("A1","DONE"));assertFalse(t.canDeliver("A1"))
         assertTrue(allowed("A1","READY"));assertTrue(allowed("A2","READY"))

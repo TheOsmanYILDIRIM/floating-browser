@@ -127,7 +127,7 @@ class BrowserService:Service() {
     private fun driveTeam(t0:AgentTeam){
         var t=teams[t0.root]?:return
         if(!teamValid(t)){stopTeam(t.root);return}
-        for(w in t.ready()){
+        for(w in t.ready(SystemClock.elapsedRealtime())){
             val reused=w.window?.let{windows[it]}
             if(reused!=null){
                 if(w.fresh){
@@ -189,9 +189,8 @@ class BrowserService:Service() {
                     AgentWorker(a,previous.window,AgentWork.QUEUED,since=now,note="Reusing worker",fresh=fresh)
                 }else AgentWorker(a,since=now)
             }
-            val t=AgentTeam(id,reply.url,project,now+120*60000L,workers)
+            val t=AgentTeam(id,reply.url,project,now+120*60000L,workers,startedAt=now)
             teamMail.removeAll{it.root==id};teamCounts[id]=0;teams[id]=t
-            mail(t,id,"Plan accepted: "+plan.joinToString{it.id+" "+it.role+" after "+it.after.joinToString() }+". READY and partial DONE are tracked locally; expect one combined result or an intervention request. WAIT or INSPECT as needed.")
             driveTeam(t);BrowserState.store(this);refreshDock()
             return true
         }
@@ -241,8 +240,12 @@ class BrowserService:Service() {
         when(c.op){
             "READY"->{
                 if(w.state!=AgentWork.HANDSHAKE||AgentProject.fromChat(reply.url)!=t.project)return false
-                workerState(t.root,w.copy(boundUrl=reply.url),AgentWork.WORKING,"Identity confirmed")
-                mail(t,id,"Begin "+w.assignment.id+" "+w.assignment.task+"\nReference: "+w.assignment.ref+"\nCheckpoint: "+w.checkpoint)
+                if(mail(t,id,t.beginMessage(w))){
+                    workerState(t.root,w.copy(boundUrl=reply.url),AgentWork.WORKING,"Identity confirmed")
+                }else{
+                    workerState(t.root,w.copy(boundUrl=reply.url),AgentWork.BLOCKED,"Assignment queue unavailable; inspect before retry")
+                    report(t,w,"Assignment queue unavailable; inspect before retry")
+                }
             }
             "DONE"->{
                 workerState(t.root,w,AgentWork.DONE,note);SmartLoops.stop(id);driveTeam(t)
@@ -1533,7 +1536,7 @@ class BrowserService:Service() {
                 if(team!=null&&!teamValid(team))stopTeam(team.root)
                 val member=team?.member(s.id)
                 val now=SystemClock.elapsedRealtime()
-                if(team!=null&&member!=null&&!member.state.terminal()&&member.state!=AgentWork.BLOCKED&&teamOnline&&
+                if(team!=null&&member!=null&&!member.state.terminal()&&member.state !in setOf(AgentWork.BLOCKED,AgentWork.QUEUED)&&teamOnline&&
                     ((pollPending&&teamLastSnapshot>0&&now-teamLastSnapshot>45000L)||
                     (member.state in setOf(AgentWork.OPENING,AgentWork.RECOVERING,AgentWork.HANDSHAKE)&&now-member.since>120000L)||
                     (s.phase==Phase.BUSY&&teamProgressAt>0&&now-teamProgressAt>300000L))){
