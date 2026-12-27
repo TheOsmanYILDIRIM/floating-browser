@@ -531,7 +531,7 @@
      if(!["DELETE","RENAME"].includes(op)||typeof token!=="string"||!token||
         !/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(expected))||
         !expected.startsWith(location.origin+"/")||project!==location.origin+route(expected).replace(/\/c\/[^/]+$/,"/project")||
-        op==="RENAME"&&(typeof title!=="string"||!title.trim()||title.length>80))return "UNSAFE";
+        op==="RENAME"&&(typeof title!=="string"||!title.trim()||title.length>80))return "UNSAFE_HISTORY_ARGUMENTS";
      const here=location.href,matched=historyMatches(expected);
      let h=historyAction;
      if(h&&h.token===token&&h.stage==="committed"){
@@ -542,12 +542,17 @@
        if(op==="DELETE")return window.__floatingAgentDeleteResult(expected,project,token);
        return "WAITING";
      }
-     if(here!==expected||!["IDLE","UNKNOWN"].includes(observed().state)||agentFault()||!composer()||!agentDraftClear())return "UNSAFE";
+     // Fail closed as before; report only the failed guard, never page content.
+     if(here!==expected)return "UNSAFE_HISTORY_ROUTE";
+     if(!["IDLE","UNKNOWN"].includes(observed().state))return "UNSAFE_HISTORY_PHASE";
+     if(agentFault())return "UNSAFE_HISTORY_FAULT";
+     if(!composer())return "UNSAFE_HISTORY_COMPOSER";
+     if(!agentDraftClear())return "UNSAFE_HISTORY_DRAFT";
      // On narrow mobile layouts, the actual conversation title is itself
      // the menu opener. The exact current URL is already independently bound
      // and ownership-checked by native code; never navigate to another chat.
      if((!h||h.token!==token)&&matched.length===0){
-       if(historyPopupOpen())return "UNSAFE";
+       if(historyPopupOpen())return "UNSAFE_HISTORY_POPUP";
        const headers=conversationHeader();
        if(headers.length>1)return "HISTORY_HEADER_AMBIGUOUS";
        if(headers.length===1){
@@ -560,7 +565,7 @@
        if(matched.length>1)return "HISTORY_ROW_AMBIGUOUS";
        if(h?.token===token&&h.stage==="sidebar")return "WAITING";
        if(h?.token===token)return "HISTORY_ROW_UNAVAILABLE";
-       if(historyPopupOpen())return "UNSAFE";
+       if(historyPopupOpen())return "UNSAFE_HISTORY_POPUP";
        const openers=sidebarOpeners();
        if(openers.length!==1)return "HISTORY_ROW_UNAVAILABLE";
        historyAction={token,op,expected,title,stage:"sidebar"};
@@ -569,15 +574,15 @@
      const link=matched[0];
      if(!h||h.token!==token||h.stage==="sidebar"){
        if(op==="RENAME"&&historyText(link)===title)return "RENAMED";
-       if(historyPopupOpen())return "UNSAFE";
+       if(historyPopupOpen())return "UNSAFE_HISTORY_POPUP";
        const found=historyRow(link);
        if(!found||!historyText(link))return "HISTORY_CONTROL_UNAVAILABLE";
        const {trigger,region:list}=found;
        h=historyAction={token,op,expected,title,oldTitle:historyText(link),trigger,list,stage:"menu"};
        trigger.click();return "OPENED";
      }
-     if(h.expected!==expected||h.op!==op||h.title!==title||!h.header&&historyText(link)!==h.oldTitle)return "UNSAFE";
-     if(h.header&&h.stage==="menu"&&(h.trigger.isConnected===false||historyText(h.trigger)!==h.oldTitle))return "UNSAFE";
+     if(h.expected!==expected||h.op!==op||h.title!==title||!h.header&&historyText(link)!==h.oldTitle)return "UNSAFE_HISTORY_CONTEXT";
+     if(h.header&&h.stage==="menu"&&(h.trigger.isConnected===false||historyText(h.trigger)!==h.oldTitle))return "UNSAFE_HISTORY_HEADER";
      if(h.stage==="menu"){
        const menus=all('[role="menu"]'),controlled=h.trigger.getAttribute?.("aria-controls");
        if(!menus.length){
@@ -585,7 +590,7 @@
          return "WAITING";
        }
        const menu=ownedHistoryMenu(h.trigger);
-       if(!menu)return "UNSAFE";
+       if(!menu)return "UNSAFE_HISTORY_MENU_OWNER";
        const renameLabels=["rename","yeniden adlandır","adını değiştir"],deleteLabels=["delete","sil","sohbeti sil"];
        const items=Array.from(menu.querySelectorAll('[role="menuitem"],[role="menuitemradio"]')).filter(effortEnabled);
        // Confirm the header menu is the actual conversation menu (not model,
@@ -597,7 +602,7 @@
        if(options.length!==1)return "HISTORY_OPTION_UNAVAILABLE";
        if(h.header&&op==="RENAME"&&h.oldTitle===title){historyAction=null;h.trigger.click();return "RENAMED";}
        // Snapshot before opening the confirmation; an existing modal is never adopted.
-       if(historyDialogs().length)return "UNSAFE";
+       if(historyDialogs().length)return "UNSAFE_HISTORY_EXISTING_DIALOG";
        h.menuVerified=true;h.stage="dialog";options[0].click();return "OPENED";
      }
      const dialogs=historyDialogs();
@@ -615,7 +620,7 @@
        h.stage="committed";sliderKey(input,"Enter");return "COMMITTED";
      }
      if(!dialogs.length)return "WAITING";
-     if(dialogs.length!==1)return "UNSAFE";
+     if(dialogs.length!==1)return "UNSAFE_HISTORY_DIALOG_COUNT";
      const dialog=dialogs[0],body=historyText(dialog);
      if(op==="DELETE"){
        // The current mobile dialog has no conversation name. It is accepted

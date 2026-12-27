@@ -1004,7 +1004,10 @@ test("history operations refuse missing bound row and never click unrelated UI",
  const del=()=>w.__floatingAgentHistory(url,project,"DELETE","","one");
  assert.equal(del(),"HISTORY_ROW_UNAVAILABLE");
  rows=[unrelated];assert.equal(del(),"HISTORY_ROW_UNAVAILABLE");assert.equal(clicks,0);
- loc.href=unrelated.href;assert.equal(del(),"UNSAFE");assert.equal(clicks,0);
+ loc.href=unrelated.href;assert.equal(del(),"UNSAFE_HISTORY_ROUTE");assert.equal(clicks,0);
+ loc.href=url;editor.disabled=true;assert.equal(del(),"UNSAFE_HISTORY_COMPOSER");assert.equal(clicks,0);
+ editor.disabled=false;editor.innerText="user draft";assert.equal(del(),"UNSAFE_HISTORY_DRAFT");assert.equal(clicks,0);
+ editor.innerText="";assert.equal(w.__floatingAgentHistory(url,project,"DELETE","",""),"UNSAFE_HISTORY_ARGUMENTS");assert.equal(clicks,0);
 });
 
 test("history delete verifies exact target, explicit dialog and fresh provider success",()=>{
@@ -1228,7 +1231,7 @@ test("mobile Turkish generic delete dialog is bound to fresh header menu and nev
  }};
  vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{}});
  const remove=id=>w.__floatingAgentHistory(url,project,"DELETE","",id);
- dialogOpen=true;assert.equal(remove("preexisting"),"UNSAFE");assert.equal(confirmed,0);
+ dialogOpen=true;assert.equal(remove("preexisting"),"UNSAFE_HISTORY_POPUP");assert.equal(confirmed,0);
  dialogOpen=false;assert.equal(remove("fresh"),"OPENED");assert.equal(remove("fresh"),"OPENED");
  checked=true;assert.equal(remove("fresh"),"DELETE_FILES_OPTION_UNSAFE");assert.equal(confirmed,0);
  checked=false;ariaChecked="true";assert.equal(remove("fresh"),"DELETE_FILES_OPTION_UNSAFE");assert.equal(confirmed,0);
