@@ -309,14 +309,29 @@
        return labels.includes(s);
      });
    };
-   const effortTrigger='button[data-testid="reasoning-effort-selector"],button[data-testid="thinking-effort-selector"],button[data-testid="reasoning-effort-button"],button[data-testid="thinking-effort-button"],button[aria-label="Thinking effort"],button[aria-label="Reasoning effort"],button[aria-label="Akıl yürütme düzeyi"],button[aria-label="Düşünme düzeyi"],button[data-testid="model-switcher-dropdown-button"]';
+   const effortTrigger='button[data-testid="reasoning-effort-selector"],button[data-testid="thinking-effort-selector"],button[data-testid="reasoning-effort-button"],button[data-testid="thinking-effort-button"],button[aria-label="Thinking effort"],button[aria-label="Reasoning effort"],button[aria-label="Akıl yürütme düzeyi"],button[aria-label="Düşünme düzeyi"]';
+   const effortPopup='button[aria-haspopup="menu"],button[aria-haspopup="listbox"],button[aria-expanded][aria-controls],[role="button"][aria-haspopup="menu"],[role="button"][aria-haspopup="listbox"]';
+   const effortEnabled=e=>visible(e)&&!e.disabled&&e.getAttribute?.("aria-disabled")!=="true";
+   function effortTriggers(){
+     // Prefer the dedicated control. A global model picker and a composer
+     // effort picker can coexist; never treat those as two equivalent controls.
+     const dedicated=all(effortTrigger).filter(effortEnabled);
+     if(dedicated.length)return dedicated;
+     const editor=composer();
+     const area=editor?.closest?.('form')||editor?.closest?.('[data-testid="composer"]');
+     const scoped=Array.from(area?.querySelectorAll?.(effortPopup)||[]).filter(e=>effortEnabled(e)&&
+       Object.keys(effortLabels).some(level=>effortLabel(e,level)));
+     if(scoped.length)return [...new Set(scoped)];
+     return all('button[data-testid="model-switcher-dropdown-button"]').filter(effortEnabled);
+   }
    window.__floatingAgentReasoning=(expectedUrl,level,attempt)=>{
      if(location.href!==expectedUrl||!/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href))||
         typeof attempt!=="string"||!attempt||!Object.hasOwn(effortLabels,level)||!["IDLE","UNKNOWN"].includes(observed().state)||agentFault()||!composer()||!agentDraftClear())return "UNSAFE";
      if(!reasonAction||reasonAction.url!==expectedUrl||reasonAction.level!==level||reasonAction.attempt!==attempt)reasonAction={url:expectedUrl,level,attempt,opened:false,clicked:false,verified:false};
      const a=reasonAction;
-     const triggers=all(effortTrigger).filter(e=>!e.disabled&&e.getAttribute?.("aria-disabled")!=="true");
-     if(triggers.length!==1)return "UNAVAILABLE";
+     const triggers=effortTriggers();
+     if(!triggers.length)return "NO_EFFORT_CONTROL";
+     if(triggers.length!==1)return "AMBIGUOUS_EFFORT_CONTROL";
      const trigger=triggers[0];
      const menus=all('[role="menu"],[role="listbox"]');
      if(!menus.length){
@@ -327,12 +342,13 @@
        a.opened=true;trigger.click();return "OPENED";
      }
      // Refuse other menus, nested/ambiguous options, disabled choices, or an unowned popup.
-     if(!a.opened||menus.length!==1||trigger.getAttribute?.("aria-expanded")!=="true")return "UNSAFE";
-     const menu=menus[0];
+     if(!a.opened||trigger.getAttribute?.("aria-expanded")!=="true")return "UNSAFE";
      const controlled=trigger.getAttribute?.("aria-controls");
-     if(controlled&&menu.id!==controlled&&!menu.closest?.("#"+CSS.escape(controlled)))return "UNSAFE";
+     const owned=controlled?menus.filter(m=>m.id===controlled||m.closest?.("#"+CSS.escape(controlled))):menus;
+     if(owned.length!==1)return "AMBIGUOUS_EFFORT_MENU";
+     const menu=owned[0];
      const options=Array.from(menu.querySelectorAll('[role="menuitemradio"],[role="option"],[role="menuitem"]')).filter(e=>visible(e)&&effortLabel(e,level)&&!e.disabled&&e.getAttribute?.("aria-disabled")!=="true");
-     if(options.length!==1){trigger.click();reasonAction=null;return "UNAVAILABLE";}
+     if(options.length!==1){trigger.click();reasonAction=null;return options.length?"AMBIGUOUS_EFFORT_OPTION":"EFFORT_OPTION_UNAVAILABLE";}
      const option=options[0];
      const selected=option.getAttribute?.("aria-checked")==="true"||option.getAttribute?.("aria-selected")==="true"||option.getAttribute?.("data-state")==="checked";
      if(selected){a.verified=true;trigger.click();return "CLOSING";}

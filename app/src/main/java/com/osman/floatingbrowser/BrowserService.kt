@@ -861,13 +861,15 @@ class BrowserService:Service() {
                     if(current.reasoningNotice){updateWorker(live.root,current.copy(reasoningNotice=false));report(live,current,"Reasoning verified · "+level)}
                     return
                 }
-                if(status !in setOf("OPENED","SELECTED","CLOSING","SETTLING")||reasoningAttempts>=6){
+                if(status !in setOf("OPENED","SELECTED","CLOSING","SETTLING")||reasoningAttempts>=8){
                     val note="Reasoning: "+level+" not verified ("+status.take(60)+")"
                     workerState(live.root,current,AgentWork.BLOCKED,note);report(live,current,note)
                 }
             }
+            // A minimized WebView can defer evaluation while the other tab is
+            // active. Allow a bounded callback window; never blindly replay a click.
             val timeout=Runnable{if(ticket==reasoningTicket&&reasoningInFlight)result("TIMEOUT")}
-            root.postDelayed(timeout,3000L)
+            root.postDelayed(timeout,12000L)
             v.evaluateJavascript("window.__floatingAgentReasoning?window.__floatingAgentReasoning("+JSONObject.quote(url)+","+JSONObject.quote(level)+","+JSONObject.quote(reasoningAttemptId)+"):null"){raw->
                 if(ticket!=reasoningTicket||!reasoningInFlight)return@evaluateJavascript
                 root.removeCallbacks(timeout)

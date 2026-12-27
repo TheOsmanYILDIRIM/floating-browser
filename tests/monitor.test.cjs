@@ -918,6 +918,32 @@ test("reasoning changes only an exact visible option in the bound idle chat",()=
  busy=true;assert.equal(select(),"UNSAFE");busy=false;
  assert.equal(w.__floatingAgentReasoning(url,"unknown",attempt),"UNSAFE");
  loc.href=url+"2";assert.equal(select(),"UNSAFE");loc.href=url;
- selected="medium";disabled=true;attempt="request-2";assert.equal(select(),"OPENED");assert.equal(select(),"UNAVAILABLE");
+ selected="medium";disabled=true;attempt="request-2";assert.equal(select(),"OPENED");assert.equal(select(),"EFFORT_OPTION_UNAVAILABLE");
  assert.equal(clicks,1);assert.equal(open,false);
+});
+
+test("localized composer effort control wins over unrelated global model picker",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker",loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"};
+ let selected="Yüksek",open=false,clicks=0,globalClicks=0,ambiguous=false,missing=false;
+ const visible=()=>[{}],w={};w.top=w;
+ const trigger={getClientRects:visible,get innerText(){return selected},getAttribute:k=>k==="aria-haspopup"?"menu":k==="aria-expanded"?String(open):null,click(){open=!open}};
+ const globalPicker={getClientRects:visible,getAttribute:()=>null,click(){globalClicks++}};
+ const area={querySelector:()=>null,querySelectorAll:s=>missing?[]:ambiguous?[trigger,{...trigger}]:[trigger]};
+ const editor={getClientRects:visible,innerText:"",getAttribute:()=>null,closest:()=>area};
+ const options=["Orta","Yüksek","Çok yüksek"].map(label=>({getClientRects:visible,innerText:label,getAttribute:k=>k==="aria-checked"?String(selected===label):null,click(){clicks++;selected=label;open=false}}));
+ const menu={getClientRects:visible,querySelectorAll:()=>options};
+ const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
+   if(s.includes("stop-button"))return [];
+   if(s.includes("prompt-textarea"))return [editor];
+   if(s==='button[data-testid="model-switcher-dropdown-button"]')return [globalPicker];
+   if(s==='[role="menu"],[role="listbox"]')return open?[menu]:[];
+   return [];
+ }};
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{}});
+ const reason=(level,id)=>w.__floatingAgentReasoning(url,level,id);
+ assert.equal(reason("high","current"),"VERIFIED");assert.equal(clicks,0);
+ assert.equal(reason("medium","change"),"OPENED");assert.equal(reason("medium","change"),"SELECTED");
+ assert.equal(reason("medium","change"),"VERIFIED");assert.equal(selected,"Orta");assert.equal(clicks,1);
+ ambiguous=true;assert.equal(reason("high","ambiguous"),"AMBIGUOUS_EFFORT_CONTROL");assert.equal(globalClicks,0);
+ ambiguous=false;missing=true;assert.equal(reason("high","fallback"),"OPENED");assert.equal(globalClicks,1);
 });
