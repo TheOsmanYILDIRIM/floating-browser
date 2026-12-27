@@ -139,7 +139,7 @@ class BrowserService:Service() {
                 t=teams[t.root]?:return
                 continue
             }
-            val capacity=teamCapacityNotice(windows.size,MAX_LIVE_SESSIONS)
+            val capacity=liveTabCapacity().agentNotice()
             if(capacity!=null){
                 if(w.note!=capacity&&mail(t,t.root,w.assignment.id+" · "+capacity)){
                     workerState(t.root,w,AgentWork.QUEUED,capacity)
@@ -193,7 +193,7 @@ class BrowserService:Service() {
         val workers=t?.workers.orEmpty().joinToString(" | "){w->
             w.assignment.id+" "+w.state.name+" "+(if(w.window?.let{windows.containsKey(it)}==true)"tab open" else "no live tab")+" · "+w.note.take(120)
         }
-        return "Local tabs: "+windows.size+"/"+MAX_LIVE_SESSIONS+"; other project/site tabs: "+(windows.size-related.size)+
+        return liveTabCapacity().summary()+"; other project/site tabs: "+(windows.size-related.size)+
             "; team: "+(if(t==null)"NONE" else if(teamValid(t))"ACTIVE" else "INACTIVE")+
             "\n"+lines.joinToString("\n")+(if(related.size>16)"\nAdditional project tabs: "+(related.size-16) else "")+
             "\nWorkers: "+workers.ifBlank{"none"}
@@ -287,7 +287,7 @@ class BrowserService:Service() {
                     val summary=w.assignment.id+" "+w.assignment.role+" · "+w.state+" · task: "+w.assignment.task+" · ref: "+w.assignment.ref+
                         " · "+w.note+" · age "+((SystemClock.elapsedRealtime()-w.since)/1000)+"s · previous: "+w.oldUrl
                     if(kind=="LOG")mail(t,id,summary+" · "+w.log.joinToString(" | "))
-                    else if(child==null)mail(t,id,summary+" · no live tab · "+windows.size+"/"+MAX_LIVE_SESSIONS+" local windows")
+                    else if(child==null)mail(t,id,summary+" · no live tab · "+liveTabCapacity().summary())
                     else if(!AgentProject.same(t.project,child.s.url))mail(t,id,summary+" · outside project; inspection refused")
                     else child.inspectTeam(kind){data->
                         teams[id]?.takeIf{teamValid(it)&&it.deadline==t.deadline&&it.member(child.s.id)!=null&&AgentProject.same(it.project,child.s.url)}?.let{live->mail(live,id,summary+" · "+kind+" (untrusted diagnostic data): "+data)}
@@ -514,7 +514,7 @@ class BrowserService:Service() {
         closeSessionChooser();closeReplyPopup()
         val cards=dockSessions().mapNotNull{session->windows[session.id]?.let{window->SessionCard(session,if(shortcuts)null else window.capturePreview())}}
         val chooser=SessionChooser(overlayContext,wm,bounds(),cards,shortcuts,
-            canAdd={windows.size<MAX_LIVE_SESSIONS},
+            canAdd={liveTabCapacity().canOpenNormal},
             capture={id->windows[id]?.capturePreview()},
             onDismiss={closeSessionChooser()},
             onSelect={id->closeSessionChooser();selectWindow(id)},
@@ -683,8 +683,11 @@ class BrowserService:Service() {
             add(session,restoring=true)
         }}finally{switching=false;refreshDock();BrowserState.store(this)}
     }
+    private fun liveTabCapacity()=localTabCapacity(windows.values.map{it.s})
     private fun add(s:Session,load:Boolean=true,restoring:Boolean=false):BrowserWindow? {
-        if(windows.size>=MAX_LIVE_SESSIONS&&!restoring){Toast.makeText(this,tr("En fazla $MAX_LIVE_SESSIONS canlı pencere","At most $MAX_LIVE_SESSIONS live windows"),Toast.LENGTH_SHORT).show();return null}
+        // Restoring preserves existing saved tabs; only fresh allocations
+        // are limited. Agents are checked separately in driveTeam.
+        if(!restoring&&!liveTabCapacity().canOpenNormal){Toast.makeText(this,tr("Normal pencere sınırı: $MAX_LIVE_SESSIONS. Ajanlar ayrı sayılır.","Normal window limit: $MAX_LIVE_SESSIONS. Agents count separately."),Toast.LENGTH_SHORT).show();return null}
         AppearanceSettings.value.applyTo(s)
         val w=BrowserWindow(s);windows[s.id]=w;BrowserState.sessions.add(s)
         return try{

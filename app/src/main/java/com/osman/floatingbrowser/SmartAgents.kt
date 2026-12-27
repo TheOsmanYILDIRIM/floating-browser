@@ -121,8 +121,24 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
         }
     }
 }
-internal fun teamCapacityNotice(live:Int,limit:Int):String?=
-    if(live>=limit)"Window limit reached ($live/$limit); queued, no tab opened. Close an unused local tab to release capacity." else null
+// Local WebView resource accounting only; never grants project/send authority.
+internal const val MAX_AGENT_SESSIONS=3
+internal data class LocalTabCapacity(val normal:Int,val agents:Int){
+    val total get()=normal+agents
+    val totalLimit get()=MAX_LIVE_SESSIONS+MAX_AGENT_SESSIONS
+    val canOpenNormal get()=normal<MAX_LIVE_SESSIONS&&total<totalLimit
+    val canOpenAgent get()=agents<MAX_AGENT_SESSIONS&&total<totalLimit
+    fun summary()="Normal tabs: $normal/$MAX_LIVE_SESSIONS; agent tabs: $agents/$MAX_AGENT_SESSIONS; total: $total/$totalLimit"
+    fun agentNotice()=if(canOpenAgent)null else
+        "Agent capacity reached; "+summary()+"; queued, no tab opened. Close an unused local agent tab to release capacity."
+}
+internal fun localTabCapacity(sessions:List<Session>):LocalTabCapacity{
+    val parents=sessions.filter{it.agentParent.isBlank()&&AgentProject.fromChat(it.url)!=null}.map{it.id}.toSet()
+    // Count an assigned child even while its WebView is navigating or
+    // quarantined. Its parent must still exist; orphaned tabs count as normal.
+    val agents=sessions.count{it.agentParent in parents&&it.agentParent!=it.id&&it.agentAlias in setOf("A1","A2","A3")}
+    return LocalTabCapacity(sessions.size-agents,agents)
+}
 internal fun teamMayRetry(uncertain:Boolean,attempts:Int)=!uncertain&&attempts<1
 /** Only a fresh app-delivered reply in its bound worker chat may trigger correction. */
 internal fun teamStatusRepairAllowed(w:AgentWorker,expected:String,observed:String,url:String,grant:Boolean,consumed:Boolean,pending:Boolean)=

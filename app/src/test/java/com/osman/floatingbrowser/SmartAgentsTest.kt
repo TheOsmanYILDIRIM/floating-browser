@@ -50,9 +50,18 @@ class SmartAgentsTest {
         assertFalse(AgentProject.deleteLanding(project,"https://chatgpt.com@evil.test/"))
     }
     @Test fun capacityAndInventoryAreExplicitAndBounded(){
-        assertNull(teamCapacityNotice(7,8))
-        assertTrue(teamCapacityNotice(8,8)!!.contains("8/8"))
-        assertTrue(teamCapacityNotice(9,8)!!.contains("no tab opened"))
+        val fullNormal=LocalTabCapacity(MAX_LIVE_SESSIONS,0)
+        assertFalse(fullNormal.canOpenNormal)
+        assertTrue(fullNormal.canOpenAgent)
+        assertNull(fullNormal.agentNotice())
+        val fullAgents=LocalTabCapacity(1,MAX_AGENT_SESSIONS)
+        assertTrue(fullAgents.canOpenNormal)
+        assertFalse(fullAgents.canOpenAgent)
+        assertTrue(fullAgents.agentNotice()!!.contains("no tab opened"))
+        val full=LocalTabCapacity(MAX_LIVE_SESSIONS,MAX_AGENT_SESSIONS)
+        assertFalse(full.canOpenAgent);assertFalse(full.canOpenNormal)
+        assertEquals(7,full.totalLimit)
+        assertFalse(LocalTabCapacity(7,0).canOpenAgent)
         assertTrue(AgentTeamProtocol.inventory(parse("INSPECT","""{"kind":"TABS"}""")!!))
         assertFalse(AgentTeamProtocol.inventory(parse("INSPECT","""{"kind":"TABS","id":"A1"}""")!!))
         assertFalse(AgentTeamProtocol.inventory(parse("DELETE","""{"kind":"TABS"}""")!!))
@@ -62,6 +71,21 @@ class SmartAgentsTest {
         val t=AgentTeam("root",root,project,1000,listOf(worker))
         assertFalse(t.allows("root",root,parse("INSPECT","""{"id":"A2","kind":"STATUS"}""")!!))
         assertFalse(t.allows("other",root,parse("INSPECT","""{"kind":"TABS"}""")!!))
+    }
+    @Test fun childTabsUseSeparateSlotsEvenDuringNavigation(){
+        val root=Session("root","https://chatgpt.com/g/g-p-test/c/root")
+        val normal=(1..3).map{Session("normal"+it,"https://example.com/")}
+        val children=(1..3).map{n->Session("agent"+n,"https://chatgpt.com/").apply{
+            agentParent=root.id;agentAlias="A"+n
+        }}
+        assertEquals(LocalTabCapacity(4,3),localTabCapacity(listOf(root)+normal+children))
+        assertEquals(LocalTabCapacity(6,0),localTabCapacity(normal+children))
+        val restored=BrowserState.decode(BrowserState.encode(listOf(root)+normal+children))
+        assertEquals(LocalTabCapacity(4,3),localTabCapacity(restored))
+        assertEquals(LocalTabCapacity(4,0),localTabCapacity(listOf(root)+normal))
+        assertTrue(localTabCapacity(listOf(root)+normal).canOpenAgent)
+        // A capacity slot is not permission to send on an unverified route.
+        assertFalse(AgentProject.same(AgentProject.fromChat(root.url)!!,children[0].url))
     }
     @Test fun onlyOneFinalKeyedCommandAndStrictJson(){
         assertEquals("READY",parse("READY")?.op)
