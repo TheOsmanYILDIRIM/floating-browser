@@ -37,6 +37,31 @@ class SmartAgentsTest {
         assertEquals(listOf("A3"),team.ready().map{it.assignment.id})
         assertTrue(team.copy(closed=true).ready().isEmpty())
     }
+    @Test fun normalTeamProgressProducesOnlyOneCombinedResult(){
+        val assignments=plan("""{"agents":[{"id":"A1","role":"Code","task":"Implement"},{"id":"A2","role":"Research","task":"Check"},{"id":"A3","role":"Review","task":"Review","after":["A1","A2"]}]}""")!!
+        var t=AgentTeam("root","chat","project",1000,assignments.map{AgentWorker(it)})
+        assertNull(t.completionMessage())
+        t=t.replace(t.worker("A1")!!.copy(state=AgentWork.WORKING))
+        assertNull(t.completionMessage())
+        t=t.replace(t.worker("A1")!!.copy(state=AgentWork.DONE,note="commit abc"))
+        assertNull(t.completionMessage())
+        t=t.replace(t.worker("A2")!!.copy(state=AgentWork.DONE,note="tests passed"))
+        assertNull(t.completionMessage())
+        assertEquals(listOf("A3"),t.ready().map{it.assignment.id})
+        t=t.replace(t.worker("A3")!!.copy(state=AgentWork.DONE,note="review passed"))
+        val result=t.completionMessage()!!
+        assertTrue(result.startsWith("Team completed"))
+        assertTrue(result.contains("A1 Code · DONE · commit abc"))
+        assertTrue(result.contains("A2 Research · DONE · tests passed"))
+        assertTrue(result.contains("A3 Review · DONE · review passed"))
+        // A full mailbox must not mark the result queued; a later tick can retry.
+        assertEquals(result,t.completionMessage())
+        assertNull(t.copy(completionQueued=true).completionMessage())
+        assertNull(t.copy(closed=true).completionMessage())
+        val stopped=t.replace(t.worker("A2")!!.copy(state=AgentWork.STOPPED,note="Stopped"))
+        assertTrue(stopped.completionMessage()!!.contains("not all tasks succeeded"))
+        assertNull(t.replace(t.worker("A2")!!.copy(state=AgentWork.BLOCKED)).completionMessage())
+    }
     @Test fun invalidPlansRejectCyclesDuplicatesAndWrongReferences(){
         assertNull(plan("""{"agents":[{"id":"A1","role":"Code","task":"x","after":["A2"]},{"id":"A2","role":"Review","task":"y","after":["A1"]}]}"""))
         assertNull(plan("""{"agents":[{"id":"A1","role":"Code","task":"x"},{"id":"A1","role":"Review","task":"y"}]}"""))

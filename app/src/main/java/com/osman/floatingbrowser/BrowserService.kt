@@ -105,11 +105,14 @@ class BrowserService:Service() {
         updateWorker(root,w.copy(state=state,note=note.take(500),since=now,log=logs,online=previous?.online?:w.online))
     }
     private fun cleanTeamText(text:String)=text.replace(Regex("\\[FB_(?:CAP|START|AGENT|WAKE|TEAM):[^\\n]*"),"[control omitted]").take(2400)
-    private fun mail(t:AgentTeam,target:String,text:String){
-        if(!teamValid(t)||teamMail.size>=32||(teamCounts[t.root]?:0)>=30)return
-        if(target!=t.root&&t.member(target)?.state?.terminal()!=false)return
+    private fun mail(t:AgentTeam,target:String,text:String):Boolean{
+        if(!teamValid(t)||(teamCounts[t.root]?:0)>=30)return false
+        if(target!=t.root&&t.member(target)?.state?.terminal()!=false)return false
         val item=TeamMail(t.root,target,cleanTeamText(text))
-        if(item !in teamMail)teamMail.add(item)
+        if(item in teamMail)return true
+        if(teamMail.size>=32)return false
+        teamMail.add(item)
+        return true
     }
     private fun report(t:AgentTeam,w:AgentWorker,note:String)=mail(t,t.root,w.assignment.id+" "+w.assignment.role+" · "+note)
     private fun stopTeam(root:String){
@@ -151,6 +154,13 @@ class BrowserService:Service() {
             workerState(t.root,w,AgentWork.STOPPED,"Dependency stopped")
             report(t,w,"Dependency unavailable")
         }
+        // Normal progress stays local. Queue one complete result once all work settles.
+        // If the bounded mailbox is temporarily full, try again on a later root tick.
+        val settled=teams[t.root]?:return
+        val result=settled.completionMessage()
+        if(result!=null&&mail(settled,settled.root,result)){
+            teams[settled.root]=settled.copy(completionQueued=true)
+        }
     }
     private fun handleTeam(window:BrowserWindow,reply:CompletedReply,c:AgentTeamProtocol.Command):Boolean{
         val id=window.s.id
@@ -181,7 +191,7 @@ class BrowserService:Service() {
             }
             val t=AgentTeam(id,reply.url,project,now+120*60000L,workers)
             teamMail.removeAll{it.root==id};teamCounts[id]=0;teams[id]=t
-            mail(t,id,"Plan accepted: "+plan.joinToString{it.id+" "+it.role+" after "+it.after.joinToString() }+". WAIT for events or request INSPECT.")
+            mail(t,id,"Plan accepted: "+plan.joinToString{it.id+" "+it.role+" after "+it.after.joinToString() }+". READY and partial DONE are tracked locally; expect one combined result or an intervention request. WAIT or INSPECT as needed.")
             driveTeam(t);BrowserState.store(this);refreshDock()
             return true
         }
@@ -233,10 +243,9 @@ class BrowserService:Service() {
                 if(w.state!=AgentWork.HANDSHAKE||AgentProject.fromChat(reply.url)!=t.project)return false
                 workerState(t.root,w.copy(boundUrl=reply.url),AgentWork.WORKING,"Identity confirmed")
                 mail(t,id,"Begin "+w.assignment.id+" "+w.assignment.task+"\nReference: "+w.assignment.ref+"\nCheckpoint: "+w.checkpoint)
-                report(t,w,"READY · "+reply.url)
             }
             "DONE"->{
-                workerState(t.root,w,AgentWork.DONE,note);SmartLoops.stop(id);report(t,w,"DONE · "+note);driveTeam(t)
+                workerState(t.root,w,AgentWork.DONE,note);SmartLoops.stop(id);driveTeam(t)
             }
             "STOP"->{workerState(t.root,w,AgentWork.STOPPED,note);SmartLoops.stop(id);report(t,w,"STOPPED · "+note)}
             "WAIT"->{workerState(t.root,w,AgentWork.WAITING,note);report(t,w,"WAIT · "+note)}

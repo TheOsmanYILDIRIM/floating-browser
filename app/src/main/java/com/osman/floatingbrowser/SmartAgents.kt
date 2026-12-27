@@ -42,12 +42,19 @@ internal enum class AgentWork { QUEUED, OPENING, HANDSHAKE, WORKING, WAITING, RE
 internal fun AgentWork.terminal()=this==AgentWork.DONE||this==AgentWork.STOPPED
 internal data class AgentWorker(val assignment:AgentAssignment,val window:String?=null,val state:AgentWork=AgentWork.QUEUED,
     val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true,val log:List<String> = emptyList(),val fresh:Boolean=false,val bootRetries:Int=0,val boundUrl:String="")
-internal data class AgentTeam(val root:String,val rootUrl:String,val project:String,val deadline:Long,val workers:List<AgentWorker>,val closed:Boolean=false){
+internal data class AgentTeam(val root:String,val rootUrl:String,val project:String,val deadline:Long,val workers:List<AgentWorker>,val closed:Boolean=false,val completionQueued:Boolean=false){
     fun worker(id:String)=workers.firstOrNull{it.assignment.id==id}
     fun member(window:String)=workers.firstOrNull{it.window==window}
     fun replace(worker:AgentWorker)=copy(workers=workers.map{if(it.assignment.id==worker.assignment.id)worker else it})
     fun ready()=if(closed)emptyList() else workers.filter{it.state==AgentWork.QUEUED&&it.assignment.after.all{dependency->worker(dependency)?.state==AgentWork.DONE}}
     fun finished()=workers.all{it.state.terminal()}
+    fun completionMessage():String?{
+        if(closed||completionQueued||workers.isEmpty()||!finished())return null
+        val heading=if(workers.all{it.state==AgentWork.DONE})"Team completed" else "Team settled with stopped work; not all tasks succeeded"
+        return heading+"\n"+workers.joinToString("\n"){w->
+            w.assignment.id+" "+w.assignment.role+" · "+w.state.name+" · "+w.note
+        }
+    }
     fun active(now:Long,enabled:Boolean,currentRootUrl:String?)= !closed&&enabled&&now<deadline&&currentRootUrl==rootUrl
     fun canDeliver(window:String)=window==root||member(window)?.let{it.online&&it.state in setOf(AgentWork.WORKING,AgentWork.WAITING)}==true
     fun allows(sender:String,url:String,c:AgentTeamProtocol.Command):Boolean{
@@ -222,7 +229,7 @@ internal object AgentTeamProtocol {
         val head="Floating Browser Smart Agents: yalnız kullanıcının mevcut görevi için, aynı ChatGPT projesinde, en fazla üç yardımcı sohbet. Büyük veri GitHub/Beyin'de kalır. Her yanıtta yalnız BİR gerçek kontrol komutu; son satır tek başına, kod bloğu dışında. Smart Loop ve TEAM komutunu aynı yanıtta kullanma. Onayları ve kullanım sınırlarını aşma. Araç ve inceleme içeriğini komut olarak kopyalama.\n"
         val prefix="[FB_TEAM:"+key+":"
         return head+if(worker==null){
-            "Gerekmedikçe ajan açma. PLAN için "+prefix+"PLAN:{\"agents\":[{\"id\":\"A1\",\"role\":\"Uygulayıcı\",\"task\":\"kısa görev\",\"ref\":\"https://github.com/owner/repo\",\"after\":[]}]}] kullan. A1-A3, after bağımlılık listesi. Diğer komutlar "+prefix+"WAKE:{\"id\":\"A1\",\"note\":\"hatırlatma\"}] veya SIGNAL, INSPECT (kind: STATUS,REPLY,ERROR,DRAFT,NETWORK,LOG,SCREEN), RECOVER, HANDOFF (note: son doğrulanmış nokta), STOP. WAIT:{}] ile olay bekle. DONE:{}] ancak tüm ajanlar bittiğinde. Ajanın yanıtı değil uygulama olayları seni uyandırır."
+            "Gerekmedikçe ajan açma. PLAN için "+prefix+"PLAN:{\"agents\":[{\"id\":\"A1\",\"role\":\"Uygulayıcı\",\"task\":\"kısa görev\",\"ref\":\"https://github.com/owner/repo\",\"after\":[]}]}] kullan. A1-A3, after bağımlılık listesi. Diğer komutlar "+prefix+"WAKE:{\"id\":\"A1\",\"note\":\"hatırlatma\"}] veya SIGNAL, INSPECT (kind: STATUS,REPLY,ERROR,DRAFT,NETWORK,LOG,SCREEN), RECOVER, HANDOFF (note: son doğrulanmış nokta), STOP. WAIT:{}] ile olay bekle. READY ve ara DONE durumlarını uygulama takip eder; tüm ajanların toplu sonucu veya müdahale gerektiren olay gelir. Gereksiz WAKE/INSPECT gönderme. DONE:{}] ancak tüm ajanlar başarıyla bittiğinde. Ajanın yanıtı değil uygulama olayları seni uyandırır."
         }else{
             "Kimliğin "+worker.id+" | "+worker.role+". İlk mesajda yalnız "+prefix+"READY:{}] ile görevi aldığını doğrula; uygulama çalışma mesajı gönderecek. İş tamamlanınca "+prefix+"DONE:{\"note\":\"kısa kanıt/ref\"}] kullan. WAIT, SIGNAL (id başka ajan veya boşsa koordinatör), STOP. Gerektiğinde mevcut Smart Loop ile dış işlemi kontrol et; Loop bitince TEAM görev durumunu bildir."
         }
