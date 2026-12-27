@@ -463,7 +463,7 @@ class BrowserService:Service() {
         selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.agentSettingChanged={windows.values.toList().forEach{it.refreshAgentSetting()}};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
+    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.agentSettingChanged={windows.values.toList().forEach{it.refreshAgentSetting()}};SmartLoops.agentRunChanged={id->windows[id]?.syncPromptHook()};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -570,7 +570,7 @@ class BrowserService:Service() {
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
-    override fun onDestroy(){shuttingDown=true;PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){shuttingDown=true;PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;SmartLoops.agentRunChanged=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -738,8 +738,10 @@ class BrowserService:Service() {
         private fun resetDockRead(){dockReplyRevision=0;dockReadRevision=0;dockSeenTerminal=""}
         private var agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
         private val consumedAgentTurns=mutableSetOf<String>()
+        private fun agentCommandKey()=if(SmartLoops.agentEnabled)AgentLoopProtocol.commandKey(agentCapabilityKey,SmartLoops.visibleRun(s)) else ""
         private fun agentSuffix():String{
             if(!SmartLoops.agentEnabled)return ""
+            AgentLoopProtocol.activeHook(SmartLoops.visibleRun(s),SystemClock.elapsedRealtime())?.let{return "\n\n"+it}
             val t=teamOf(s.id)
             val member=t?.takeIf{teamValid(it)}?.member(s.id)
             val team=if(t?.let{teamValid(it)}==true||AgentProject.fromChat(s.url)!=null)"\n\n"+AgentTeamProtocol.prompt(agentCapabilityKey,member?.assignment) else ""
@@ -974,7 +976,7 @@ class BrowserService:Service() {
             if(revision<=0||readRevision==revision&&readUrl==url)return
             readRevision=revision;readUrl=url
             val v=web;val epoch=pageEpoch
-            val grantKey=if(SmartLoops.agentEnabled)agentCapabilityKey else ""
+            val grantKey=agentCommandKey()
             v.evaluateJavascript("typeof window.__floatingReadReply==='function'?window.__floatingReadReply("+JSONObject.quote(grantKey)+"):null"){raw->
                 if(!attached||v!==web||pageEpoch!=epoch||v.url!=url||s.phase!=Phase.READY)return@evaluateJavascript
                 val reply=runCatching{
@@ -993,7 +995,8 @@ class BrowserService:Service() {
                 }
                 completedReply=reply
                 val grant=runCatching{JSONObject(raw?:"null").optBoolean("agentGrant")}.getOrDefault(false)
-                if(SmartLoops.agentEnabled&&grantKey==agentCapabilityKey){
+                if(SmartLoops.agentEnabled&&grantKey==agentCapabilityKey&&
+                    SmartLoops.visibleRun(s)?.let{it.agentKey.isNotEmpty()&&(it.status==LoopStatus.RUNNING||it.status==LoopStatus.PAUSED)}!=true){
                     val status=runCatching{JSONObject(raw?:"null").optString("agentGrantStatus","unknown")}.getOrDefault("unknown")
                     val command=AgentLoopProtocol.parseStart(reply.text,grantKey)
                     val teamCommand=AgentTeamProtocol.parse(reply.text,grantKey)
@@ -1160,7 +1163,7 @@ class BrowserService:Service() {
             if(!attached||rendererUnresponsive)return
             val plan=runCatching{PromptHooks.plan(url,agentSuffix())}.getOrElse{return}
             val config=JSONObject().put("scope",scope).put("prefix",plan.prefix).put("suffix",plan.suffix)
-                .put("agentKey",if(SmartLoops.agentEnabled)agentCapabilityKey else "").toString()
+                .put("agentKey",agentCommandKey()).toString()
             if(!force&&config==lastPromptConfig)return
             lastPromptConfig=config
             val epoch=pageEpoch

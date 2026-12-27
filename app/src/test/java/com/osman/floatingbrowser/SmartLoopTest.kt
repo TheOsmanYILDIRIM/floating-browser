@@ -32,6 +32,43 @@ class SmartLoopTest{
         assertTrue(AgentLoopProtocol.prompt(k,3,120000,2).contains("Şu anki adım numarası 2"))
         assertTrue(AgentLoopProtocol.wakeMessage(k,2).startsWith("[FB_WAKE:"+k+":2]"))
     }
+    @Test fun manualRunAndHookUseOneKeyAndStopRestoresFreshStart(){
+        val cap="0123456789abcdef0123456789abcdef"
+        val key="ffffffffffffffffffffffffffffffff"
+        val active=run().copy(agentKey=key,note="Agent waiting for setup",deadline=120000)
+        assertEquals(key,AgentLoopProtocol.commandKey(cap,active))
+        val hook=AgentLoopProtocol.activeHook(active,1000)!!
+        assertTrue(hook.contains("[FB_CAP:"+key+"]"))
+        assertTrue(hook.contains("[FB_AGENT:"+key+":0:WAKE:N]"))
+        assertFalse(hook.contains(cap))
+        assertFalse(hook.contains("[FB_START:"))
+        assertFalse(hook.contains("[FB_TEAM:"))
+        assertTrue(AgentLoopProtocol.prompt(key,3,120000).startsWith("[FB_CAP:"+key+"]"))
+        val wrong=reply(1,"[FB_START:"+cap+":WAKE:10]")
+        assertEquals(active,loopDecision(active,1000,Phase.READY,wrong).run)
+        val correct=reply(2,"[FB_AGENT:"+key+":0:WAKE:10]")
+        val scheduled=loopDecision(active,1000,Phase.READY,correct).run
+        assertTrue(scheduled.agentWaiting)
+        assertEquals(11000L,scheduled.due)
+        val stopped=scheduled.copy(status=LoopStatus.STOPPED)
+        assertEquals(cap,AgentLoopProtocol.commandKey(cap,stopped))
+        assertNull(AgentLoopProtocol.activeHook(stopped,2000))
+        assertFalse(loopDecision(stopped,11000,Phase.READY,correct).send)
+        assertNull(AgentLoopProtocol.parseStart(correct.text,cap))
+        assertEquals(10L,AgentLoopProtocol.parseStart("[FB_START:"+cap+":WAKE:10]",cap)?.seconds)
+        val paused=active.copy(status=LoopStatus.PAUSED,note="Paused by user")
+        assertFalse(AgentLoopProtocol.activeHook(paused,1000)!!.contains("[FB_AGENT:"))
+        val needsUser=active.copy(status=LoopStatus.PAUSED,note="Agent needs user")
+        assertEquals(key,AgentLoopProtocol.commandKey(cap,needsUser))
+        assertTrue(AgentLoopProtocol.activeHook(needsUser,1000)!!.contains(key))
+    }
+    @Test fun mixedProtocolCommandsCannotScheduleWake(){
+        val k="0123456789abcdef0123456789abcdef"
+        val wake="[FB_AGENT:"+k+":0:WAKE:10]"
+        assertNull(AgentLoopProtocol.parse("[FB_TEAM:"+k+":WAIT:{}]\n"+wake,k,0))
+        assertNull(AgentLoopProtocol.parse("[FB_START:"+k+":WAKE:10]\n"+wake,k,0))
+        assertNull(AgentLoopProtocol.parseStart("[FB_TEAM:"+k+":WAIT:{}]\n[FB_START:"+k+":WAKE:10]",k))
+    }
     @Test fun globalAgentOffByDefaultRejectsAutomaticStart(){
         val k="0123456789abcdef0123456789abcdef"
         val session=Session(start=url)
