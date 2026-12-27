@@ -1230,3 +1230,28 @@ test("post-delete probe only accepts explicit target missing evidence, not a bla
  loc.href="https://chatgpt.com/g/g-p-other/c/other";assert.equal(probe(),"UNSAFE");
  assert.equal(w.__floatingAgentDeleteProbe("https://chatgpt.com/c/worker",project),"UNSAFE");
 });
+
+
+test("project history removal requires a stable before list and preserved exact controls",()=>{
+ const origin="https://chatgpt.com",project=origin+"/g/g-p-test/project",root=origin+"/g/g-p-test/c/root",url=origin+"/g/g-p-test/c/worker";
+ const loc={hostname:"chatgpt.com",href:project,origin},w={};w.top=w;
+ let ids=["worker","root","peer"],sidebar=[];
+ const link=id=>({href:origin+"/g/g-p-test/c/"+id,innerText:id,getClientRects:()=>[{}]});
+ const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
+   if(s==='main a[href],[role="main"] a[href]')return ids.map(link);
+   if(s.startsWith("nav a[href]"))return sidebar.map(link);
+   return [];
+ }};
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{onLine:true},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{}});
+ const snapshot=(before="")=>w.__floatingAgentHistoryList(url,project,root,before);
+ const before=snapshot().replace("BASELINE:","");assert.deepEqual(JSON.parse(before),ids);
+ ids=[];assert.equal(snapshot(before),"WAITING");
+ ids=["root"];assert.equal(snapshot(before),"WAITING");
+ ids=["peer","root"];assert.equal(snapshot(before),"WAITING");
+ ids=["root","peer"];sidebar=["worker"];assert.equal(snapshot(before),"PRESENT");
+ sidebar=[];assert.equal(snapshot(before),"HISTORY_REMOVED");
+ ids=["worker","root","peer"];assert.equal(snapshot(before),"PRESENT");
+ ids=["worker","peer","another"];assert.equal(snapshot(),"WAITING");
+ ids=["worker","root"];assert.equal(snapshot(),"WAITING");
+ loc.href=origin+"/";assert.equal(snapshot(before),"UNSAFE");
+});

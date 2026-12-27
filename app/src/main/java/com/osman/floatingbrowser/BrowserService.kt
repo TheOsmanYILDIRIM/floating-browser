@@ -237,7 +237,7 @@ class BrowserService:Service() {
                         val live=teams[id]?.takeIf{teamValid(it)&&it.deadline==t.deadline}
                         val current=live?.worker(w.assignment.id)
                         if(live!=null&&current!=null&&current.window==child.s.id){
-                            if(result=="DELETED"&&current.state==AgentWork.DONE&&windows[child.s.id]===child){
+                            if(result in setOf("DELETED","HISTORY_REMOVED")&&current.state==AgentWork.DONE&&windows[child.s.id]===child){
                                 val wasVisible=child.s.mode!=Mode.MINI
                                 teamMail.removeAll{it.root==id&&it.target==child.s.id}
                                 updateWorker(id,current.copy(ownedUrl=""))
@@ -915,7 +915,7 @@ class BrowserService:Service() {
             if(c.op=="DELETE"&&AgentProject.sameConversation(historyUncertainUrl,w.boundUrl)){done("RESULT_UNVERIFIED_NO_RETRY");return}
             val v=web;val url=v.url.orEmpty();val token=java.util.UUID.randomUUID().toString()
             val title=AgentTeamProtocol.title(c).orEmpty()
-            val until=SystemClock.elapsedRealtime()+45000L
+            val until=SystemClock.elapsedRealtime()+65000L
             historyBusy=true
             historyTouched=false
             historyProbeUrl=""
@@ -925,32 +925,80 @@ class BrowserService:Service() {
             var confirmedAt=0L
             var probeEpoch=-1L
             var lastStatus="START"
+            var listStage=if(c.op=="DELETE")"BEFORE" else ""
+            var listEpoch=pageEpoch
+            var listAt=SystemClock.elapsedRealtime()
+            var baseline=""
+            var candidate=""
+            var candidateAt=0L
+            var probeLandingAt=0L
             fun finish(value:String){
                 if(finished)return
                 finished=true;historyBusy=false
                 historyProbeUrl="";historyProbeHttpStatus=0
-                if(c.op=="DELETE"&&value !in setOf("DELETED","NOT_SAFE")&&(confirmed||value in setOf("RESULT_UNVERIFIED_NO_RETRY","TIMEOUT_NO_RETRY")))historyUncertainUrl=w.boundUrl
+                if(c.op=="DELETE"&&value !in setOf("DELETED","HISTORY_REMOVED","NOT_SAFE")&&(confirmed||value in setOf("RESULT_UNVERIFIED_NO_RETRY","TIMEOUT_NO_RETRY")))historyUncertainUrl=w.boundUrl
                 // Bounded diagnostics disclose only stages, never other chats or text.
-                done(if(c.op=="DELETE"&&value=="RESULT_UNVERIFIED_NO_RETRY")value+" (confirmed="+confirmed+", probe="+(probeEpoch>=0)+", last="+lastStatus+", landing="+AgentProject.deleteLanding(t.project,v.url.orEmpty())+")" else value)
+                done(if(c.op=="DELETE"&&value=="RESULT_UNVERIFIED_NO_RETRY")value+" (confirmed="+confirmed+", probe="+(probeEpoch>=0)+", last="+lastStatus+", landing="+AgentProject.deleteLanding(t.project,v.url.orEmpty())+", baseline="+baseline.isNotBlank()+", list="+listStage+")" else value)
             }
             fun valid():Boolean{
                 val live=teams[t.root]?.takeIf{teamValid(it)&&it.deadline==t.deadline}?:return false
                 val current=live.member(s.id)?:return false
                 val here=v.url.orEmpty()
                 val same=AgentProject.sameConversation(url,here)
-                val readOnly=confirmed&&c.op=="DELETE"
+                val readOnly=c.op=="DELETE"&&(confirmed||listStage.isNotEmpty())
+                val routeAllowed=same||readOnly&&(AgentProject.fromHome(here)==t.project||confirmed&&AgentProject.deleteLanding(t.project,here))
                 return attached&&web===v&&s.agentParent==t.root&&live.historyAllowed(current,c)&&!historyTouched&&
-                    (same||readOnly&&AgentProject.deleteLanding(t.project,here))&&
+                    routeAllowed&&
                     windows.values.none{it!==this&&AgentProject.sameConversation(it.s.url,w.boundUrl)}&&
                     (if(readOnly) !rendererUnresponsive&&!quickSending&&!nativeSending&&!nativeOpen&&nativeDraft.text.isBlank()&&
                         !Picker.active&&MediaPermissionFlow.current==null&&s.phase!=Phase.ACTION&&s.phase!=Phase.BUSY&&teamOnline
                      else teamCanSend(true))&&!managerOpen&&SystemClock.elapsedRealtime()<until
             }
-            root.postDelayed({finish(if(confirmed)"RESULT_UNVERIFIED_NO_RETRY" else "TIMEOUT_NO_RETRY")},45000L)
+            root.postDelayed({finish(if(confirmed)"RESULT_UNVERIFIED_NO_RETRY" else "TIMEOUT_NO_RETRY")},65000L)
             fun step(){
                 if(finished)return
                 if(!valid()){finish(if(confirmed)"RESULT_UNVERIFIED_NO_RETRY" else "NOT_SAFE");return}
                 val readOnly=confirmed&&c.op=="DELETE"
+                if(listStage.isNotEmpty()){
+                    val now=SystemClock.elapsedRealtime()
+                    if(listStage=="RETURN"){
+                        if(pageEpoch<=listEpoch||v.progress<100||!AgentProject.sameConversation(v.url.orEmpty(),url)||!teamCanSend(true)){
+                            if(now-listAt>12000L){finish("NOT_SAFE");return}
+                            root.postDelayed({step()},350L);return
+                        }
+                        listStage="";root.postDelayed({step()},100L);return
+                    }
+                    if(pageEpoch<=listEpoch||v.progress<100||AgentProject.fromHome(v.url.orEmpty())!=t.project){
+                        root.postDelayed({step()},350L);return
+                    }
+                    val js="window.__floatingAgentHistoryList?window.__floatingAgentHistoryList("+JSONObject.quote(url)+","+JSONObject.quote(t.project)+","+JSONObject.quote(t.rootUrl)+","+JSONObject.quote(if(listStage=="AFTER")baseline else "")+"):null"
+                    v.evaluateJavascript(js){raw->
+                        if(finished)return@evaluateJavascript
+                        if(!valid()){finish(if(confirmed)"RESULT_UNVERIFIED_NO_RETRY" else "NOT_SAFE");return@evaluateJavascript}
+                        val status=runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull().orEmpty()
+                        val stamp=SystemClock.elapsedRealtime()
+                        lastStatus=when{status.startsWith("BASELINE:")->"BASELINE";status in setOf("HISTORY_REMOVED","PRESENT","UNSAFE","WAITING")->status;else->"LIST_WAITING"}
+                        if(status=="UNSAFE"){finish(if(confirmed)"RESULT_UNVERIFIED_NO_RETRY" else "NOT_SAFE");return@evaluateJavascript}
+                        if(listStage=="BEFORE"){
+                            if(status.startsWith("BASELINE:")&&status.length<2000){
+                                if(candidate==status&&stamp-candidateAt>=900L)baseline=status.removePrefix("BASELINE:")
+                                else if(candidate!=status){candidate=status;candidateAt=stamp}
+                            }else{candidate="";candidateAt=0L}
+                            if(baseline.isNotBlank()||stamp-listAt>=8500L){
+                                listStage="RETURN";listEpoch=pageEpoch;listAt=stamp;candidate="";candidateAt=0L
+                                v.loadUrl(url)
+                            }
+                        }else if(listStage=="AFTER"){
+                            if(status=="HISTORY_REMOVED"){
+                                if(candidate==status&&stamp-candidateAt>=1200L){finish("HISTORY_REMOVED");return@evaluateJavascript}
+                                if(candidate!=status){candidate=status;candidateAt=stamp}
+                            }else{candidate="";candidateAt=0L}
+                            if(status=="PRESENT"){finish("RESULT_UNVERIFIED_NO_RETRY");return@evaluateJavascript}
+                        }
+                        root.postDelayed({step()},350L)
+                    }
+                    return
+                }
                 if(readOnly&&probeEpoch>=0){
                     if(pageEpoch<=probeEpoch||v.progress<100){root.postDelayed({step()},350L);return}
                     if(historyProbeHttpStatus in setOf(404,410)&&AgentProject.sameConversation(v.url.orEmpty(),url)){
@@ -972,6 +1020,14 @@ class BrowserService:Service() {
                     val status=runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull()?:"UNAVAILABLE"
                     lastStatus=status
                     if(status=="COMMITTED"){confirmed=true;confirmedAt=SystemClock.elapsedRealtime()}
+                    if(readOnly&&probeEpoch>=0&&baseline.isNotBlank()&&status=="WAITING"&&AgentProject.deleteLanding(t.project,v.url.orEmpty())){
+                        val now=SystemClock.elapsedRealtime()
+                        if(probeLandingAt==0L)probeLandingAt=now
+                        if(now-probeLandingAt>=1500L&&valid()){
+                            listStage="AFTER";listEpoch=pageEpoch;listAt=now;candidate="";candidateAt=0L
+                            v.loadUrl(t.project);root.postDelayed({step()},350L);return@evaluateJavascript
+                        }
+                    }else probeLandingAt=0L
                     when(status){
                         "OPENED","WAITING","EDITED","COMMITTED"->root.postDelayed({step()},if(confirmed&&c.op=="DELETE")150L else 600L)
                         "MISSING"->finish(if(readOnly&&probeEpoch>=0&&pageEpoch>probeEpoch&&valid())"DELETED" else "RESULT_UNVERIFIED_NO_RETRY")
@@ -982,7 +1038,9 @@ class BrowserService:Service() {
                     }
                 }
             }
-            step()
+            if(listStage=="BEFORE"){
+                v.loadUrl(t.project);root.postDelayed({step()},350L)
+            }else step()
         }
         internal fun checkCompletedClose(t:AgentTeam,w:AgentWorker,done:(Boolean)->Unit){
             val v=web;val epoch=pageEpoch;val url=v.url.orEmpty()

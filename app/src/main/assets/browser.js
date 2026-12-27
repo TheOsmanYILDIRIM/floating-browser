@@ -465,6 +465,37 @@
      [route(project),"/","/c/new"].includes(route(here));
    // Independent, read-only probe of the original owned URL after an issued
    // delete. A blank new-chat page or generic load error is NOT evidence.
+   // Compare the same project's public history, before and after a delete.
+   // Only return a baseline when the exact target is near the top and the
+   // coordinator plus at least one stable peer anchor are visible.
+   window.__floatingAgentHistoryList=(expected,project,root,baseline="")=>{
+     const path=route(expected),prefix=route(project).replace(/\/project$/,"");
+     if(!/^\/g\/[A-Za-z0-9_-]+\/project$/.test(route(project))||
+        project!==location.origin+route(project)||!location.href.startsWith(location.origin+"/")||
+        route(location.href)!==route(project)||!expected.startsWith(location.origin+"/")||!root.startsWith(location.origin+"/")||
+        !path.startsWith(prefix+"/c/")||!route(root).startsWith(prefix+"/c/")||path===route(root))return "UNSAFE";
+     if(historyPopupOpen()||agentFault()||navigator.onLine===false||document.readyState==="loading")return "WAITING";
+     const idOf=p=>{const m=/^\/c\/([A-Za-z0-9_-]+)$/.exec(p.startsWith(prefix+"/c/")?p.slice(prefix.length):p);return m&&m[1]!=="new"?m[1]:"";};
+     const id=idOf(path),rootId=idOf(route(root));if(!id||!rootId)return "UNSAFE";
+     const rows=[...new Set(all('main a[href],[role="main"] a[href]').filter(e=>typeof e.href==="string"&&e.href.startsWith(location.origin+"/")&&historyText(e)).map(e=>idOf(route(e.href))).filter(Boolean))];
+     if(!baseline){
+       const index=rows.indexOf(id),top=rows.slice(0,12);
+       if(index<0||index>4||!top.includes(rootId)||top.length<3)return "WAITING";
+       // Keep the target and up to two adjacent subsequent rows; ensure the
+       // coordinator is included. No titles or messages leave the DOM.
+       const limit=Math.max(index+3,top.indexOf(rootId)+1,3);
+       return "BASELINE:"+JSON.stringify(top.slice(0,limit));
+     }
+     let before;try{before=JSON.parse(baseline);}catch(_){return "UNSAFE";}
+     if(!Array.isArray(before)||before.length<3||before.length>12||new Set(before).size!==before.length||
+        before.some(x=>typeof x!=="string"||!/^[A-Za-z0-9_-]+$/.test(x)||x==="new")||
+        !before.includes(rootId)||before.indexOf(id)<0||before.indexOf(id)>4)return "UNSAFE";
+     if(rows.includes(id)||historyMatches(expected).length)return "PRESENT";
+     const controls=before.filter(x=>x!==id);
+     // Every original control row must still be present in its original
+     // order, at the start of the same list. A partial/empty list cannot pass.
+     return controls.length>=2&&controls.every((x,i)=>rows[i]===x)?"HISTORY_REMOVED":"WAITING";
+   };
    window.__floatingAgentDeleteProbe=(expected,project)=>{
      const path=route(expected),id=path.split("/").pop();
      if(!/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(path)||
