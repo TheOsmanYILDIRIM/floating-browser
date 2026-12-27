@@ -259,6 +259,33 @@ class BrowserService:Service() {
             driveTeam(t);BrowserState.store(this);refreshDock()
             return true
         }
+        if(existing!=null&&!teamValid(existing)&&c.op=="DELETE"){
+            val grant=window.retainedHistoryGrant(reply)
+            if(!existing.retainedDeleteAllowed(id,reply.url,c,SmartLoops.agentEnabled,grant()))return false
+            val w=AgentTeamProtocol.target(c)?.let{existing.worker(it)}?:return false
+            val child=w.window?.let{windows[it]}?:return false
+            if(child.s.agentParent!=id||!AgentProject.sameConversation(child.s.url,w.boundUrl)||
+                windows.values.any{it!==child&&AgentProject.sameConversation(it.s.url,w.boundUrl)})return false
+            fun authorized(live:AgentTeam)=live.deadline==existing.deadline&&
+                live.retainedDeleteAllowed(id,reply.url,c,SmartLoops.agentEnabled,grant())&&
+                live.worker(w.assignment.id)?.let{it.window==child.s.id&&AgentProject.sameConversation(it.boundUrl,w.boundUrl)}==true
+            child.changeAgentHistory(existing,w,c,retainedAuthorization=::authorized){result->
+                val live=teams[id]?.takeIf{it.deadline==existing.deadline&&it.rootUrl==existing.rootUrl}
+                val current=live?.worker(w.assignment.id)
+                if(current!=null&&current.window==child.s.id&&current.state==AgentWork.DONE&&
+                    AgentProject.sameConversation(current.boundUrl,w.boundUrl)&&windows[child.s.id]===child){
+                    if(result in setOf("DELETED","HISTORY_REMOVED")){
+                        val wasVisible=child.s.mode!=Mode.MINI
+                        teamMail.removeAll{it.root==id&&it.target==child.s.id}
+                        updateWorker(id,current.copy(ownedUrl=""))
+                        remove(child)
+                        if(wasVisible)selectWindow(id)
+                    }
+                    coordinatorReceipt(window,reply,w.assignment.id+" · DELETE · "+result+" · result retained")
+                }
+            }
+            return true
+        }
         val t=existing?.takeIf{teamValid(it)}?:return false
         if(!t.allows(id,reply.url,c))return false
         val member=t.member(id)
@@ -985,8 +1012,9 @@ class BrowserService:Service() {
             return if(ticket!=null&&ticket.accepts(url,SystemClock.elapsedRealtime())&&AgentProject.fromHome(ticket.source)==t.project)url
                 else w.ownedUrl.takeIf{AgentProject.sameConversation(it,url)}.orEmpty()
         }
-        internal fun changeAgentHistory(t:AgentTeam,w:AgentWorker,c:AgentTeamProtocol.Command,done:(String)->Unit){
-            if(historyBusy||reasoningInFlight||!teamCanSend()||!t.historyAllowed(w,c)||!AgentProject.sameConversation(web.url.orEmpty(),w.boundUrl)||managerOpen){done("NOT_SAFE");return}
+        internal fun changeAgentHistory(t:AgentTeam,w:AgentWorker,c:AgentTeamProtocol.Command,retainedAuthorization:((AgentTeam)->Boolean)?=null,done:(String)->Unit){
+            fun authorized(live:AgentTeam)=if(retainedAuthorization!=null)retainedAuthorization(live) else teamValid(live)
+            if(!authorized(t)||historyBusy||reasoningInFlight||!teamCanSend()||!t.historyAllowed(w,c)||!AgentProject.sameConversation(web.url.orEmpty(),w.boundUrl)||managerOpen){done("NOT_SAFE");return}
             if(c.op=="DELETE"&&AgentProject.sameConversation(historyUncertainUrl,w.boundUrl)){done("RESULT_UNVERIFIED_NO_RETRY");return}
             val v=web;val url=v.url.orEmpty();val token=java.util.UUID.randomUUID().toString()
             val title=AgentTeamProtocol.title(c).orEmpty()
@@ -1016,7 +1044,7 @@ class BrowserService:Service() {
                 done(if(c.op=="DELETE"&&value=="RESULT_UNVERIFIED_NO_RETRY")value+" (confirmed="+confirmed+", probe="+(probeEpoch>=0)+", last="+lastStatus+", landing="+AgentProject.deleteLanding(t.project,v.url.orEmpty())+", baseline="+baseline.isNotBlank()+", list="+listStage+")" else value)
             }
             fun valid():Boolean{
-                val live=teams[t.root]?.takeIf{teamValid(it)&&it.deadline==t.deadline}?:return false
+                val live=teams[t.root]?.takeIf{authorized(it)&&it.deadline==t.deadline}?:return false
                 val current=live.member(s.id)?:return false
                 val here=v.url.orEmpty()
                 val same=AgentProject.sameConversation(url,here)
@@ -1477,6 +1505,15 @@ class BrowserService:Service() {
             }
         }
         private var standaloneReceiptCount=0
+        internal fun retainedHistoryGrant(reply:CompletedReply):()->Boolean{
+            val key=agentCapabilityKey
+            return {
+                SmartLoops.agentEnabled&&agentCapabilityKey==key&&completedReplyFreshGrant&&
+                    coordinatorScope(this,reply)!=null&&attached&&web.url==reply.url&&completedReply==reply&&
+                    reply.userMessageId.isNotBlank()&&s.phase==Phase.READY&&teamCanSend()&&teamFault().isBlank()&&
+                    !managerOpen&&!SmartLoops.active(s.id)&&standaloneReceiptCount<30&&standaloneDelivery==null
+            }
+        }
         internal fun sendStandaloneTeamReceipt(reply:CompletedReply,message:String):Boolean{
             val key=agentCapabilityKey
             // Fresh user grant only: an automated result never grants another

@@ -42,6 +42,36 @@ class SmartAgentsTest {
         assertTrue(t.replace(w.copy(state=AgentWork.WORKING)).allows("root",root,rename))
         assertFalse(t.allows("root",root,rename))
     }
+    @Test fun retainedDeletionRequiresNewGrantAndNeverReopensCompletedTeam(){
+        val project="https://chatgpt.com/g/g-p-test/project"
+        val root=project.removeSuffix("/project")+"/c/root"
+        val url=project.removeSuffix("/project")+"/c/worker"
+        val w=AgentWorker(AgentAssignment("A1","Test","Verify","",emptySet()),"child",AgentWork.DONE,
+            note="Result retained",boundUrl=url,ownedUrl=url)
+        val t=AgentTeam("root",root,project,1000,listOf(w),closed=true,completionQueued=true)
+        val del=parse("DELETE","""{"id":"A1","confirm":"delete"}""")!!
+        fun allowed(team:AgentTeam=t,sender:String="root",here:String=root,enabled:Boolean=true,fresh:Boolean=true,
+                    command:AgentTeamProtocol.Command=del)=team.retainedDeleteAllowed(sender,here,command,enabled,fresh)
+        assertTrue(allowed())
+        assertFalse(t.active(0,true,root))
+        assertFalse(t.allows("root",root,del))
+        assertFalse(allowed(fresh=false))
+        assertFalse(allowed(enabled=false))
+        assertFalse(allowed(sender="child"))
+        assertFalse(allowed(here=url))
+        assertFalse(allowed(here="https://chatgpt.com/g/g-p-other/c/root"))
+        assertFalse(allowed(team=t.copy(closed=false)))
+        assertFalse(allowed(team=t.copy(completionQueued=false)))
+        assertFalse(allowed(team=t.replace(w.copy(note=""))))
+        assertFalse(allowed(team=t.replace(w.copy(ownedUrl=""))))
+        assertFalse(allowed(team=t.replace(w.copy(window=null))))
+        assertFalse(allowed(team=t.replace(w.copy(boundUrl=root,ownedUrl=root))))
+        assertFalse(allowed(team=t.copy(workers=listOf(w,w.copy(assignment=w.assignment.copy(id="A2",after=setOf("A1")),state=AgentWork.QUEUED)))))
+        assertFalse(allowed(command=parse("DELETE","""{"id":"A1"}""")!!))
+        assertFalse(allowed(command=parse("DELETE","""{"id":"A2","confirm":"delete"}""")!!))
+        assertFalse(allowed(command=parse("RENAME","""{"id":"A1","title":"New"}""")!!))
+        assertFalse(allowed(command=parse("WAKE","""{"id":"A1"}""")!!))
+    }
     @Test fun projectScopeNeverAcceptsDifferentOrUnverifiedHosts(){
         val project="https://chatgpt.com/g/g-p-one/project"
         assertEquals(project,AgentProject.fromChat("https://chatgpt.com/g/g-p-one/c/abc"))

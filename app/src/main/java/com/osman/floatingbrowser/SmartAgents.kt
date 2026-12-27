@@ -135,6 +135,13 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
             else->false
         }
     }
+    // A fresh manual cleanup is not a reopened team or an automation grant.
+    fun retainedDeleteAllowed(sender:String,url:String,c:AgentTeamProtocol.Command,enabled:Boolean,freshGrant:Boolean):Boolean{
+        if(!closed||!completionQueued||workers.isEmpty()||!workers.all{it.state==AgentWork.DONE}||
+            !enabled||!freshGrant||sender!=root||url!=rootUrl||AgentProject.fromChat(url)!=project||c.op!="DELETE")return false
+        val target=AgentTeamProtocol.target(c)?.let{worker(it)}?:return false
+        return historyAllowed(target,c)
+    }
     fun allows(sender:String,url:String,c:AgentTeamProtocol.Command):Boolean{
         if(closed||c.op=="PLAN")return false
         val targetId=c.data.optString("id")
