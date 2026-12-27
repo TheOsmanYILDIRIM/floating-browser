@@ -140,7 +140,7 @@ class SmartLoopTest{
     }
     @Test fun automatedSendPauseCanContinueOnNewUserTurnWithoutReplayingOrResetting(){
         val k="0123456789abcdef0123456789abcdef"
-        val original=run().copy(agentKey=k,pending=true,seen=1,sent=1,count=2,deadline=120000,agentUserId="old")
+        val original=run(spec().copy(maxRuns=30)).copy(agentKey=k,pending=true,seen=1,sent=1,count=2,deadline=120000,agentUserId="old")
         val paused=loopSent(original,1000,"uncertain")
         assertTrue(paused.sendPaused());assertEquals(3,paused.count)
         assertTrue(AgentLoopProtocol.compactActiveHook(paused,2000)!!.contains("Otomatik duraklama"))
