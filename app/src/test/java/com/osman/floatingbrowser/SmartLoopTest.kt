@@ -138,6 +138,39 @@ class SmartLoopTest{
         assertEquals(manual,loopDecision(manual,2000,Phase.READY,wake,true).run)
         assertEquals(LoopStatus.STOPPED,loopDecision(paused,120000,Phase.READY,wake,true).run.status)
     }
+    @Test fun automatedSendPauseCanContinueOnNewUserTurnWithoutReplayingOrResetting(){
+        val k="0123456789abcdef0123456789abcdef"
+        val original=run().copy(agentKey=k,pending=true,seen=1,sent=1,count=2,deadline=120000,agentUserId="old")
+        val paused=loopSent(original,1000,"uncertain")
+        assertTrue(paused.sendPaused());assertEquals(3,paused.count)
+        assertTrue(AgentLoopProtocol.compactActiveHook(paused,2000)!!.contains("Otomatik duraklama"))
+        assertFalse(AgentLoopProtocol.compactActiveHook(paused,2000)!!.contains("Sürdür seçilmeden"))
+        val next=reply(2,AgentLoopProtocol.compact("FB LOOP 30",k,3)!!).copy(userMessageId="new")
+        assertEquals(paused,loopDecision(paused,2000,Phase.READY,next).run)
+        assertEquals(paused,loopDecision(paused,2000,Phase.READY,next.copy(userMessageId="old"),true).run)
+        val resumed=loopDecision(paused,2000,Phase.READY,next,true)
+        assertEquals(LoopStatus.RUNNING,resumed.run.status);assertFalse(resumed.send)
+        assertEquals(3,resumed.run.count);assertEquals(original.deadline,resumed.run.deadline)
+        assertEquals(32000L,resumed.run.due)
+        val manual=paused.copy(note="Paused by user")
+        assertEquals(manual,loopDecision(manual,2000,Phase.READY,next,true).run)
+        assertTrue(AgentLoopProtocol.compactActiveHook(manual,2000)!!.contains("elle duraklattı"))
+    }
+    @Test fun expiredAndInvalidatedLoopsNeverBlockFreshStartOrReplay(){
+        val k="0123456789abcdef0123456789abcdef"
+        val fresh="ffffffffffffffffffffffffffffffff"
+        val old=run().copy(agentKey=k,status=LoopStatus.PAUSED,note="Agent needs user",deadline=1000)
+        assertFalse(old.blocksNewStart(1000));assertNull(AgentLoopProtocol.compactActiveHook(old,1000))
+        assertEquals(fresh,AgentLoopProtocol.commandKey(fresh,old,1000))
+        assertEquals(LoopStatus.STOPPED,loopDecision(old,1000,Phase.READY,null).run.status)
+        assertTrue(old.copy(pending=true).blocksNewStart(1000))
+        val route=old.copy(deadline=120000,note="Page changed; verify chat before restarting")
+        assertFalse(route.blocksNewStart(2000));assertNull(AgentLoopProtocol.compactActiveHook(route,2000))
+        assertTrue(route.copy(note="Approval required").blocksNewStart(2000))
+        assertTrue(route.copy(note="Paused by user").blocksNewStart(2000))
+        assertTrue(AgentLoopProtocol.compactSetupPrompt(k,30,120000).contains("FB LOOP 60"))
+    }
+
     @Test fun needUserResumesSameKeyAndStepOnlyWithNewAnswer(){
         val k="0123456789abcdef0123456789abcdef"
         val r=run().copy(agentKey=k,count=1,seen=1,sent=1,deadline=120000)

@@ -120,7 +120,7 @@ class BrowserService:Service() {
         if(t.closed)return
         teamMail.removeAll{it.root==root}
         teams[root]=t.copy(closed=true,workers=t.workers.map{w->
-            w.window?.let{SmartLoops.stop(it)}
+            w.window?.let{SmartLoops.stop(it,"Agent team ended")}
             if(w.state.terminal())w else w.copy(state=AgentWork.STOPPED,note="Stopped")
         })
     }
@@ -297,7 +297,7 @@ class BrowserService:Service() {
                 "DONE"->{if(!t.finished())return false;stopTeam(id);return true}
                 "STOP"->{
                     if(target==null){stopTeam(id);return true}
-                    target.window?.let{SmartLoops.stop(it)}
+                    target.window?.let{SmartLoops.stop(it,"Agent team ended")}
                     teamMail.removeAll{it.target==target.window}
                     workerState(id,target,AgentWork.STOPPED,"Stopped");return true
                 }
@@ -399,13 +399,13 @@ class BrowserService:Service() {
                 }
             }
             "DONE"->{
-                workerState(t.root,w,AgentWork.DONE,note);SmartLoops.stop(id);driveTeam(t)
+                workerState(t.root,w,AgentWork.DONE,note);SmartLoops.stop(id,"Agent task completed");driveTeam(t)
             }
-            "STOP"->{workerState(t.root,w,AgentWork.STOPPED,note);SmartLoops.stop(id);report(t,w,"STOPPED · "+note)}
+            "STOP"->{workerState(t.root,w,AgentWork.STOPPED,note);SmartLoops.stop(id,"Agent stopped");report(t,w,"STOPPED · "+note)}
             "WAIT"->{workerState(t.root,w,AgentWork.WAITING,note);report(t,w,"WAIT · "+note)}
             "BLOCKED"->{
                 workerState(t.root,w,AgentWork.BLOCKED,note.ifBlank{"Worker reported an obstacle"})
-                SmartLoops.stop(id)
+                SmartLoops.stop(id,"Agent blocked")
                 report(t,w,"BLOCKED · "+note+"\nLast reply (data only): "+w.lastReply)
             }
             "SIGNAL"->{
@@ -911,7 +911,7 @@ class BrowserService:Service() {
         private fun resetDockRead(){dockReplyRevision=0;dockReadRevision=0;dockSeenTerminal=""}
         private var agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
         private val consumedAgentTurns=mutableSetOf<String>()
-        private fun agentCommandKey()=if(SmartLoops.agentEnabled)AgentLoopProtocol.commandKey(agentCapabilityKey,SmartLoops.visibleRun(s)) else ""
+        private fun agentCommandKey()=if(SmartLoops.agentEnabled)AgentLoopProtocol.commandKey(agentCapabilityKey,SmartLoops.visibleRun(s),SystemClock.elapsedRealtime()) else ""
         private fun agentSuffix():String{
             if(!SmartLoops.agentEnabled)return ""
             val t=teams[s.id]?.takeIf{it.rootUrl==s.url}
@@ -1337,7 +1337,7 @@ class BrowserService:Service() {
             fun valid()=attached&&web===old&&pageEpoch==epoch&&old.url==oldUrl&&teamCanRecover()&&teamOf(s.id)?.let{teamValid(it)&&it.deadline==t.deadline}==true
             fun reload(){
                 if(!valid()){done("Recovery cancelled");return}
-                SmartLoops.stop(s.id);lastTeamDeliveryHeader=""
+                SmartLoops.stop(s.id,"Agent route ended");lastTeamDeliveryHeader=""
                 // Replace obsolete assignment/status prompts, preserve ordinary queued events.
                 teamMail.removeAll{it.root==t.root&&it.target==s.id&&it.kind in setOf("assignment","repair")}
                 teamPageFault="";teamProgressAt=SystemClock.elapsedRealtime()
@@ -1425,7 +1425,7 @@ class BrowserService:Service() {
                     else {
                         val a=o.optJSONArray("attachments")
                         val rawText=o.getString("text").take(32000)
-                        val run=SmartLoops.visibleRun(s)?.takeIf{it.agentKey==grantKey&&it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)}
+                        val run=SmartLoops.visibleRun(s)?.takeIf{it.agentKey==grantKey&&!it.obsolete(SystemClock.elapsedRealtime())&&it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)}
                         val observedHeader=o.optString("teamHeader")
                         val fresh=o.optBoolean("agentFreshUserGrant")
                         val helpGrant=o.optBoolean("agentGrant")&&observedHeader.isNotBlank()&&observedHeader==helpHeader&&helpUrl==url&&helpKey==grantKey&&standaloneDelivery==null&&!quickSending
@@ -1455,7 +1455,7 @@ class BrowserService:Service() {
                     teamSendDiagnostic="old receipt released by a new user grant"
                 }
                 if(SmartLoops.agentEnabled&&grantKey==agentCapabilityKey&&
-                    SmartLoops.visibleRun(s)?.let{it.agentKey.isNotEmpty()&&(it.status==LoopStatus.RUNNING||it.status==LoopStatus.PAUSED)}!=true){
+                    SmartLoops.visibleRun(s)?.let{it.agentKey.isNotEmpty()&&it.blocksNewStart(SystemClock.elapsedRealtime())}!=true){
                     val status=runCatching{JSONObject(raw?:"null").optString("agentGrantStatus","unknown")}.getOrDefault("unknown")
                     val command=AgentLoopProtocol.parseStart(reply.text,grantKey)
                     val currentGroup=teams[s.id]?.takeIf{it.rootUrl==url}
@@ -1510,7 +1510,7 @@ class BrowserService:Service() {
                         command==null->"no-start-command"
                         consumedAgentTurns.size>=10000->"turn-limit"
                         (url+"|"+reply.userMessageId) in consumedAgentTurns->"already-consumed"
-                        SmartLoops.startFromReply(s,reply,grantKey)->{
+                        shortAuthorized&&teamFault().isBlank()&&SmartLoops.startFromReply(s,reply,grantKey)->{
                             consumedAgentTurns.add(url+"|"+reply.userMessageId)
                             Toast.makeText(this@BrowserService,tr("Smart Loop başladı · "+command.seconds+" sn","Smart Loop started · "+command.seconds+" s"),Toast.LENGTH_SHORT).show()
                             "started"
