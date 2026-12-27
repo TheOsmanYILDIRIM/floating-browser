@@ -48,6 +48,30 @@ class SmartAgentsTest {
         assertTrue(AgentTeamProtocol.prompt(key,a).contains("BLOCKED:"))
         assertTrue(AgentTeamProtocol.prompt(key).contains("## Koordinatör"))
     }
+    @Test fun onlyCompletedWorkerTabsCanCloseAndEffortIsStrict(){
+        val project="https://chatgpt.com/g/g-p-test/project"
+        val root=project.removeSuffix("/project")+"/c/root"
+        val child=project.removeSuffix("/project")+"/c/child"
+        val a=plan("""{"agents":[{"id":"A1","role":"Test","task":"x","reasoning":"high"}]}""")!!.single()
+        assertEquals("high",a.reasoning)
+        assertNull(plan("""{"agents":[{"id":"A1","role":"Test","task":"x","reasoning":"invalid"}]}"""))
+        assertNull(plan("""{"agents":[{"id":"A1","role":"Test","task":"x","reasoning":3}]}"""))
+        val w=AgentWorker(a,"child",AgentWork.WORKING,boundUrl=child)
+        val t=AgentTeam("root",root,project,1000,listOf(w))
+        val close=parse("CLOSE","""{"id":"A1"}""")!!
+        val reason=parse("REASON","""{"id":"A1","level":"medium"}""")!!
+        assertFalse(t.allows("root",root,close))
+        assertFalse(t.allows("child",child,close))
+        assertTrue(t.allows("root",root,reason))
+        assertFalse(t.allows("child",child,reason))
+        val done=t.replace(w.copy(state=AgentWork.DONE,note="verified"))
+        assertTrue(done.allows("root",root,close))
+        assertFalse(done.allows("root",root,reason))
+        val closed=done.replace(done.worker("A1")!!.copy(window=null))
+        assertTrue(closed.finished())
+        assertTrue(closed.completionMessage()!!.contains("verified"))
+        assertFalse(closed.allows("root",root,close))
+    }
     @Test fun parallelAndSequentialDependenciesAreDistinct(){
         val assignments=plan("""{"agents":[{"id":"A1","role":"Code","task":"Change code","after":[]},{"id":"A2","role":"Research","task":"Read specs","after":[]},{"id":"A3","role":"Review","task":"Review both","after":["A1","A2"]}]}""")!!
         var team=AgentTeam("root","chat","project",1000,assignments.map{AgentWorker(it)})

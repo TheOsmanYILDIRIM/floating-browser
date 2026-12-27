@@ -165,7 +165,7 @@
        const start=finalLine.match(/^\[FB_START:([a-f0-9]{32}):WAKE:([0-9]{1,4})\]$/);
        const step=finalLine.match(/^\[FB_AGENT:([a-f0-9]{32}):[0-9]{1,3}:(?:WAKE:([0-9]{1,4})|DONE|STOP|NEED_USER)\]$/);
        const matched=start||step;
-       const team=finalLine.match(/^\[FB_TEAM:([a-f0-9]{32}):(PLAN|READY|WAKE|SIGNAL|WAIT|DONE|STOP|BLOCKED|INSPECT|RECOVER|HANDOFF):(\{.{0,3400}\})\]$/);
+       const team=finalLine.match(/^\[FB_TEAM:([a-f0-9]{32}):(PLAN|READY|WAKE|SIGNAL|WAIT|DONE|STOP|BLOCKED|INSPECT|RECOVER|HANDOFF|CLOSE|REASON):(\{.{0,3400}\})\]$/);
        const command=!!matched&&matched[1]===agentKey&&(!matched[2]||Number(matched[2])>=10&&Number(matched[2])<=3600)||!!team&&team[1]===agentKey;
        // Missing status is diagnostic only; native also checks the exact delivery nonce.
        const delivered=!!ev.grant&&!!ev.teamHeader&&/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href));
@@ -295,6 +295,50 @@
      return !draft(e)&&!area.querySelector?.('[data-testid="attachment-preview"],[data-testid="file-preview"],[data-testid="upload-preview"],[data-testid="file-attachment"],[data-testid="remove-attachment"],input[type="file"][value]:not([value=""])');
    }
    window.__floatingAgentDraftClear=agentDraftClear;
+   let reasonAction=null;
+   const effortLabels={
+     instant:["instant","anında","hızlı"],
+     medium:["medium","orta"],
+     high:["high","yüksek"],
+     extra_high:["extra high","çok yüksek","ekstra yüksek"]
+   };
+   const effortLabel=(node,level)=>{
+     const labels=effortLabels[level]||[];
+     return [node.getAttribute?.("aria-label"),node.innerText,node.textContent].filter(x=>typeof x==="string").some(x=>{
+       const s=x.trim().split(/\r?\n/)[0].toLocaleLowerCase("en-US").replace(/^gpt[- ]6\.2\s*[-·:]?\s*/,"").replace(/^(thinking effort|reasoning effort|akıl yürütme düzeyi|düşünme düzeyi)\s*[:·-]\s*/,"");
+       return labels.includes(s);
+     });
+   };
+   const effortTrigger='button[data-testid="reasoning-effort-selector"],button[data-testid="thinking-effort-selector"],button[data-testid="reasoning-effort-button"],button[data-testid="thinking-effort-button"],button[aria-label="Thinking effort"],button[aria-label="Reasoning effort"],button[aria-label="Akıl yürütme düzeyi"],button[aria-label="Düşünme düzeyi"],button[data-testid="model-switcher-dropdown-button"]';
+   window.__floatingAgentReasoning=(expectedUrl,level,attempt)=>{
+     if(location.href!==expectedUrl||!/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href))||
+        typeof attempt!=="string"||!attempt||!Object.hasOwn(effortLabels,level)||!["IDLE","UNKNOWN"].includes(observed().state)||agentFault()||!composer()||!agentDraftClear())return "UNSAFE";
+     if(!reasonAction||reasonAction.url!==expectedUrl||reasonAction.level!==level||reasonAction.attempt!==attempt)reasonAction={url:expectedUrl,level,attempt,opened:false,clicked:false,verified:false};
+     const a=reasonAction;
+     const triggers=all(effortTrigger).filter(e=>!e.disabled&&e.getAttribute?.("aria-disabled")!=="true");
+     if(triggers.length!==1)return "UNAVAILABLE";
+     const trigger=triggers[0];
+     const menus=all('[role="menu"],[role="listbox"]');
+     if(!menus.length){
+       if(a.verified||effortLabel(trigger,level)){reasonAction=null;return "VERIFIED";}
+       if(a.opened&&!a.clicked)return "SETTLING";
+       if(a.clicked&&a.openedAfterClick)return "SETTLING";
+       if(a.clicked)a.openedAfterClick=true;
+       a.opened=true;trigger.click();return "OPENED";
+     }
+     // Refuse other menus, nested/ambiguous options, disabled choices, or an unowned popup.
+     if(!a.opened||menus.length!==1||trigger.getAttribute?.("aria-expanded")!=="true")return "UNSAFE";
+     const menu=menus[0];
+     const controlled=trigger.getAttribute?.("aria-controls");
+     if(controlled&&menu.id!==controlled&&!menu.closest?.("#"+CSS.escape(controlled)))return "UNSAFE";
+     const options=Array.from(menu.querySelectorAll('[role="menuitemradio"],[role="option"],[role="menuitem"]')).filter(e=>visible(e)&&effortLabel(e,level)&&!e.disabled&&e.getAttribute?.("aria-disabled")!=="true");
+     if(options.length!==1){trigger.click();reasonAction=null;return "UNAVAILABLE";}
+     const option=options[0];
+     const selected=option.getAttribute?.("aria-checked")==="true"||option.getAttribute?.("aria-selected")==="true"||option.getAttribute?.("data-state")==="checked";
+     if(selected){a.verified=true;trigger.click();return "CLOSING";}
+     if(a.clicked){trigger.click();reasonAction=null;return "NOT_VERIFIED";}
+     a.clicked=true;option.click();return "SELECTED";
+   };
    function agentFault(){
      const value=all('[role="alert"],[role="dialog"],[data-testid="conversation-error"]').map(e=>e.innerText||"").join(" ").slice(0,2000);
      if(/conversation (?:is too long|has reached|length limit)|maximum length for this conversation|sohbet.{0,40}(?:uzunluk sınır|çok uzun|maksimum uzunluk)/i.test(value))return "CONTEXT_LIMIT";

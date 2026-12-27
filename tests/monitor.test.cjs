@@ -892,3 +892,32 @@ test("app-delivered team prose without a command becomes diagnostic after stable
  g.agentResponse("Ordinary prose");g.change("AGENT_REPLY_NO_TERMINAL");g.advance(9000);g.tick();
  assert.equal(g.readReply(key),null);
 });
+
+test("reasoning changes only an exact visible option in the bound idle chat",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker";
+ const loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"};
+ let open=false,selected="medium",draft="",clicks=0,menuClicks=0,busy=false,disabled=false;
+ const visible=()=>[{}],w={};w.top=w;
+ const editor={getClientRects:visible,get innerText(){return draft},getAttribute:()=>null,closest:()=>({querySelector:()=>null})};
+ const trigger={getClientRects:visible,getAttribute:k=>k==="aria-expanded"?String(open):k==="aria-label"?"Thinking effort":null,click(){menuClicks++;open=!open}};
+ const options=["Medium","High","Extra High"].map(label=>({getClientRects:visible,innerText:label,getAttribute:k=>k==="aria-checked"?String(selected===label.toLowerCase()):k==="aria-disabled"?String(disabled):null,click(){clicks++;selected=label.toLowerCase();open=false}}));
+ const menu={getClientRects:visible,querySelectorAll:()=>options};
+ const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
+  if(s.includes("stop-button"))return busy?[editor]:[];
+  if(s.includes("prompt-textarea"))return [editor];
+  if(s.includes("reasoning-effort-selector"))return [trigger];
+  if(s==='[role="menu"],[role="listbox"]')return open?[menu]:[];
+  return [];
+ }};
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{}});
+ let attempt="request-1";const select=()=>w.__floatingAgentReasoning(url,"high",attempt);
+ assert.equal(select(),"OPENED");assert.equal(select(),"SELECTED");
+ assert.equal(select(),"OPENED");assert.equal(select(),"CLOSING");assert.equal(select(),"VERIFIED");
+ assert.equal(clicks,1);assert.equal(open,false);
+ draft="user draft";assert.equal(select(),"UNSAFE");draft="";
+ busy=true;assert.equal(select(),"UNSAFE");busy=false;
+ assert.equal(w.__floatingAgentReasoning(url,"unknown",attempt),"UNSAFE");
+ loc.href=url+"2";assert.equal(select(),"UNSAFE");loc.href=url;
+ selected="medium";disabled=true;attempt="request-2";assert.equal(select(),"OPENED");assert.equal(select(),"UNAVAILABLE");
+ assert.equal(clicks,1);assert.equal(open,false);
+});

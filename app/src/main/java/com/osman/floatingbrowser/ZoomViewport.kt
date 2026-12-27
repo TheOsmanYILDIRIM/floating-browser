@@ -23,6 +23,8 @@ object PageZoom {
 /** Logical page dimensions are independent of temporary clipping by the IME or native toolbar. */
 internal object StablePageViewport {
     fun nominalHeight(windowHeight:Int,toolbarHeight:Int)=(windowHeight-toolbarHeight).coerceAtLeast(1)
+    fun measuredHeight(visibleHeight:Int,windowHeight:Int,normalChromeHeight:Int,temporaryClip:Boolean):Int =
+        if(temporaryClip)maxOf(visibleHeight,nominalHeight(windowHeight,normalChromeHeight)) else visibleHeight.coerceAtLeast(1)
     fun offset(visibleHeight:Int,logicalHeight:Int,anchorBottom:Boolean):Int =
         if(anchorBottom)(visibleHeight-logicalHeight).coerceAtMost(0) else 0
 }
@@ -38,6 +40,10 @@ internal class ZoomViewport(context:Context):FrameLayout(context) {
     private var zoom=100
     private var logicalHeight=0
     private var anchorBottom=false
+    private var nominalWindowHeight=0
+    private var normalChromeHeight=0
+    private var temporaryClip=false
+    private var measuredLogicalHeight=0
     init {
         clipChildren=true
         clipToPadding=true
@@ -56,6 +62,16 @@ internal class ZoomViewport(context:Context):FrameLayout(context) {
         logicalHeight=next
         requestLayout()
     }
+    // Permanent chrome (including agent tabs) participates in page measurement.
+    // The last normal chrome height is retained only while input temporarily clips the page.
+    fun setWindowGeometry(windowHeight:Int,fallbackChrome:Int,clip:Boolean){
+        val next=windowHeight.coerceAtLeast(1)
+        val first=nominalWindowHeight==0
+        if(first)normalChromeHeight=fallbackChrome.coerceAtLeast(0)
+        if(!first&&nominalWindowHeight==next&&temporaryClip==clip)return
+        nominalWindowHeight=next;temporaryClip=clip
+        requestLayout()
+    }
     fun setBottomAnchor(value:Boolean){
         if(anchorBottom==value)return
         anchorBottom=value
@@ -72,11 +88,15 @@ internal class ZoomViewport(context:Context):FrameLayout(context) {
         val width=View.MeasureSpec.getSize(widthMeasureSpec)
         val height=View.MeasureSpec.getSize(heightMeasureSpec)
         setMeasuredDimension(width,height)
+        if(nominalWindowHeight>0&&!temporaryClip&&height>0)normalChromeHeight=(nominalWindowHeight-height).coerceAtLeast(0)
+        measuredLogicalHeight=if(nominalWindowHeight>0)
+            StablePageViewport.measuredHeight(height,nominalWindowHeight,normalChromeHeight,temporaryClip)
+            else logicalHeight.takeIf{it>0}?:height
         if(childCount>0){
             val child=getChildAt(0)
             child.measure(
                 View.MeasureSpec.makeMeasureSpec(PageZoom.viewportPixels(width,zoom),View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(PageZoom.viewportPixels(logicalHeight.takeIf{it>0}?:height,zoom),View.MeasureSpec.EXACTLY)
+                View.MeasureSpec.makeMeasureSpec(PageZoom.viewportPixels(measuredLogicalHeight,zoom),View.MeasureSpec.EXACTLY)
             )
         }
     }
@@ -86,7 +106,7 @@ internal class ZoomViewport(context:Context):FrameLayout(context) {
         val scale=PageZoom.scale(zoom)
         child.pivotX=0f;child.pivotY=0f
         child.scaleX=scale;child.scaleY=scale
-        val top=StablePageViewport.offset(height,logicalHeight.takeIf{it>0}?:height,anchorBottom)
+        val top=StablePageViewport.offset(height,measuredLogicalHeight,anchorBottom)
         child.layout(0,top,child.measuredWidth,top+child.measuredHeight)
     }
     override fun dispatchDraw(canvas:Canvas){

@@ -101,6 +101,19 @@ class MiniMonitorDeviceTest{
                     assertEquals(h-752,child.top)
                 }
                 for(h in listOf(752,480,400,360,480,752))clip(h)
+                viewport.setWindowGeometry(800,48,false)
+                fun agentClip(h:Int,expectedHeight:Int,expectedTop:Int){
+                    viewport.measure(android.view.View.MeasureSpec.makeMeasureSpec(320,android.view.View.MeasureSpec.EXACTLY),
+                        android.view.View.MeasureSpec.makeMeasureSpec(h,android.view.View.MeasureSpec.EXACTLY))
+                    viewport.layout(0,0,320,h)
+                    assertEquals(expectedHeight,child.height)
+                    assertEquals(expectedTop,child.top)
+                }
+                agentClip(704,880,0) // two permanent toolbar rows; header is not clipped
+                viewport.setWindowGeometry(800,48,true)
+                agentClip(360,880,-344) // temporary IME clipping keeps previous logical dimensions
+                viewport.setWindowGeometry(800,48,false)
+                agentClip(752,940,0) // removed agent row restores page height
             }finally{viewport.removeView(child);child.destroy()}
         }
         main{ReplySettings.save(c,ReplyPreferences(mode=ReplyMode.INDICATOR))}

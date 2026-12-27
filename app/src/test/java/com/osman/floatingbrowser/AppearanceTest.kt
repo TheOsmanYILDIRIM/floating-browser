@@ -67,6 +67,14 @@ class AppearanceTest {
             assertEquals(listOf(ChromeAction.MINIMIZE,ChromeAction.MENU),actions.takeLast(2))
         }
     }
+    @Test fun permanentAgentStripNeverCropsTheChatHeader(){
+        assertEquals(704,StablePageViewport.measuredHeight(704,800,96,false))
+        assertEquals(0,StablePageViewport.offset(704,704,true))
+        assertEquals(704,StablePageViewport.measuredHeight(360,800,96,true))
+        assertEquals(-344,StablePageViewport.offset(360,704,true))
+        assertEquals(752,StablePageViewport.measuredHeight(752,800,48,false))
+        assertEquals(730,StablePageViewport.measuredHeight(730,800,96,true))
+    }
     @Test fun keyboardClipDoesNotChangeLogicalPageHeight(){
         val nominal=StablePageViewport.nominalHeight(800,48)
         assertEquals(752,nominal)

@@ -229,6 +229,43 @@ class BrowserService:Service() {
                     }
                     return true
                 }
+                "CLOSE"->{
+                    val doneWorkers=t.workers.filter{it.state==AgentWork.DONE&&it.window!=null&&(target==null||it.assignment.id==target.assignment.id)}
+                    if(doneWorkers.isEmpty())return false
+                    var remaining=doneWorkers.size
+                    val outcomes=mutableListOf<String>()
+                    fun settled(w:AgentWorker,message:String){
+                        outcomes.add(w.assignment.id+" · "+message)
+                        remaining--
+                        if(remaining==0)teams[id]?.takeIf{teamValid(it)&&it.deadline==t.deadline}?.let{mail(it,id,"Completed tabs: "+outcomes.joinToString(" | "))}
+                    }
+                    for(w in doneWorkers){
+                        val child=w.window?.let{windows[it]}
+                        if(child==null){settled(w,"Already closed");continue}
+                        child.checkCompletedClose(t,w){safe->
+                            val live=teams[id]?.takeIf{teamValid(it)&&it.deadline==t.deadline}
+                            val current=live?.worker(w.assignment.id)
+                            if(safe&&current?.state==AgentWork.DONE&&current.window==child.s.id&&windows[child.s.id]===child){
+                                val wasVisible=child.s.mode!=Mode.MINI
+                                teamMail.removeAll{it.root==id&&it.target==child.s.id}
+                                remove(child)
+                                if(wasVisible)selectWindow(id)
+                                settled(w,"Closed; result retained")
+                            }else settled(w,"Kept open; draft, route or activity not verified")
+                        }
+                    }
+                    return true
+                }
+                "REASON"->{
+                    val w=target?:return false
+                    val level=AgentTeamProtocol.reasoning(c)?:return false
+                    val child=w.window?.let{windows[it]}?:return false
+                    child.resetTeamReasoning()
+                    val next=w.copy(assignment=w.assignment.copy(reasoning=level),reasoningNotice=level!="inherit")
+                    if(w.state==AgentWork.BLOCKED)workerState(id,next,AgentWork.WORKING,"Reasoning: retry requested") else updateWorker(id,next)
+                    if(level=="inherit")report(t,next,"Reasoning: keep current provider setting")
+                    return true
+                }
                 "RECOVER","HANDOFF"->{
                     val w=target?:return false
                     return recoverWorker(t,w,c.op=="HANDOFF",note)
@@ -337,6 +374,7 @@ class BrowserService:Service() {
         }
         if(id==live.root)window.observeAgentRoot(live,currentUrl,online&&configured&&composerReady&&draftClear)
         if(!online||!configured||!window.agentTabReady(live,currentUrl)||!window.teamCanSend()||!teamRouteAllowsSend(live,id,currentUrl,false))return
+        if(w!=null&&!window.prepareTeamReasoning(live,w,currentUrl,draftClear))return
         val item=teamMail.firstOrNull{it.root==live.root&&it.target==id}?:return
         if(item.kind=="repair"&&!draftClear){
             teamMail.remove(item)
@@ -574,7 +612,10 @@ class BrowserService:Service() {
         BrowserState.sessions.filter{it.agentParent==w.s.id}.forEach{it.agentParent="";it.agentAlias="";it.agentRole=""}
         teamOf(w.s.id)?.let{t->
             if(t.root==w.s.id){stopTeam(t.root);teams.remove(t.root);teamCounts.remove(t.root)}
-            else t.member(w.s.id)?.let{member->workerState(t.root,member.copy(window=null),AgentWork.STOPPED,"Window closed");report(t,member,"Window closed")}
+            else t.member(w.s.id)?.let{member->
+                if(member.state==AgentWork.DONE)updateWorker(t.root,member.copy(window=null))
+                else {workerState(t.root,member.copy(window=null),AgentWork.STOPPED,"Window closed");report(t,member,"Window closed")}
+            }
         }
         if(replyPopupId==w.s.id)closeReplyPopup();sessionChooser?.removeCard(w.s.id);windows.remove(w.s.id);BrowserState.sessions.remove(w.s);w.dispose();BrowserState.store(this)
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
@@ -788,6 +829,66 @@ class BrowserService:Service() {
         private var deliveryInFlight=false
         private var lastTeamDeliveryHeader=""
         private var contextCapture=false
+        private var reasoningScope=""
+        private var reasoningAttemptId=""
+        private var reasoningApplied=false
+        private var reasoningAttempts=0
+        private var reasoningTicket=0L
+        private var reasoningInFlight=false
+        internal fun resetTeamReasoning(){
+            reasoningScope="";reasoningAttemptId="";reasoningApplied=false;reasoningAttempts=0;reasoningInFlight=false;reasoningTicket++
+        }
+        internal fun prepareTeamReasoning(t:AgentTeam,w:AgentWorker,url:String,draftClear:Boolean):Boolean{
+            val level=w.assignment.reasoning
+            if(level=="inherit")return true
+            if(!AgentProject.sameConversation(w.boundUrl,url)||!draftClear||!teamCanSend()||managerOpen)return false
+            val scope=t.deadline.toString()+"|"+pageEpoch+"|"+url+"|"+level
+            if(reasoningScope!=scope){resetTeamReasoning();reasoningScope=scope;reasoningAttemptId=java.util.UUID.randomUUID().toString()}
+            if(reasoningApplied)return true
+            if(reasoningInFlight)return false
+            val v=web;val epoch=pageEpoch;val ticket=++reasoningTicket
+            reasoningInFlight=true;reasoningAttempts++
+            fun result(status:String){
+                if(ticket!=reasoningTicket)return
+                reasoningInFlight=false
+                val live=teams[t.root]?.takeIf{teamValid(it)&&it.deadline==t.deadline}?:return
+                val current=live.member(s.id)?:return
+                if(!attached||web!==v||pageEpoch!=epoch||v.url!=url||current.assignment.reasoning!=level||
+                    current.state !in setOf(AgentWork.WORKING,AgentWork.WAITING))return
+                if(status=="VERIFIED"){
+                    reasoningApplied=true
+                    SmartLoops.agentDiagnostics[s.id]="reasoning: "+level+" verified"
+                    if(current.reasoningNotice){updateWorker(live.root,current.copy(reasoningNotice=false));report(live,current,"Reasoning verified · "+level)}
+                    return
+                }
+                if(status !in setOf("OPENED","SELECTED","CLOSING","SETTLING")||reasoningAttempts>=6){
+                    val note="Reasoning: "+level+" not verified ("+status.take(60)+")"
+                    workerState(live.root,current,AgentWork.BLOCKED,note);report(live,current,note)
+                }
+            }
+            val timeout=Runnable{if(ticket==reasoningTicket&&reasoningInFlight)result("TIMEOUT")}
+            root.postDelayed(timeout,3000L)
+            v.evaluateJavascript("window.__floatingAgentReasoning?window.__floatingAgentReasoning("+JSONObject.quote(url)+","+JSONObject.quote(level)+","+JSONObject.quote(reasoningAttemptId)+"):null"){raw->
+                if(ticket!=reasoningTicket||!reasoningInFlight)return@evaluateJavascript
+                root.removeCallbacks(timeout)
+                result(runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull()?:"UNAVAILABLE")
+            }
+            return false
+        }
+        internal fun checkCompletedClose(t:AgentTeam,w:AgentWorker,done:(Boolean)->Unit){
+            val v=web;val epoch=pageEpoch;val url=v.url.orEmpty()
+            fun safe()=attached&&web===v&&pageEpoch==epoch&&v.url==url&&s.agentParent==t.root&&
+                AgentProject.sameConversation(w.boundUrl,url)&&teamCanSend()&&!reasoningInFlight&&!managerOpen&&
+                teams[t.root]?.let{teamValid(it)&&it.deadline==t.deadline&&it.member(s.id)?.state==AgentWork.DONE}==true
+            if(!safe()){done(false);return}
+            var finished=false
+            val timeout=Runnable{if(!finished){finished=true;done(false)}}
+            root.postDelayed(timeout,3000L)
+            v.evaluateJavascript("window.__floatingAgentDraftClear?window.__floatingAgentDraftClear():false"){raw->
+                if(finished)return@evaluateJavascript
+                finished=true;root.removeCallbacks(timeout);done(raw=="true"&&safe())
+            }
+        }
         internal fun hasPendingDelivery()=pendingDelivery!=null
         private fun deliveryPollArgument(url:String):String{
             val ticket=pendingDelivery?:return "null"
@@ -1266,11 +1367,11 @@ class BrowserService:Service() {
         }
         private fun openNativeComposer(){
             if(s.mode==Mode.MINI||managerOpen||!nativeEnabled||!NativeChatInput.allowed(s.url))return
-            menuOpen=false;closeContextMenus();web.clearFocus();nativeOpen=true
+            menuOpen=false;closeContextMenus();web.clearFocus();nativeOpen=true;layout()
         }
         private fun closeNativeComposer(){
             if(!nativeOpen)return
-            nativeOpen=false
+            nativeOpen=false;layout()
             if(focused)(overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
                 .hideSoftInputFromWindow(root.windowToken,0)
         }
@@ -2108,7 +2209,7 @@ class BrowserService:Service() {
             // A keyboard or multiline native draft changes only the clip
             // area. Real page layout changes only for window size/mode/zoom.
             val nominalH=when(mode){Mode.MINI->miniH;Mode.FULL->h;Mode.FLOAT->baseH}
-            pageViewport.setLogicalHeight(StablePageViewport.nominalHeight(nominalH,dp(CompactToolbar.HEIGHT)+dp(2)))
+            pageViewport.setWindowGeometry(nominalH,dp(CompactToolbar.HEIGHT)+dp(2),mode!=Mode.MINI&&(nativeOpen||keyboard>0))
             pageViewport.setBottomAnchor(chatHost(Uri.parse(s.url).host))
             val cp=content.layoutParams
             if(cp.width!=cw||cp.height!=ch)content.layoutParams=FrameLayout.LayoutParams(cw,ch)
@@ -2566,7 +2667,7 @@ class BrowserService:Service() {
                     val groupId=groupRoot(s)
                     val group=teams[groupId]
                     val children=agentGroupMembers(groupId,BrowserState.sessions.toList())
-                    if((children.isNotEmpty()||group!=null)&&!nativeOpen&&!editing&&s.mode!=Mode.MINI){
+                    if((children.isNotEmpty()||group?.workers?.any{!it.state.terminal()}==true)&&!nativeOpen&&!editing&&s.mode!=Mode.MINI){
                         DisposableEffect(Unit){onDispose{agentStripBounds=null}}
                         Row(Modifier.fillMaxWidth()
                             .onGloballyPositioned{agentStripBounds=it.boundsInRoot()}
@@ -2580,12 +2681,12 @@ class BrowserService:Service() {
                                     Text((if(child.id==s.id)"● " else "")+child.agentAlias+" "+child.agentRole+" · "+(if(w?.online==false)"OFFLINE" else w?.state?.name?:tr("Durdu","Stopped")),color=tint,fontSize=10.sp,maxLines=1)
                                 }
                             }
-                            group?.workers?.filter{it.window==null}?.forEach{w->
+                            group?.workers?.filter{it.window==null&&!it.state.terminal()}?.forEach{w->
                                 Text(w.assignment.id+" · "+w.state.name,color=Muted,fontSize=10.sp,modifier=Modifier.padding(horizontal=5.dp))
                             }
                         }
                         val blocked=group?.member(s.id)?.takeIf{it.state==AgentWork.BLOCKED}
-                        if(blocked!=null)Text(blocked.note.take(180)+" · "+teamSendDiagnostic,fontSize=10.sp,color=Color(0xFFFF7585),modifier=Modifier.padding(horizontal=8.dp,vertical=2.dp))
+                        if(blocked!=null)Text(blocked.note.take(180)+" · "+teamSendDiagnostic,fontSize=10.sp,maxLines=2,overflow=TextOverflow.Ellipsis,color=Color(0xFFFF7585),modifier=Modifier.padding(horizontal=8.dp,vertical=2.dp))
                     }
                     val loop=SmartLoops.visibleRun(s)
                     val writeAvailable=nativeEnabled&&NativeChatInput.allowed(s.url)
