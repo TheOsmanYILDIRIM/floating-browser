@@ -168,4 +168,32 @@ class SmartAgentsTest {
         assertEquals(AgentDockStatus.DONE,agentDockStatus(w.copy(state=AgentWork.DONE,online=false)))
         assertEquals(AgentDockStatus.STOPPED,agentDockStatus(null))
     }
+
+    @Test fun routeTransitionOnlyWaitsAndNeverGrantsOutsideProject(){
+        val project="https://chatgpt.com/g/g-p-one/project"
+        val ticket=AgentIdentityTicket(project,project,key,"identity",120000L)
+        val alias="https://chatgpt.com/g/g-p-one"
+        val placeholder=alias+"/c/new"
+        val transient="https://chatgpt.com/c/abc"
+        val established=alias+"/c/abc"
+        for(url in listOf(alias,placeholder)){
+            assertTrue(awaitAgentRoute(project,url,AgentWork.OPENING,0,1000,null))
+            assertTrue(awaitAgentRoute(project,url,AgentWork.RECOVERING,0,1000,null))
+            assertTrue(awaitAgentRoute(project,url,AgentWork.HANDSHAKE,0,1000,ticket))
+            assertFalse(AgentProject.same(project,url))
+            assertFalse(ticket.accepts(url,1000))
+        }
+        assertTrue(awaitAgentRoute(project,transient,AgentWork.HANDSHAKE,0,1000,ticket))
+        assertFalse(awaitAgentRoute(project,transient,AgentWork.HANDSHAKE,0,1000,null))
+        assertFalse(awaitAgentRoute(project,transient,AgentWork.OPENING,0,1000,ticket))
+        assertFalse(awaitAgentRoute(project,transient,AgentWork.WORKING,0,1000,ticket))
+        assertFalse(awaitAgentRoute(project,transient,AgentWork.HANDSHAKE,0,120000,ticket))
+        assertFalse(awaitAgentRoute(project,transient,AgentWork.HANDSHAKE,0,1000,ticket.copy(source=established)))
+        for(url in listOf("https://chatgpt.com/g/g-p-other/c/new","https://evil.test/c/abc","https://chatgpt.com@evil.test/c/abc","https://chat.openai.com/c/abc")){
+            assertFalse(awaitAgentRoute(project,url,AgentWork.HANDSHAKE,0,1000,ticket))
+            assertFalse(AgentProject.same(project,url))
+        }
+        assertFalse(ticket.accepts(transient,1000))
+        assertTrue(ticket.accepts(established,1000))
+    }
 }

@@ -256,7 +256,7 @@ class BrowserService:Service() {
         }
         return true
     }
-    private fun tickTeam(window:BrowserWindow,online:Boolean,configured:Boolean){
+    private fun tickTeam(window:BrowserWindow,online:Boolean,configured:Boolean,currentUrl:String){
         val id=window.s.id
         val t=teamOf(id)?:return
         if(!teamValid(t)){stopTeam(t.root);return}
@@ -265,10 +265,17 @@ class BrowserService:Service() {
         val w=live.member(id)
         if(w!=null&&!w.state.terminal()){
             val now=SystemClock.elapsedRealtime()
-            if(!AgentProject.same(live.project,window.s.url)&&window.s.phase!=Phase.UNKNOWN){
-                if(w.state!=AgentWork.BLOCKED){workerState(live.root,w,AgentWork.BLOCKED,"Project route mismatch");report(live,w,"Wrong project route; stopped")}
+            // Use the URL of the checked current WebView snapshot, not a
+            // history callback's potentially stale saved URL.
+            if(!AgentProject.same(live.project,currentUrl)){
+                if(window.waitForAgentRoute(live,w,currentUrl,now))return
+                if(w.state!=AgentWork.BLOCKED&&window.s.phase!=Phase.UNKNOWN){
+                    workerState(live.root,w,AgentWork.BLOCKED,"Project route mismatch")
+                    report(live,w,"Wrong project route; stopped")
+                }
                 return
             }
+            if(w.state==AgentWork.RECOVERING&&w.oldUrl.isNotBlank()&&currentUrl==w.oldUrl)return
             val fault=window.teamFault()
             if(w.online!=online)updateWorker(live.root,w.copy(online=online))
             if(!online)return
@@ -280,7 +287,7 @@ class BrowserService:Service() {
             if(w.state==AgentWork.BLOCKED||w.state==AgentWork.QUEUED)return
             if(w.state in setOf(AgentWork.OPENING,AgentWork.RECOVERING)){
                 if(now-w.since>120000L){workerState(live.root,w,AgentWork.BLOCKED,"Project not ready");report(live,w,"Project not ready");return}
-                if(configured&&window.teamCanSend()&&AgentProject.same(live.project,window.s.url)){
+                if(configured&&window.teamCanSend()&&AgentProject.same(live.project,currentUrl)){
                     workerState(live.root,w,AgentWork.HANDSHAKE,"Waiting for identity")
                     window.sendTeam("",live.root,identity=w.assignment){error->
                         val current=teams[live.root]?.member(id)?:return@sendTeam
@@ -805,6 +812,11 @@ class BrowserService:Service() {
                 teamSendDiagnostic="identity: confirmed"
                 SmartLoops.agentDiagnostics[s.id]="team:READY"
             }
+        }
+        internal fun waitForAgentRoute(t:AgentTeam,w:AgentWorker,url:String,now:Long):Boolean{
+            if(teamPageFault.isNotBlank()||s.phase in setOf(Phase.ACTION,Phase.ERROR))return false
+            val ticket=pendingIdentity?.takeIf{it.key==agentCapabilityKey}
+            return awaitAgentRoute(t.project,url,w.state,w.since,now,ticket)
         }
         internal fun teamUncertain()=teamSendUncertain
         private var teamDraftClear=false
@@ -1477,7 +1489,7 @@ class BrowserService:Service() {
                                     if(!quickSending){
                                         tickLoop(revision,currentUrl)
                                         if(chatVisible())acknowledgeDock()
-                                        tickTeam(this@BrowserWindow,teamOnline,o.optString("agentScanStatus")!="not-configured")
+                                        tickTeam(this@BrowserWindow,teamOnline,o.optString("agentScanStatus")!="not-configured",currentUrl)
                                     }
                                 }
                             }
