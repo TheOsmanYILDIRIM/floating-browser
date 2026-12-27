@@ -1069,3 +1069,92 @@ test("effort popup can open on pointerdown when click does not open it",()=>{
  assert.equal(reason(),"OPENED");assert.equal(reason(),"OPENED");assert.equal(reason(),"SELECTED");
  assert.equal(reason(),"VERIFIED");assert.equal(gestures,1);assert.equal(clicks,1);
 });
+
+test("mobile reasoning slider survives generic expanded label and verifies medium after close",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker",loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"};
+ let selected="Yüksek",open=false,moves=0,escapes=0,stuck=false;
+ const visible=()=>[{}],w={};w.top=w;
+ const trigger={getClientRects:visible,get innerText(){return open?"Akıl yürütme düzeyi":selected},getAttribute:k=>k==="aria-haspopup"?"menu":k==="aria-expanded"?String(open):null,click(){open=!open}};
+ const area={querySelector:()=>null,querySelectorAll:()=>[trigger]};
+ const editor={getClientRects:visible,innerText:"",getAttribute:()=>null,closest:()=>area};
+ const label={getClientRects:visible,get innerText(){return selected},getAttribute:()=>null};
+ const slider={getClientRects:visible,getAttribute:k=>k==="role"?"slider":null,focus(){},dispatchEvent(e){if(e.type==="keydown"&&e.key==="ArrowLeft"){moves++;if(!stuck)selected="Orta"}if(e.type==="keydown"&&e.key==="Escape"){escapes++;open=false}}};
+ const menu={getClientRects:visible,querySelectorAll:s=>s.includes('role="slider"')?[slider]:[label]};
+ const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
+   if(s.includes("stop-button"))return [];
+   if(s.includes("prompt-textarea"))return [editor];
+   if(s==='[role="menu"],[role="listbox"]')return open?[menu]:[];
+   return [];
+ }};
+ class Key{constructor(type,o){this.type=type;Object.assign(this,o)}}
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{},KeyboardEvent:Key});
+ const reason=id=>w.__floatingAgentReasoning(url,"medium",id);
+ assert.equal(reason("one"),"OPENED");assert.equal(reason("one"),"SELECTED");
+ assert.equal(reason("one"),"CLOSING");assert.equal(reason("one"),"VERIFIED");
+ assert.equal(selected,"Orta");assert.equal(moves,1);assert.equal(escapes,1);
+ selected="Yüksek";stuck=true;
+ assert.equal(reason("two"),"OPENED");assert.equal(reason("two"),"SELECTED");
+ assert.equal(reason("two"),"SETTLING");assert.equal(moves,2);
+});
+test("mobile header menu renames the exact bound conversation without sidebar",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker",project="https://chatgpt.com/g/g-p-test/project";
+ const loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"},w={};w.top=w;
+ let open=false,dialogOpen=false,current="Geçici sohbet testi",saves=0,wrongMenu=true;
+ const visible=()=>[{}],editor={getClientRects:visible,innerText:"",getAttribute:()=>null,closest:()=>({querySelector:()=>null})};
+ const header={querySelectorAll:()=>[]};
+ const trigger={getClientRects:visible,get innerText(){return current},closest:()=>header,getAttribute:k=>k==="aria-expanded"?String(open):null,click(){open=!open}};
+ class Input{constructor(){this.val=current}get value(){return this.val}set value(x){this.val=x}getClientRects(){return visible()}getAttribute(){return null}dispatchEvent(){}}
+ const input=new Input();
+ const textSpan={getClientRects:visible,innerText:"Yeniden adlandır"};
+ const rename={getClientRects:visible,innerText:"Yeniden adlandır R",querySelectorAll:()=>[textSpan],getAttribute:()=>null,click(){open=false;dialogOpen=true}};
+ const del={getClientRects:visible,innerText:"Sil",getAttribute:()=>null,click(){throw Error("wrong action")}};
+ const copy={getClientRects:visible,innerText:"Bağlantıyı kopyala",getAttribute:()=>null};
+ const menu={getClientRects:visible,querySelectorAll:()=>wrongMenu?[rename]:[rename,del,copy]};
+ const save={getClientRects:visible,innerText:"Kaydet",getAttribute:()=>null,click(){saves++;current=input.value;dialogOpen=false}};
+ const dialog={getClientRects:visible,innerText:"Yeniden adlandır",querySelectorAll:s=>s==="button"?[save]:[input]};
+ const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
+   if(s.includes("stop-button"))return [];
+   if(s.includes("prompt-textarea"))return [editor];
+   if(s.includes('conversation-title-button'))return [trigger];
+   if(s==='[role="menu"]')return open?[menu]:[];
+   if(s==='[role="dialog"]')return dialogOpen?[dialog]:[];
+   return [];
+ }};
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{},HTMLInputElement:Input,Event:class{}});
+ const renameChat=()=>w.__floatingAgentHistory(url,project,"RENAME","FB Test","one");
+ assert.equal(renameChat(),"OPENED");assert.equal(renameChat(),"HISTORY_HEADER_MENU_UNVERIFIED");
+ wrongMenu=false;assert.equal(renameChat(),"OPENED");assert.equal(renameChat(),"EDITED");
+ assert.equal(renameChat(),"COMMITTED");assert.equal(renameChat(),"RENAMED");
+ assert.equal(saves,1);assert.equal(current,"FB Test");
+});
+test("mobile header deletion requires exact title in confirmation and fresh success",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker",project="https://chatgpt.com/g/g-p-test/project";
+ const loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"},w={};w.top=w;
+ let open=false,dialogOpen=false,wrong=true,confirmed=0,notice=false;
+ const visible=()=>[{}],editor={getClientRects:visible,innerText:"",getAttribute:()=>null,closest:()=>({querySelector:()=>null})};
+ const header={querySelectorAll:()=>[]};
+ const trigger={getClientRects:visible,innerText:"Worker title",closest:()=>header,getAttribute:k=>k==="aria-expanded"?String(open):null,click(){open=true}};
+ const rename={getClientRects:visible,innerText:"Rename",getAttribute:()=>null,click(){throw Error("wrong action")}};
+ const del={getClientRects:visible,innerText:"Sil",getAttribute:()=>null,click(){open=false;dialogOpen=true}};
+ const copy={getClientRects:visible,innerText:"Copy link",getAttribute:()=>null};
+ const menu={getClientRects:visible,querySelectorAll:()=>[rename,del,copy]};
+ const exact={getClientRects:visible,get innerText(){return wrong?"Root":"Worker title"}};
+ const button={getClientRects:visible,innerText:"Sil",getAttribute:()=>null,click(){confirmed++;dialogOpen=false;loc.href=project}};
+ const dialog={getClientRects:visible,get innerText(){return '"'+exact.innerText+'" sil'},querySelectorAll:s=>s==="button"?[button]:[exact]};
+ const toast={getClientRects:visible,innerText:"Sohbet silindi"};
+ const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
+   if(s.includes("stop-button"))return [];
+   if(s.includes("prompt-textarea"))return [editor];
+   if(s.includes('conversation-title-button'))return [trigger];
+   if(s==='[role="menu"]')return open?[menu]:[];
+   if(s==='[role="alertdialog"]')return dialogOpen?[dialog]:[];
+   if(s.startsWith('[role="status"]'))return notice?[toast]:[];
+   return [];
+ }};
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{}});
+ const remove=()=>w.__floatingAgentHistory(url,project,"DELETE","","one");
+ assert.equal(remove(),"OPENED");assert.equal(remove(),"OPENED");
+ assert.equal(remove(),"DELETE_CONFIRMATION_UNVERIFIED");assert.equal(confirmed,0);
+ wrong=false;assert.equal(remove(),"COMMITTED");assert.equal(confirmed,1);
+ assert.equal(remove(),"WAITING");notice=true;assert.equal(remove(),"DELETED");assert.equal(confirmed,1);
+});

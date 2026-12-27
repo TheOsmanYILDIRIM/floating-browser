@@ -320,7 +320,8 @@
      const editor=composer();
      const area=editor?.closest?.('form')||editor?.closest?.('[data-testid="composer"]');
      const scoped=Array.from(area?.querySelectorAll?.(effortPopup)||[]).filter(e=>effortEnabled(e)&&
-       Object.keys(effortLabels).some(level=>effortLabel(e,level)));
+       (Object.keys(effortLabels).some(level=>effortLabel(e,level))||
+       [e.getAttribute?.("aria-label"),e.innerText].some(v=>/^(akıl yürütme düzeyi|reasoning effort|thinking effort)$/i.test((v||"").trim()))));
      if(scoped.length)return [...new Set(scoped)];
      return all('button[data-testid="model-switcher-dropdown-button"]').filter(effortEnabled);
    }
@@ -329,18 +330,47 @@
      trigger.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,cancelable:true,pointerType:"mouse",button:0,buttons:1,isPrimary:true}));
      return true;
    }
+   // The mobile effort popup contains one slider, not a list of choices.
+   // Move one accessible step at a time; never infer a level from coordinates.
+   const sliderNodes=menu=>Array.from(menu.querySelectorAll('[role="slider"],input[type="range"]')).filter(e=>effortEnabled(e)&&(e.getAttribute?.("role")==="slider"||e.tagName==="INPUT"&&e.type==="range"));
+   function sliderLevel(menu,slider){
+     const options=Array.from(menu.querySelectorAll('[role="menuitemradio"],[role="option"],[role="menuitem"]')).filter(visible);
+     const value=slider.getAttribute?.("aria-valuetext")||"";
+     const levels=Object.keys(effortLabels).filter(k=>effortLabel({innerText:value},k)||options.some(e=>effortLabel(e,k)));
+     return levels.length===1?levels[0]:"";
+   }
+   function sliderKey(node,key){
+     if(typeof KeyboardEvent!=="function"||typeof node.dispatchEvent!=="function")return false;
+     node.focus?.({preventScroll:true});
+     node.dispatchEvent(new KeyboardEvent("keydown",{key,code:key,bubbles:true,cancelable:true}));
+     node.dispatchEvent(new KeyboardEvent("keyup",{key,code:key,bubbles:true}));
+     return true;
+   }
+   function moveSlider(node,direction){
+     if(node.tagName==="INPUT"&&node.type==="range"){
+       const now=Number(node.value),min=Number(node.min||0),max=Number(node.max||100),step=Number(node.step||1);
+       const next=Math.max(min,Math.min(max,now+Math.sign(direction)*step));
+       const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
+       if(![now,min,max,step,next].every(Number.isFinite)||step<=0||next===now||!setter)return false;
+       setter.call(node,String(next));node.dispatchEvent(new Event("input",{bubbles:true}));node.dispatchEvent(new Event("change",{bubbles:true}));return true;
+     }
+     return sliderKey(node,direction<0?"ArrowLeft":"ArrowRight");
+   }
    window.__floatingAgentReasoning=(expectedUrl,level,attempt)=>{
      if(location.href!==expectedUrl||!/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href))||
         typeof attempt!=="string"||!attempt||!Object.hasOwn(effortLabels,level)||!["IDLE","UNKNOWN"].includes(observed().state)||agentFault()||!composer()||!agentDraftClear())return "UNSAFE";
      if(!reasonAction||reasonAction.url!==expectedUrl||reasonAction.level!==level||reasonAction.attempt!==attempt)reasonAction={url:expectedUrl,level,attempt,opened:false,clicked:false,verified:false};
      const a=reasonAction;
-     const triggers=effortTriggers();
-     if(!triggers.length)return "NO_EFFORT_CONTROL";
-     if(triggers.length!==1)return "AMBIGUOUS_EFFORT_CONTROL";
-     const trigger=triggers[0];
-     const menus=all('[role="menu"],[role="listbox"]');
+     const triggers=effortTriggers(),menus=all('[role="menu"],[role="listbox"]');
+     if(triggers.length>1)return "AMBIGUOUS_EFFORT_CONTROL";
+     // The label becomes "Reasoning effort" when expanded. Retain only the
+     // exact opener of this attempt, and never adopt a pre-existing popup.
+     const trigger=triggers[0]||(menus.length&&a.opened&&a.trigger?.isConnected!==false&&visible(a.trigger)?a.trigger:null);
+     if(!trigger)return "NO_EFFORT_CONTROL";
+     if(!a.opened)a.trigger=trigger;
      if(!menus.length){
-       if(a.verified||effortLabel(trigger,level)){reasonAction=null;return "VERIFIED";}
+       if((a.verified&&!a.slider)||effortLabel(trigger,level)){reasonAction=null;return "VERIFIED";}
+       if(a.slider&&a.verified)return "SETTLING";
        if(a.opened&&!a.clicked||a.clicked&&a.openedAfterClick){
          if(trigger.getAttribute?.("aria-expanded")!=="true"&&!a.alternate&&menuGesture(trigger)){a.alternate=true;return "OPENED";}
          return "SETTLING";
@@ -349,11 +379,34 @@
        a.opened=true;trigger.click();return "OPENED";
      }
      // Refuse other menus, nested/ambiguous options, disabled choices, or an unowned popup.
-     if(!a.opened||trigger.getAttribute?.("aria-expanded")!=="true")return "UNSAFE";
+     if(!a.opened||trigger.getAttribute?.("aria-expanded")!=="true"||
+        a.trigger!==trigger&&(!a.trigger?.getAttribute?.("aria-controls")||a.trigger.getAttribute("aria-controls")!==trigger.getAttribute?.("aria-controls")))return "UNSAFE";
      const controlled=trigger.getAttribute?.("aria-controls");
      const owned=controlled?menus.filter(m=>m.id===controlled||m.closest?.("#"+CSS.escape(controlled))):menus;
      if(owned.length!==1)return "AMBIGUOUS_EFFORT_MENU";
      const menu=owned[0];
+     const sliders=sliderNodes(menu);
+     if(sliders.length){
+       if(sliders.length!==1)return "AMBIGUOUS_EFFORT_SLIDER";
+       a.slider=true;
+       const slider=sliders[0],current=sliderLevel(menu,slider);
+       if(!current)return "EFFORT_SLIDER_VALUE_UNVERIFIED";
+       if(current===level){
+         a.verified=true;
+         if(!a.sliderClosing){a.sliderClosing=true;if(!sliderKey(slider,"Escape"))trigger.click();return "CLOSING";}
+         if(!a.sliderCloseFallback){a.sliderCloseFallback=true;trigger.click();return "CLOSING";}
+         return "SETTLING";
+       }
+       // Instant is a separate mode; do not equate it with the slider's low setting.
+       const order=["medium","high","extra_high"];
+       if(!order.includes(current)||!order.includes(level))return "EFFORT_OPTION_UNAVAILABLE";
+       if(a.sliderFrom===current)return "SETTLING";
+       if(a.sliderMoves>=3)return "NOT_VERIFIED";
+       const direction=order.indexOf(level)-order.indexOf(current);
+       a.sliderFrom=current;a.sliderMoves=(a.sliderMoves||0)+1;
+       if(!moveSlider(slider,direction))return "EFFORT_SLIDER_UNAVAILABLE";
+       return "SELECTED";
+     }
      const options=Array.from(menu.querySelectorAll('[role="menuitemradio"],[role="option"],[role="menuitem"]')).filter(e=>visible(e)&&effortLabel(e,level)&&!e.disabled&&e.getAttribute?.("aria-disabled")!=="true");
      if(options.length!==1){trigger.click();reasonAction=null;return options.length?"AMBIGUOUS_EFFORT_OPTION":"EFFORT_OPTION_UNAVAILABLE";}
      const option=options[0];
@@ -366,7 +419,23 @@
    // no generic delete buttons, no retry after a destructive click.
    let historyAction=null;
    const historyText=e=>(e?.innerText||e?.textContent||"").trim();
-   const historyLabel=(e,labels)=>[e?.getAttribute?.("aria-label"),historyText(e)].some(v=>typeof v==="string"&&labels.includes(v.trim().toLocaleLowerCase("en-US")));
+   const historyLabel=(e,labels)=>[e?.getAttribute?.("aria-label"),historyText(e),...Array.from(e?.querySelectorAll?.('span')||[]).filter(x=>visible(x)&&!x.children?.length).map(historyText)].some(v=>typeof v==="string"&&labels.includes(v.trim().toLocaleLowerCase("en-US")));
+   const headerRegion='#page-header,#conversation-header,header,[role="banner"]';
+   function conversationHeader(){
+     const controls=all('button[data-testid="conversation-title-button"],button[data-testid="conversation-title"],[role="button"][data-testid="conversation-title"],#page-header button[aria-haspopup="menu"],#conversation-header button[aria-haspopup="menu"],header button[aria-haspopup="menu"],[role="banner"] button[aria-haspopup="menu"],#page-header [role="button"][aria-haspopup="menu"]').filter(e=>{
+       if(!effortEnabled(e)||!e.closest?.(headerRegion))return false;
+       const title=historyText(e);
+       return title&&title.length<=300&&!/[\r\n]/.test(title)&&!Object.keys(effortLabels).some(k=>effortLabel(e,k))&&
+         !/^(chatgpt(?:\s.*)?|share|paylaş|new chat|yeni sohbet|open sidebar|kenar çubuğunu aç|akıl yürütme düzeyi|reasoning effort|thinking effort)$/i.test(title)&&
+         !/model-switcher|sidebar|share|profile|project(?:-selector|-menu)/i.test(e.getAttribute?.("data-testid")||"");
+     });
+     return [...new Set(controls)];
+   }
+   function ownedHistoryMenu(trigger){
+     const menus=all('[role="menu"]'),controlled=trigger.getAttribute?.("aria-controls");
+     if(menus.length!==1||trigger.getAttribute?.("aria-expanded")!=="true"||controlled&&menus[0].id!==controlled)return null;
+     return menus[0];
+   }
    const historyRegion='nav,aside,[role="navigation"],#history,[data-testid="sidebar"],[data-testid="conversation-list"]';
    const historyLinks=()=>all('nav a[href],aside a[href],a[data-testid^="history-item"],[data-testid="history-item"] a[href],[data-testid="conversation-item"] a[href],[role="navigation"] a[href],#history a[href],[data-testid="sidebar"] a[href],[data-testid="conversation-list"] a[href]');
    const sidebarOpeners=()=>all('button[data-testid="open-sidebar-button"],button[aria-label="Open sidebar"],button[aria-label="Kenar çubuğunu aç"],button[aria-label="Kenar menüsünü aç"],button[aria-label="Yan çubuğu aç"]').filter(e=>effortEnabled(e)&&e.getAttribute?.("aria-expanded")!=="true");
@@ -396,12 +465,28 @@
      const here=location.href,matched=historyMatches(expected);
      let h=historyAction;
      if(h&&h.token===token&&h.stage==="committed"){
-       if(op==="RENAME"&&here===expected&&matched.length===1&&historyText(matched[0])===title){historyAction=null;return "RENAMED";}
+       if(op==="RENAME"&&here===expected){
+         const headers=h.header?conversationHeader():[];
+         if(h.header?headers.length===1&&historyText(headers[0])===title:matched.length===1&&historyText(matched[0])===title){historyAction=null;return "RENAMED";}
+       }
        if(op==="DELETE"&&route(here)===route(project)&&matched.length===0&&deletedNotices().some(e=>!h.priorNotices.includes(e))){historyAction=null;return "DELETED";}
        return "WAITING";
      }
      if(here!==expected||!["IDLE","UNKNOWN"].includes(observed().state)||agentFault()||!composer()||!agentDraftClear())return "UNSAFE";
-     if(matched.length!==1){
+     // On narrow mobile layouts, the actual conversation title is itself
+     // the menu opener. The exact current URL is already independently bound
+     // and ownership-checked by native code; never navigate to another chat.
+     if((!h||h.token!==token)&&matched.length===0){
+       if(all('[role="dialog"],[role="menu"],[role="listbox"]').length)return "UNSAFE";
+       const headers=conversationHeader();
+       if(headers.length>1)return "HISTORY_HEADER_AMBIGUOUS";
+       if(headers.length===1){
+         const trigger=headers[0],oldTitle=historyText(trigger);
+         h=historyAction={token,op,expected,title,oldTitle,trigger,header:true,list:trigger.closest(headerRegion),stage:"menu"};
+         trigger.click();return "OPENED";
+       }
+     }
+     if(!(h?.token===token&&h.header)&&matched.length!==1){
        if(matched.length>1)return "HISTORY_ROW_AMBIGUOUS";
        if(h?.token===token&&h.stage==="sidebar")return "WAITING";
        if(h?.token===token)return "HISTORY_ROW_UNAVAILABLE";
@@ -421,20 +506,42 @@
        h=historyAction={token,op,expected,title,oldTitle:historyText(link),trigger,list,stage:"menu"};
        trigger.click();return "OPENED";
      }
-     if(h.expected!==expected||h.op!==op||h.title!==title||historyText(link)!==h.oldTitle)return "UNSAFE";
+     if(h.expected!==expected||h.op!==op||h.title!==title||!h.header&&historyText(link)!==h.oldTitle)return "UNSAFE";
+     if(h.header&&h.stage==="menu"&&(h.trigger.isConnected===false||historyText(h.trigger)!==h.oldTitle))return "UNSAFE";
      if(h.stage==="menu"){
        const menus=all('[role="menu"]'),controlled=h.trigger.getAttribute?.("aria-controls");
        if(!menus.length){
          if(!h.alternate&&h.trigger.getAttribute?.("aria-expanded")!=="true"&&menuGesture(h.trigger)){h.alternate=true;return "OPENED";}
          return "WAITING";
        }
-       if(h.trigger.getAttribute?.("aria-expanded")!=="true"||menus.length!==1||controlled&&menus[0].id!==controlled)return "UNSAFE";
-       const labels=op==="DELETE"?["delete","sil","sohbeti sil"]:["rename","yeniden adlandır","adını değiştir"];
-       const options=Array.from(menus[0].querySelectorAll('[role="menuitem"],[role="menuitemradio"]')).filter(e=>effortEnabled(e)&&historyLabel(e,labels));
+       const menu=ownedHistoryMenu(h.trigger);
+       if(!menu)return "UNSAFE";
+       const renameLabels=["rename","yeniden adlandır","adını değiştir"],deleteLabels=["delete","sil","sohbeti sil"];
+       const items=Array.from(menu.querySelectorAll('[role="menuitem"],[role="menuitemradio"]')).filter(effortEnabled);
+       // Confirm the header menu is the actual conversation menu (not model,
+       // project, profile or share). Require both distinct exact actions.
+       if(h.header&&(items.filter(e=>historyLabel(e,renameLabels)).length!==1||items.filter(e=>historyLabel(e,deleteLabels)).length!==1||
+         !items.some(e=>historyLabel(e,["copy link","bağlantıyı kopyala","archive","arşivle"]))))return "HISTORY_HEADER_MENU_UNVERIFIED";
+       const labels=op==="DELETE"?deleteLabels:renameLabels;
+       const options=items.filter(e=>historyLabel(e,labels));
        if(options.length!==1)return "HISTORY_OPTION_UNAVAILABLE";
+       if(h.header&&op==="RENAME"&&h.oldTitle===title){historyAction=null;h.trigger.click();return "RENAMED";}
        h.stage="dialog";options[0].click();return "OPENED";
      }
-     const dialogs=all('[role="dialog"]');
+     const dialogs=[...new Set([...all('[role="dialog"]'),...all('[role="alertdialog"]')])];
+     if(!dialogs.length&&h.header&&op==="RENAME"){
+       const inputs=Array.from(h.list?.querySelectorAll?.('input[type="text"],input:not([type])')||[]).filter(e=>effortEnabled(e)&&!e.readOnly);
+       if(inputs.length!==1)return "WAITING";
+       const input=inputs[0];
+       if(h.stage==="dialog"){
+         if(input.value!==h.oldTitle)return "RENAME_DIALOG_UNVERIFIED";
+         const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
+         if(!setter)return "RENAME_DIALOG_UNVERIFIED";
+         setter.call(input,title);input.dispatchEvent(new Event("input",{bubbles:true}));h.stage="edited";return "EDITED";
+       }
+       if(h.stage!=="edited"||input.value!==title||typeof KeyboardEvent!=="function")return "RENAME_DIALOG_UNVERIFIED";
+       h.stage="committed";sliderKey(input,"Enter");return "COMMITTED";
+     }
      if(!dialogs.length)return "WAITING";
      if(dialogs.length!==1)return "UNSAFE";
      const dialog=dialogs[0],body=historyText(dialog);
@@ -481,6 +588,8 @@
        const menu=all('[role="menu"],[role="listbox"]');
        return JSON.stringify({effort:effortTriggers().map(describe),menus:menu.length,
          options:menu.flatMap(m=>Array.from(m.querySelectorAll('[role="menuitem"],[role="menuitemradio"],[role="option"]')).filter(visible).map(describe)).slice(0,12),
+         sliders:menu.flatMap(m=>sliderNodes(m).map(e=>({tag:e.tagName||"",min:e.getAttribute?.("aria-valuemin")||e.min||"",max:e.getAttribute?.("aria-valuemax")||e.max||"",now:e.getAttribute?.("aria-valuenow")||e.value||"",level:sliderLevel(m,e)}))),
+         titleControls:conversationHeader().map(describe),
          sidebarOpeners:sidebarOpeners().map(describe),boundRows:historyMatches(location.href).length,historyRows:historyLinks().length,
          boundRowControl:historyMatches(location.href).length===1&&!!historyRow(historyMatches(location.href)[0])}).slice(0,1500);
      }
