@@ -49,6 +49,8 @@ node --test tests/*.test.cjs
 
 CI runs JavaScript and Android release tests, R8 and persistent certificate verification. See [Development history](CHANGELOG.md) for signing setup and earlier changes.
 
+**Testing policy:** Do not run or reintroduce Android emulator/instrumentation CI for this project. For additional browser-script checks use `node --check` and `node --test tests/*.test.cjs` without an emulator. Keep the existing release JVM unit tests, APK build, R8 and signing verification intact. Real-device behavior remains unverified until tested on a physical device.
+
 ## Feedback
 
 Include Android, WebView and app versions, exact reproduction steps and relevant error text. Remove private chat content and credentials from logs.
