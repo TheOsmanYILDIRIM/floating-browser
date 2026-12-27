@@ -304,7 +304,7 @@ class BrowserService:Service() {
                 "WAKE","SIGNAL"->{
                     val w=target?.takeIf{!it.state.terminal()&&it.state in setOf(AgentWork.WORKING,AgentWork.WAITING)}?:return false
                     val wid=w.window?:return false
-                    mail(t,wid,"Coordinator reminder: "+note);return true
+                    return mail(t,wid,"Coordinator reminder: "+note,kind="reminder")
                 }
                 "INSPECT"->{
                     val w=target?:return false
@@ -498,7 +498,7 @@ class BrowserService:Service() {
         if((teamCounts[live.root]?:0)>=30){stopTeam(live.root);return}
         teamMail.remove(item);teamCounts[live.root]=(teamCounts[live.root]?:0)+1
         if(w?.state==AgentWork.WAITING)workerState(live.root,w,AgentWork.WORKING,"Wake sent")
-        window.sendTeam(item.text,live.root){error->
+        window.sendTeam(item.text,live.root,reminder=item.kind=="reminder"){error->
             if(error.isNotBlank()){
                 val active=teams[live.root]?.takeIf{teamValid(it)&&it.deadline==live.deadline}
                 val current=active?.member(id)
@@ -1208,6 +1208,12 @@ class BrowserService:Service() {
             pendingDelivery=null;teamSendUncertain=false
             teamSendDiagnostic="delivery: confirmed"
             SmartLoops.agentDiagnostics[s.id]="team:delivery-confirmed"
+            if(ticket.reminder)reportReminderDelivery(team.root,team.deadline,url)
+        }
+        private fun reportReminderDelivery(rootId:String,deadline:Long,url:String){
+            val live=teams[rootId]?.takeIf{teamValid(it)&&it.deadline==deadline}?:return
+            val worker=live.member(s.id)?.takeIf{AgentProject.sameConversation(it.boundUrl,url)}?:return
+            report(live,worker,"Mesaj teslimi doğrulandı (SEND); görevin tamamlandığı anlamına gelmez.")
         }
         internal fun hasPendingIdentity()=pendingIdentity!=null
         private fun identityPollArgument(url:String):String{
@@ -1275,7 +1281,7 @@ class BrowserService:Service() {
                 done((if(kind=="SCREEN")"Page text (not image): " else "")+value.take(2000)+" · "+status)
             }
         }
-        internal fun sendTeam(text:String,rootId:String,identity:AgentAssignment?=null,done:(String)->Unit){
+        internal fun sendTeam(text:String,rootId:String,identity:AgentAssignment?=null,reminder:Boolean=false,done:(String)->Unit){
             val t=teams[rootId]
             val url=web.url.orEmpty()
             if(t==null||!teamValid(t)||teamOf(s.id)?.root!=rootId||!teamRouteAllowsSend(t,s.id,url,identity!=null)||!agentTabReady(t,url)||!teamCanSend()){done("Agent tab not ready");return}
@@ -1285,7 +1291,7 @@ class BrowserService:Service() {
             val message=if(identity!=null)agentIdentityMessage(agentCapabilityKey,identity,java.util.UUID.randomUUID().toString()) else header+"\n"+text.take(2400)+agentSuffix()
             if(header!=null){
                 lastTeamDeliveryHeader=header
-                pendingDelivery=AgentDeliveryTicket(url,t.project,agentCapabilityKey,header,SystemClock.elapsedRealtime()+120000L)
+                pendingDelivery=AgentDeliveryTicket(url,t.project,agentCapabilityKey,header,SystemClock.elapsedRealtime()+120000L,reminder=reminder)
                 deliveryInFlight=true
             }
             if(identity!=null){
@@ -1302,6 +1308,7 @@ class BrowserService:Service() {
                     deliveryInFlight=false
                     if(error.isEmpty()||!teamSendUncertain)pendingDelivery=null
                     if(error.isNotEmpty()&&!teamSendUncertain)lastTeamDeliveryHeader=""
+                    if(error.isEmpty()&&reminder)reportReminderDelivery(t.root,t.deadline,url)
                 }
                 if(identity!=null){
                     identityInFlight=false
@@ -1506,6 +1513,11 @@ class BrowserService:Service() {
                                     "team:rejected"
                                 }
                             }
+                        }
+                        teamCommand==null&&shortAuthorized&&s.agentParent.isBlank()&&compactControlLine(reply.text)?.startsWith("FB SEND ")==true&&turnKey !in consumedAgentTurns&&consumedAgentTurns.size<10000->{
+                            consumedAgentTurns.add(turnKey)
+                            coordinatorReceipt(this,reply,"SEND rejected: rol bulunamadı, birden fazla eşleşme var veya komut biçimi geçersiz. FB LIST ile güncel rolleri kontrol et.")
+                            "team:send-target-not-resolved"
                         }
                         command==null->"no-start-command"
                         consumedAgentTurns.size>=10000->"turn-limit"

@@ -296,7 +296,7 @@ internal fun agentIdentityMessage(key:String,a:AgentAssignment,attempt:String):S
 internal data class AgentIdentityTicket(val source:String,val project:String,val key:String,val message:String,val deadline:Long){
     fun accepts(url:String,now:Long)=now<deadline&&AgentProject.fromChat(url)==project&&(NativeChatInput.destination(source,url)||AgentProject.sameConversation(source,url))
 }
-internal data class AgentDeliveryTicket(val source:String,val project:String,val key:String,val header:String,val deadline:Long,val help:Boolean=false){
+internal data class AgentDeliveryTicket(val source:String,val project:String,val key:String,val header:String,val deadline:Long,val help:Boolean=false,val reminder:Boolean=false){
     fun accepts(url:String,now:Long)=now<deadline&&(if(help)source==url&&NativeChatInput.allowed(url) else AgentProject.sameConversation(source,url)&&AgentProject.fromChat(url)==project)
 }
 internal fun compactControlLine(text:String):String?{
@@ -326,7 +326,11 @@ internal object AgentTeamProtocol {
         val payload=raw.substringAfter(":")
         return runCatching{val reader=org.json.JSONTokener(payload);val data=reader.nextValue() as JSONObject;require(reader.nextClean()=='\u0000');Command(op,data)}.getOrNull()
     }
-    // IDs stay internal. Exact, unique role names resolve within this team.
+    // IDs stay internal. Normalize only whitespace, Unicode composition and case.
+    // No fuzzy or partial matching; ambiguous names fail closed.
+    private fun roleKey(value:String)=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFC).replace(Regex("[\\s\\p{Z}]+")," ").trim()
+    private fun sameRole(a:String,b:String)=roleKey(a).equals(roleKey(b),ignoreCase=true)
+    // Unique role names resolve within this team.
     fun parseCompact(text:String,workers:List<AgentWorker>,isWorker:Boolean):Command?{
         val line=compactControlLine(text)?:return null
         val raw=line.removePrefix("FB ")
@@ -344,7 +348,7 @@ internal object AgentTeamProtocol {
                 require(entry.length() in 2..3)
                 entry.getString(0).trim().also{require(it.length in 1..48&&'|' !in it&&it.none{ch->ch.isISOControl()})}
             }
-            require(roles.toSet().size==roles.size)
+            require(roles.indices.none{i->(0 until i).any{j->sameRole(roles[i],roles[j])}})
             val list=org.json.JSONArray()
             for(i in roles.indices){
                 val entry=entries.getJSONArray(i)
@@ -353,7 +357,7 @@ internal object AgentTeamProtocol {
                 val after=if(opts.has("after"))opts.getJSONArray("after") else org.json.JSONArray()
                 val deps=org.json.JSONArray()
                 for(k in 0 until after.length()){
-                    val index=roles.indexOf(after.getString(k));require(index>=0)
+                    val index=roles.indexOfFirst{sameRole(it,after.getString(k))};require(index>=0)
                     deps.put("A"+(index+1))
                 }
                 list.put(JSONObject().put("id","A"+(i+1)).put("role",roles[i]).put("task",entry.getString(1))
@@ -371,7 +375,7 @@ internal object AgentTeamProtocol {
         if(op in setOf("WAIT","DONE","STOP","CLOSE")&&arg.isEmpty())return command(op)
         val name=arg.substringBefore("|").trim()
         val detail=arg.substringAfter("|","").trim()
-        val target=workers.filter{it.assignment.role==name}.singleOrNull()?:return null
+        val target=workers.filter{sameRole(it.assignment.role,name)}.singleOrNull()?:return null
         val data=JSONObject().put("id",target.assignment.id)
         return when(op){
             "INSPECT"->command(op,data.put("kind",detail.ifBlank{"STATUS"}.uppercase()))
@@ -393,7 +397,7 @@ internal object AgentTeamProtocol {
             """Ana sohbet: FB OPEN [["Araştırma","görev"],["Test","görev"]] aynı projede alt sohbetleri açar; 1–3 benzersiz rol. İsteğe bağlı üçüncü öğe: {"ref":"https://github.com/owner/repo","after":["Araştırma"],"delay":0,"reason":"inherit"}. after yoksa paralel. role 1–48, task 1–500 karakter. Düz GitHub URL veya boş; reason: inherit/instant/medium/high/extra_high.
 Durum: FB LIST; FB INSPECT Rol | STATUS (REPLY/ERROR/DRAFT/NETWORK/LOG/SCREEN/UI). Mesaj: FB SEND Rol | bilgi. FB WAIT / FB DONE (tüm işler doğrulanmış).
 Yönetim: FB REASON Rol | high; FB HANDOFF Rol | kontrol noktası; FB RECOVER Rol | not; FB STOP Rol (boş tümü); FB CLOSE Rol (boş tüm tamamlananlar); FB RENAME Rol | başlık; FB DELETE Rol | delete (yalnız gerçek kullanıcı izniyle, kayıtlı ve doğrulanmış tamamlanan ajan; doğrulanamazsa tekrar deneme).
-Rol adı tam eşleşmeli, başka sohbetin rolünü hedefleme. Komut tek başına son satırda, kod bloğu dışında. Gönderim başarı kanıtı değil; olay/durum ile doğrula. Yetki sınırlarını aşma."""
+Rol adı benzersiz ve tam eşleşmeli (harf büyüklüğü/boşluk farkı önemsenmez); başka sohbetin rolünü hedefleme. Komut tek başına son satırda, kod bloğu dışında. Gönderim başarı kanıtı değil; olay/durum ile doğrula. Yetki sınırlarını aşma."""
         }
     }
     fun compactHook(workerRole:String?,children:List<Pair<String,String>>):String{

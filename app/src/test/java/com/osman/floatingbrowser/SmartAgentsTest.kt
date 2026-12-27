@@ -308,6 +308,29 @@ class SmartAgentsTest {
         assertTrue(hook.length*5<AgentTeamProtocol.prompt(key).length)
     }
 
+    @Test fun compactSendResolvesCurrentRoleAfterHandoffAndRejectsAmbiguity(){
+        val role="GPU optimizasyonu"
+        val project="https://chatgpt.com/g/g-p-test/project"
+        val rootUrl=project.removeSuffix("/project")+"/c/root"
+        val oldUrl=project.removeSuffix("/project")+"/c/old"
+        val newUrl=project.removeSuffix("/project")+"/c/new-worker"
+        val w=AgentWorker(AgentAssignment("A2",role,"Measure GPU","",emptySet()),"worker",AgentWork.WORKING,oldUrl=oldUrl,boundUrl=newUrl)
+        val text="FB SEND GPU optimizasyonu | Beyin kanonik görev yolu tasks/tamu-topdown-bootstrap.md. Mevcut görevi kullan."
+        val cmd=AgentTeamProtocol.parseCompact(text,listOf(w),false)!!
+        assertEquals("WAKE",cmd.op)
+        assertEquals("A2",AgentTeamProtocol.target(cmd))
+        assertTrue(AgentTeamProtocol.note(cmd).startsWith("Beyin kanonik"))
+        val team=AgentTeam("root",rootUrl,project,1000,listOf(w))
+        assertTrue(team.allows("root",rootUrl,cmd))
+        assertTrue(teamRouteAllowsSend(team,"worker",newUrl,false))
+        assertFalse(teamRouteAllowsSend(team,"worker",oldUrl,false))
+        assertEquals("A2",AgentTeamProtocol.target(AgentTeamProtocol.parseCompact("FB SEND gpu\u00a0  optimizasyonu | test",listOf(w),false)!!))
+        assertNull(AgentTeamProtocol.parseCompact("FB SEND GPU | test",listOf(w),false))
+        assertNull(AgentTeamProtocol.parseCompact("FB SEND GPU optimizasyonu | test",listOf(w,w.copy(assignment=w.assignment.copy(id="A3",role="gpu optimizasyonu"))),false))
+        assertFalse(team.copy(workers=listOf(w.copy(state=AgentWork.BLOCKED))).allows("root",rootUrl,cmd))
+        assertNull(AgentTeamProtocol.parseCompact("""FB OPEN [["GPU","a"],["gpu","b"]]""",emptyList(),false))
+    }
+
     @Test fun parallelPlanAcceptsExactMarkdownGithubSelfLinksOnly(){
         val url="https://github.com/TheOsmanYILDIRIM/TAMU-Voxel"
         val assignments=plan("""{"agents":[{"id":"A1","role":"Android ve motor optimizasyonu","task":"Release APK hazırla","ref":"[$url]($url)","after":[],"delaySeconds":0,"reasoning":"high"},{"id":"A2","role":"GPU optimizasyonu","task":"GPU ölç","ref":"[$url]($url)","after":[],"delaySeconds":0,"reasoning":"high"},{"id":"A3","role":"CPU ve FPS takılma optimizasyonu","task":"CPU ölç","ref":"[$url]($url)","after":[],"delaySeconds":0,"reasoning":"high"}]}""")!!
