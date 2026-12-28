@@ -3728,6 +3728,7 @@ class BrowserService:Service() {
             val title=when(section){
                 BrowserMenuSection.MAIN->tr("Menü","Menu")
                 BrowserMenuSection.CHAT->tr("Sohbet","Chat")
+                 BrowserMenuSection.PROJECT->tr("Proje takibi","Project tracking")
                 BrowserMenuSection.PAGE->tr("Sayfa","Page")
                 BrowserMenuSection.WORKSPACE->tr("Çalışma alanı","Workspace")
                 BrowserMenuSection.REOPEN->tr("WebView'i yeniden aç","Reopen WebView")
@@ -3752,6 +3753,7 @@ class BrowserService:Service() {
                                         MenuRow("Smart Loop",onClick={showManager(true,3)},color=loop?.let{loopColor(it.status)}?:Accent,
                                             detail=loop?.let{loopGlyph(it.status)+" "+runStatus(it)+" "+it.count+"/"+it.spec.maxRuns},arrow=true)
                                         MenuRow(tr("Sohbet araçları","Chat tools"),onClick={menuSection=BrowserMenuSection.CHAT},arrow=true)
+                                         MenuRow(tr("Proje takibi","Project tracking"),onClick={menuSection=BrowserMenuSection.PROJECT},arrow=true)
                                     }
                                     MenuTiles(tr("+ Yeni sekme","+ New tab"),{close();change(Mode.MINI);showSessionChooser(true)},tr("Yenile","Refresh"),{
                                         if(rendererUnresponsive)menuSection=BrowserMenuSection.REOPEN else{close();if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()}
@@ -3775,7 +3777,8 @@ class BrowserService:Service() {
                                     MenuRow(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),onClick={close();nativeEnabled=!nativeEnabled;closeNativeComposer()})
                                     if(contextTransfer.available(SystemClock.elapsedRealtime())!=null)MenuRow(tr("Bağlamı yapıştır","Paste context"),onClick={close();pasteChatContext()})
                                 }
-                                BrowserMenuSection.PAGE->{
+                                BrowserMenuSection.PROJECT->{ ProjectWorkspacePanel(this@BrowserService,s.url,onDiagnostics={close();exportGroupDiagnostics(this@BrowserWindow)},onContext={close();openChatCompact()}) }
+                                 BrowserMenuSection.PAGE->{
                                     MenuTiles(tr("Adres aç","Open address"),{close();menuAddressRequest=true},tr("İleri","Forward"),{close();if(web.canGoForward())web.goForward()},rightEnabled=web.canGoForward())
                                     MenuRow(if(rendererUnresponsive)tr("WebView yanıt vermiyor","WebView not responding")else tr("WebView'i yeniden aç","Reopen WebView"),onClick={menuSection=BrowserMenuSection.REOPEN},arrow=true,color=if(rendererUnresponsive)Color(0xFFFF8189)else Color.White)
                                     val favorite=PageLibrary.favorites.any{it.url==s.url}
@@ -3936,7 +3939,7 @@ class BrowserService:Service() {
 internal enum class ChromeAction(val label:String){
     BACK("Geri"),SESSIONS("Oturum"),MINIMIZE("Küçült"),EXPAND("Büyüt"),FLOAT("Yüzen"),WRITE("Yaz"),TASK("Görev"),MENU("Menü")
 }
-internal enum class BrowserMenuSection{MAIN,CHAT,PAGE,WORKSPACE,REOPEN}
+internal enum class BrowserMenuSection{MAIN,CHAT,PAGE,WORKSPACE,REOPEN,PROJECT}
 internal object BrowserMenuLayout{
     fun width(windowDp:Int)=(windowDp-12).coerceIn(1,300)
     fun height(windowDp:Int)=(windowDp-12).coerceIn(1,390)
