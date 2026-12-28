@@ -379,6 +379,7 @@ internal object SmartLoops{
             diff
         }else spec.delay
         runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,session.url,now+spec.maxDuration,now+wait,waitStarted=now)
+        agentRunChanged?.invoke(session.id)
         // Keep completed summaries bounded.
         if(runs.size>12)runs.entries.firstOrNull{it.key!=session.id&&!it.value.pending&&it.value.status!=LoopStatus.RUNNING}?.let{runs.remove(it.key)}
         return true
@@ -396,7 +397,7 @@ internal object SmartLoops{
         val decision=loopDecision(run,SystemClock.elapsedRealtime(),phase,reply,freshUserGrant)
         if(decision.run!=run){
             runs[id]=decision.run
-            if(run.agentKey.isNotEmpty()&&decision.run.status!=run.status)agentRunChanged?.invoke(id)
+            if(decision.run.status!=run.status||decision.run.count!=run.count||decision.run.pending!=run.pending)agentRunChanged?.invoke(id)
         }
         if(!decision.send)return
         val token=run.token
@@ -406,13 +407,13 @@ internal object SmartLoops{
             val current=runs[id]
             if(current!=null&&current.token==token){
                 runs[id]=loopSent(current,SystemClock.elapsedRealtime(),error)
-                if(current.agentKey.isNotEmpty())agentRunChanged?.invoke(id)
+                agentRunChanged?.invoke(id)
             }
         }
     }
     fun pause(id:String){runs[id]?.takeIf{it.status==LoopStatus.RUNNING}?.let{
         runs[id]=it.copy(status=LoopStatus.PAUSED,note="Paused by user")
-        if(it.agentKey.isNotEmpty())agentRunChanged?.invoke(id)
+        agentRunChanged?.invoke(id)
     }}
     fun agentPrompt(session:Session):String?{
         val run=visibleRun(session)?:return null
@@ -429,19 +430,19 @@ internal object SmartLoops{
         runs[session.id]=if(r.waitingForUser())resumeAfterAgentUser(r,now)
             else if(r.agentKey.isNotEmpty())r.copy(status=LoopStatus.RUNNING,due=now,agentKey=UUID.randomUUID().toString().replace("-",""),agentWaiting=false,note="Agent waiting for setup",agentUserId="",agentUserAnswered=false,waitStarted=null)
             else r.copy(status=LoopStatus.RUNNING,due=now+r.spec.delay,seen=-1,note="Resumed",waitStarted=now)
-        if(r.agentKey.isNotEmpty())agentRunChanged?.invoke(session.id)
+        agentRunChanged?.invoke(session.id)
         return true
     }
     fun stop(id:String,reason:String="Stopped by user"){runs[id]?.let{
         runs[id]=it.copy(status=LoopStatus.STOPPED,agentWaiting=false,waitStarted=null,note=reason)
-        if(it.agentKey.isNotEmpty())agentRunChanged?.invoke(id)
+        agentRunChanged?.invoke(id)
     }}
     fun interrupt(id:String){
         runs[id]?.takeIf{it.status==LoopStatus.RUNNING||it.pending||it.waitingForUser()||it.recoverablePause()}?.let{
             // Retire the old route, not a user stop. A new verified task may start later.
             runs[id]=it.copy(token=UUID.randomUUID().toString(),status=if(it.agentKey.isNotEmpty())LoopStatus.STOPPED else LoopStatus.PAUSED,
                 pending=false,agentWaiting=false,waitStarted=null,note=if(it.agentKey.isNotEmpty())"Agent route ended" else "Page changed; verify chat before restarting")
-            if(it.agentKey.isNotEmpty())agentRunChanged?.invoke(id)
+            agentRunChanged?.invoke(id)
         }
     }
     fun stopAll(){runs.clear();agentDiagnostics.clear()}

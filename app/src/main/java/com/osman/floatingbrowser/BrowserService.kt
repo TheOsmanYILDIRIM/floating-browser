@@ -145,7 +145,45 @@ class BrowserService:Service() {
     private data class TeamMail(val root:String,val target:String,val text:String,val retries:Int=0,val kind:String="event")
     private val teamMail=mutableStateListOf<TeamMail>()
     private val teamCounts=mutableMapOf<String,Int>()
-    private val agentOutbox=AgentOutbox()
+    private val agentOutbox=AgentOutbox(changed={persistAgentRuntime()})
+    private val archivedLoops=mutableMapOf<String,ArchivedLoop>()
+    private var runtimeLoaded=false
+    private var runtimeWriteWarning=false
+    private fun persistAgentRuntime(){
+        if(!runtimeLoaded)return
+        val loops=archivedLoops.toMutableMap()
+        SmartLoops.runs.forEach{(id,run)->loops[id]=ArchivedLoop(id,run.url,run.count,run.status.name)}
+        val ok=runCatching{
+            val encoded=AgentRuntimeCodec.encode(teams.values.toList(),agentOutbox.snapshot(),loops.values.toList())
+            getSharedPreferences("agent_runtime_v1",0).edit().putString("snapshot",encoded).apply()
+        }.isSuccess
+        if(!ok&&!runtimeWriteWarning){
+            runtimeWriteWarning=true
+            Toast.makeText(this,"Smart Agents: local recovery record could not be saved.",Toast.LENGTH_LONG).show()
+        }
+    }
+    private fun restoreAgentRuntime(){
+        val prefs=getSharedPreferences("agent_runtime_v1",0)
+        val raw=prefs.getString("snapshot",null)
+        if(raw!=null){
+            val result=runCatching{AgentRuntimeCodec.decode(raw)}
+            result.onSuccess{record->
+                record.teams.forEach{teams[it.root]=it}
+                agentOutbox.restore(record.outbox)
+                record.loops.forEach{archivedLoops[it.tab]=it}
+                if(record.teams.any{it.restoredPaused}||record.loops.any{it.state=="PAUSED"})
+                    Toast.makeText(this,"Smart Agents: saved work paused; no messages replayed. FB LIST for results.",Toast.LENGTH_LONG).show()
+            }.onFailure{
+                // Preserve the damaged snapshot before replacing it.
+                if(!prefs.edit().putString("corrupt_backup",raw).commit()){
+                    Toast.makeText(this,"Smart Agents: recovery record unreadable; storage left untouched.",Toast.LENGTH_LONG).show()
+                    return
+                }
+                Toast.makeText(this,"Smart Agents: recovery record unreadable; backup retained.",Toast.LENGTH_LONG).show()
+            }
+        }
+        runtimeLoaded=true
+    }
     private val teamLoopNotices=mutableSetOf<String>()
     private fun nativeTeamOnline():Boolean?=runCatching{
         val cm=getSystemService(android.net.ConnectivityManager::class.java)?:return@runCatching null
@@ -170,7 +208,7 @@ class BrowserService:Service() {
         if(suspendedTeams.remove(t.root))diagnostic(t.root,"team_route","RESUMED")
         return true
     }
-    private fun updateWorker(root:String,w:AgentWorker){teams[root]?.let{teams[root]=it.replace(w)}}
+    private fun updateWorker(root:String,w:AgentWorker){teams[root]?.let{teams[root]=it.replace(w);persistAgentRuntime()}}
     private fun workerState(root:String,w:AgentWorker,state:AgentWork,note:String="",block:AgentBlockKind=AgentBlockKind.USER_OR_PLATFORM){
         val now=SystemClock.elapsedRealtime()
         val previous=teams[root]?.worker(w.assignment.id)
@@ -196,7 +234,7 @@ class BrowserService:Service() {
         if(t.completionDelivery==OutboxState.CONFIRMED)return
         // No retry of an uncertain completion. Only late exact proof can confirm it.
         if(t.completionDelivery==OutboxState.UNCERTAIN&&state!=OutboxState.CONFIRMED)return
-        teams[root]=t.copy(completionDelivery=state)
+        teams[root]=t.copy(completionDelivery=state);persistAgentRuntime()
         diagnostic(root,"completion_delivery",state.name)
     }
     private fun stopTeam(root:String,reason:String="Stopped"){
@@ -213,6 +251,7 @@ class BrowserService:Service() {
             if(w.state.terminal())w else reduceWorkerState(w,AgentWork.STOPPED,
                 reason+" · "+w.note.take(200)+" · "+w.checkpoint.take(150),SystemClock.elapsedRealtime())
         })
+        persistAgentRuntime()
         diagnostic(root,"team_stop",if(reason.startsWith("Time limit"))"time_limit_partial" else "stopped")
         if(reason.startsWith("Time limit"))Toast.makeText(this,"Smart Agents: "+reason+". FB LIST shows retained results.",Toast.LENGTH_LONG).show()
     }
@@ -269,7 +308,7 @@ class BrowserService:Service() {
         val settled=teams[t.root]?:return
         val result=settled.completionMessage()
         if(result!=null&&mail(settled,settled.root,result,kind="completion")){
-            teams[settled.root]=settled.copy(completionQueued=true,completionDelivery=OutboxState.PENDING)
+            teams[settled.root]=settled.copy(completionQueued=true,completionDelivery=OutboxState.PENDING);persistAgentRuntime()
         }
     }
     // Only the coordinator's exact current project may request this local inventory.
@@ -284,7 +323,7 @@ class BrowserService:Service() {
     }
     private fun coordinatorInventory(window:BrowserWindow,project:String):String{
         val id=window.s.id
-        val t=teamOf(id)?.takeIf{it.root==id&&it.project==project}
+        val t=teamOf(id)?.takeIf{it.root==id&&it.project==project&&AgentProject.sameConversation(it.rootUrl,window.s.url)}
         val related=windows.values.filter{it.s.id==id||it.s.agentParent==id&&AgentProject.same(project,it.s.url)}
         val lines=related.take(16).map{child->
             val w=t?.member(child.s.id)
@@ -297,10 +336,11 @@ class BrowserService:Service() {
             agentRoleLabel(w.assignment.role)+" "+w.state.name+" "+(if(w.window?.let{windows.containsKey(it)}==true)"tab open" else "no live tab")+" · "+w.note.take(120)
         }
         return liveTabCapacity().summary(id)+"; other project/site tabs: "+(windows.size-related.size)+
-            "; team: "+(if(t==null)"NONE" else if(teamValid(t))"ACTIVE" else if(!teamRetired(t))"SUSPENDED" else "INACTIVE")+
+            "; team: "+(if(t==null)"NONE" else if(t.restoredPaused)"PAUSED (restart; new authorization required)" else if(teamValid(t))"ACTIVE" else if(!teamRetired(t))"SUSPENDED" else "INACTIVE")+
             "\n"+lines.joinToString("\n")+(if(related.size>16)"\nAdditional project tabs: "+(related.size-16) else "")+
             "\nCompletion delivery: "+(t?.completionDelivery?.name?:"NONE")+
-            "\nWorkers: "+workers.ifBlank{"none"}
+            "\nWorkers: "+workers.ifBlank{"none"}+
+            (archivedLoops[id]?.takeIf{it.url==window.s.url&&SmartLoops.runs[id]==null}?.let{"\nSaved loop: "+it.state+" · "+it.count+" sends; not resumed"}.orEmpty())
     }
     private fun coordinatorReceipt(window:BrowserWindow,reply:CompletedReply,message:String){
         val project=coordinatorScope(window,reply)?:return
@@ -354,7 +394,7 @@ class BrowserService:Service() {
             if(existing!=null&&(existing.root!=id||!existing.finished()||existing.workers.any{it.window?.let{wid->windows[wid]?.historyBusy}==true}))return false
             val project=AgentProject.fromChat(reply.url)?:return false
             val plan=AgentTeamProtocol.plan(c)?:return false
-            val old=existing?.takeIf{it.project==project}
+            val old=existing?.takeIf{it.project==project&&AgentProject.sameConversation(it.rootUrl,reply.url)}
             val saved=agentGroupMembers(id,BrowserState.sessions.toList()).mapNotNull{child->
                 if(old?.member(child.id)!=null)return@mapNotNull null
                 val alias=child.agentAlias.takeIf{it in setOf("A1","A2","A3")}?:return@mapNotNull null
@@ -374,7 +414,7 @@ class BrowserService:Service() {
                 }else AgentWorker(a,since=now)
             }
             val t=AgentTeam(id,reply.url,project,now+120*60000L,workers,startedAt=now)
-            teamMail.removeAll{it.root==id};teamCounts[id]=0;teams[id]=t
+            teamMail.removeAll{it.root==id};teamCounts[id]=0;teams[id]=t;persistAgentRuntime()
             driveTeam(t);BrowserState.store(this);refreshDock()
             return true
         }
@@ -778,7 +818,7 @@ class BrowserService:Service() {
         selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.agentSettingChanged={windows.values.toList().forEach{it.refreshAgentSetting()}};SmartLoops.agentRunChanged={id->windows[id]?.syncPromptHook()};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this)
+    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.agentSettingChanged={windows.values.toList().forEach{it.refreshAgentSetting()}};SmartLoops.agentRunChanged={id->windows[id]?.syncPromptHook();persistAgentRuntime()};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this);restoreAgentRuntime()
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -837,6 +877,7 @@ class BrowserService:Service() {
             Toast.makeText(this,tr("Oturum kaydedilemedi; uygulama açık bırakıldı.","Could not save workspace; the app remains open."),Toast.LENGTH_LONG).show()
             return false
         }
+        persistAgentRuntime()
         shuttingDown=true
         closeSessionChooser();closeReplyPopup()
         // Preserve the saved snapshot, not live renderer memory. No process kill.
@@ -881,7 +922,7 @@ class BrowserService:Service() {
     private fun remove(w:BrowserWindow){
         BrowserState.sessions.filter{it.agentParent==w.s.id}.forEach{it.agentParent="";it.agentAlias="";it.agentRole=""}
         teamOf(w.s.id)?.let{t->
-            if(t.root==w.s.id){stopTeam(t.root);teams.remove(t.root);teamCounts.remove(t.root)}
+            if(t.root==w.s.id){stopTeam(t.root);teams.remove(t.root);teamCounts.remove(t.root);persistAgentRuntime()}
             else t.member(w.s.id)?.let{member->
                 if(member.state==AgentWork.DONE)updateWorker(t.root,member.copy(window=null))
                 else {workerState(t.root,member.copy(window=null),AgentWork.STOPPED,"Window closed");report(t,member,"Window closed")}
@@ -891,7 +932,7 @@ class BrowserService:Service() {
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
-    override fun onDestroy(){shuttingDown=true;PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;SmartLoops.agentRunChanged=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){persistAgentRuntime();shuttingDown=true;PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;SmartLoops.agentRunChanged=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -1662,6 +1703,7 @@ class BrowserService:Service() {
             }
         }
         private fun readCompletedReply(revision:Int,url:String){
+            if(teamOf(s.id)?.let{!teamRetired(it)&&!teamValid(it)}==true)return
             if(revision<=0||readRevision==revision&&readUrl==url)return
             readRevision=revision;readUrl=url
             val v=web;val epoch=pageEpoch
@@ -1702,6 +1744,8 @@ class BrowserService:Service() {
                     if(SmartLoops.agentEnabled&&NativeChatInput.allowed(url)||SmartLoops.watchesReply(s.id))readRevision=-1
                     return@evaluateJavascript
                 }
+                val suspended=teamOf(s.id)?.let{!teamRetired(it)&&!teamValid(it)}==true
+                if(suspended){readRevision=-1;SmartLoops.agentDiagnostics[s.id]="team: suspended; reply retained for read-only retry";return@evaluateJavascript}
                 completedReply=reply
                 val grant=runCatching{JSONObject(raw?:"null").optBoolean("agentGrant")}.getOrDefault(false)
                 completedReplyFreshGrant=grant&&runCatching{JSONObject(raw?:"null").optBoolean("agentFreshUserGrant")}.getOrDefault(false)

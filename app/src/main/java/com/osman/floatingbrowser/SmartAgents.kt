@@ -104,7 +104,7 @@ internal fun AgentWorker.lateDoneAllowed(url:String)=state==AgentWork.BLOCKED&&b
 internal fun reduceWorkerState(w:AgentWorker,state:AgentWork,note:String,now:Long,block:AgentBlockKind=AgentBlockKind.USER_OR_PLATFORM)=
     w.copy(state=state,note=note.take(500),since=now,blockKind=if(state==AgentWork.BLOCKED)block else AgentBlockKind.NONE)
 internal fun blockedDependency(team:AgentTeam,w:AgentWorker)=w.assignment.after.mapNotNull{team.worker(it)}.firstOrNull{it.state==AgentWork.BLOCKED}
-internal data class AgentTeam(val root:String,val rootUrl:String,val project:String,val deadline:Long,val workers:List<AgentWorker>,val closed:Boolean=false,val completionQueued:Boolean=false,val startedAt:Long=0L,val completionDelivery:OutboxState?=null){
+internal data class AgentTeam(val root:String,val rootUrl:String,val project:String,val deadline:Long,val workers:List<AgentWorker>,val closed:Boolean=false,val completionQueued:Boolean=false,val startedAt:Long=0L,val completionDelivery:OutboxState?=null,val restoredPaused:Boolean=false){
     fun worker(id:String)=workers.firstOrNull{it.assignment.id==id}
     fun member(window:String)=workers.firstOrNull{it.window==window}
     fun replace(worker:AgentWorker)=copy(workers=workers.map{if(it.assignment.id==worker.assignment.id)worker else it})

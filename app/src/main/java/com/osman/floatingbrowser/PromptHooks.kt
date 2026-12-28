@@ -68,6 +68,7 @@ internal object PromptHooks{
     val nodes=mutableStateListOf<PromptNode>()
     private val activeIds=mutableStateMapOf<String,String>()
     private var loaded=false
+    private var storageReadOnly=false
     var changed:(()->Unit)?=null
     private fun prefs(c:Context)=c.getSharedPreferences("prompt_hooks_v1",0)
     fun scope(url:String):String?{
@@ -108,20 +109,31 @@ internal object PromptHooks{
     fun load(c:Context){
         if(loaded)return
         loaded=true
-        runCatching{
-            val a=JSONArray(prefs(c).getString("nodes","[]"))
-            for(i in 0 until minOf(a.length(),100)){
-                val o=a.optJSONObject(i)?:continue
-                val node=PromptNode(o.optString("id"),o.optString("name"),o.optString("body"))
-                if(node.id.isNotBlank()&&nodes.none{it.id==node.id}&&PromptHookEngine.valid(node.name,node.body))nodes.add(node)
+        val p=prefs(c)
+        val rawNodes=p.getString("nodes","[]").orEmpty()
+        val rawActive=p.getString("active","{}").orEmpty()
+        val parsed=runCatching{
+            val a=JSONArray(rawNodes)
+            require(a.length()<=100)
+            val list=(0 until a.length()).map{i->
+                val o=a.getJSONObject(i)
+                PromptNode(o.getString("id"),o.getString("name"),o.getString("body")).also{
+                    require(it.id.isNotBlank()&&PromptHookEngine.valid(it.name,it.body))
+                }
             }
+            require(list.map{it.id}.distinct().size==list.size)
+            val active=JSONObject(rawActive)
+            require(active.length()<=100)
+            val ids=active.keys().asSequence().associateWith{key->active.getString(key)}
+            list to ids.filterValues{id->list.any{it.id==id&&PromptHookEngine.hookAllowed(it.body)}}
         }
-        runCatching{
-            val o=JSONObject(prefs(c).getString("active","{}"))
-            for(key in o.keys().asSequence().take(100))if(nodes.any{it.id==o.optString(key)&&PromptHookEngine.hookAllowed(it.body)})activeIds[key]=o.getString(key)
+        parsed.onSuccess{(list,ids)->nodes.addAll(list);activeIds.putAll(ids)}.onFailure{
+            storageReadOnly=!p.edit().putString("corrupt_nodes_backup",rawNodes).putString("corrupt_active_backup",rawActive).commit()
+            android.widget.Toast.makeText(c,tr("Hook kaydı bozuk; eski kayıt korundu.","Hook storage is damaged; original record preserved."),android.widget.Toast.LENGTH_LONG).show()
         }
     }
     private fun persist(c:Context,list:List<PromptNode>,active:Map<String,String>):Boolean{
+        if(storageReadOnly)return false
         val a=JSONArray();list.forEach{a.put(JSONObject().put("id",it.id).put("name",it.name).put("body",it.body))}
         val o=JSONObject();active.forEach{(k,v)->o.put(k,v)}
         if(!prefs(c).edit().putString("nodes",a.toString()).putString("active",o.toString()).commit())return false
