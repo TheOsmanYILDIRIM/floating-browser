@@ -166,6 +166,20 @@ class SmartAgentsTest {
         assertNull(parse("READY","{}garbage"))
         assertNull(parse("UNKNOWN"))
     }
+    @Test fun rootNavigationSuspendsWithoutRetiringAndCanonicalRouteStaysBound(){
+        val root="https://chatgpt.com/g/g-p-test/c/root"
+        val project=AgentProject.fromChat(root)!!
+        val t=AgentTeam("root",root,project,1000,emptyList())
+        assertTrue(t.active(1,true,root+"?x=1#view"))
+        assertTrue(t.active(1,true,root+"/"))
+        assertFalse(t.active(1,true,root+"-other"))
+        assertFalse(t.retired(1,true,true))
+        assertTrue(t.retired(1000,true,true))
+        assertTrue(t.retired(1,false,true))
+        assertTrue(t.retired(1,true,false))
+        assertTrue(teamRouteAllowsSend(t,"root",root+"?x=1",false))
+        assertFalse(teamRouteAllowsSend(t,"root",root+"-other",false))
+    }
     @Test fun blockedAndMissingStatusKeepTaskUnfinishedAndBound(){
         val project="https://chatgpt.com/g/g-p-test/project"
         val url=project.removeSuffix("/project")+"/c/worker"

@@ -146,3 +146,5 @@ History cleanup observes the restored conversation every 200 ms, proceeding imme
 
 ### Reliability work (phase 1)
 Permanent automated DELETE is disabled at command dispatch; local CLOSE preserves conversations. The automatic send transaction expires without a second click or draft clearing, and identity accepts a single exact final READY control line after ordinary prose, with existing attempt, route, grant and stability checks intact.
+
+Phase 2: Team liveness is separate from conversation-route authorization. Temporary root navigation suspends dispatch (no sends outside the bound conversation); returning revalidates the route. A single authorized team command can take precedence over an active AI loop, retiring its scheduled wake only after acceptance. A matching current loop wake is limited to existing team permissions; no new plan or destructive authority. Manual pauses, approval and pending sends remain guarded.

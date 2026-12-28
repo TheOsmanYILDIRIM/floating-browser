@@ -87,6 +87,13 @@ internal fun LoopRun.recoverablePause()=protocolPaused()||sendPaused()
 internal fun LoopRun.obsolete(now:Long)=agentKey.isNotEmpty()&&!pending&&status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)&&
     (now>=deadline||status==LoopStatus.PAUSED&&note=="Page changed; verify chat before restarting")
 internal fun LoopRun.blocksNewStart(now:Long)=pending||status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)&&!obsolete(now)
+internal fun loopTeamWakeProof(run:LoopRun?,now:Long,key:String,reply:CompletedReply,wakeStep:Int):Boolean=
+    run!=null&&run.agentKey.isNotBlank()&&run.agentKey==key&&run.url==reply.url&&
+        !run.pending&&!run.obsolete(now)&&run.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)&&
+        run.count>0&&wakeStep==run.count&&reply.revision>run.sent&&
+        reply.userMessageId.isNotBlank()&&reply.userMessageId!=run.agentUserId&&!reply.truncated&&
+        (run.status==LoopStatus.RUNNING||run.protocolPaused())
+
 internal fun LoopRun.awaitingAgentCommand()=agentKey.isNotEmpty()&&status==LoopStatus.RUNNING&&note in setOf("Agent waiting for setup","Agent waiting for user reply")
 
 /** UI only: fraction of the current verified wait, not of the whole task. */

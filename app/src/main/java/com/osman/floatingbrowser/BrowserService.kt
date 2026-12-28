@@ -154,6 +154,17 @@ class BrowserService:Service() {
     }.getOrNull()
     private fun teamOf(id:String)=teams.values.firstOrNull{it.root==id||it.member(id)!=null}
     private fun teamValid(t:AgentTeam)=t.active(SystemClock.elapsedRealtime(),SmartLoops.agentEnabled,windows[t.root]?.s?.url)
+    private fun teamRetired(t:AgentTeam)=t.retired(SystemClock.elapsedRealtime(),SmartLoops.agentEnabled,windows.containsKey(t.root))
+    private val suspendedTeams=mutableSetOf<String>()
+    private fun teamRouteLifecycle(t:AgentTeam):Boolean{
+        if(teamRetired(t)){suspendedTeams.remove(t.root);stopTeam(t.root);return false}
+        if(!teamValid(t)){
+            if(suspendedTeams.add(t.root))diagnostic(t.root,"team_route","SUSPENDED")
+            return false
+        }
+        if(suspendedTeams.remove(t.root))diagnostic(t.root,"team_route","RESUMED")
+        return true
+    }
     private fun updateWorker(root:String,w:AgentWorker){teams[root]?.let{teams[root]=it.replace(w)}}
     private fun workerState(root:String,w:AgentWorker,state:AgentWork,note:String=""){
         val now=SystemClock.elapsedRealtime()
@@ -185,7 +196,7 @@ class BrowserService:Service() {
     }
     private fun driveTeam(t0:AgentTeam){
         var t=teams[t0.root]?:return
-        if(!teamValid(t)){stopTeam(t.root);return}
+        if(!teamRouteLifecycle(t))return
         for(w in t.ready(SystemClock.elapsedRealtime())){
             val reused=w.window?.let{windows[it]}
             if(reused!=null){
@@ -235,7 +246,7 @@ class BrowserService:Service() {
         if(window.s.agentParent.isNotBlank()||windows[id]!==window||window.s.url!=reply.url)return null
         val existing=teamOf(id)
         if(existing!=null&&existing.root!=id)return null
-        if(existing!=null&&teamValid(existing)&&existing.rootUrl!=reply.url)return null
+        if(existing!=null&&!teamRetired(existing)&&!AgentProject.sameConversation(existing.rootUrl,reply.url))return null
         return AgentProject.fromChat(reply.url)
     }
     private fun coordinatorInventory(window:BrowserWindow,project:String):String{
@@ -253,7 +264,7 @@ class BrowserService:Service() {
             agentRoleLabel(w.assignment.role)+" "+w.state.name+" "+(if(w.window?.let{windows.containsKey(it)}==true)"tab open" else "no live tab")+" · "+w.note.take(120)
         }
         return liveTabCapacity().summary(id)+"; other project/site tabs: "+(windows.size-related.size)+
-            "; team: "+(if(t==null)"NONE" else if(teamValid(t))"ACTIVE" else "INACTIVE")+
+            "; team: "+(if(t==null)"NONE" else if(teamValid(t))"ACTIVE" else if(!teamRetired(t))"SUSPENDED" else "INACTIVE")+
             "\n"+lines.joinToString("\n")+(if(related.size>16)"\nAdditional project tabs: "+(related.size-16) else "")+
             "\nWorkers: "+workers.ifBlank{"none"}
     }
@@ -501,7 +512,7 @@ class BrowserService:Service() {
     private fun tickTeam(window:BrowserWindow,online:Boolean,configured:Boolean,currentUrl:String,composerReady:Boolean,draftClear:Boolean){
         val id=window.s.id
         val t=teamOf(id)?:return
-        if(!teamValid(t)){stopTeam(t.root);return}
+        if(!teamRouteLifecycle(t))return
         if(id==t.root)driveTeam(t)
         val live=teams[t.root]?:return
         val w=live.member(id)
@@ -984,7 +995,7 @@ class BrowserService:Service() {
         private fun agentCommandKey()=if(SmartLoops.agentEnabled)AgentLoopProtocol.commandKey(agentCapabilityKey,SmartLoops.visibleRun(s),SystemClock.elapsedRealtime()) else ""
         private fun agentSuffix():String{
             if(!SmartLoops.agentEnabled)return ""
-            val t=teams[s.id]?.takeIf{it.rootUrl==s.url}
+            val t=teams[s.id]?.takeIf{AgentProject.sameConversation(it.rootUrl,s.url)}
             val project=AgentProject.fromChat(s.url)
             val children=if(s.agentParent.isBlank()&&project!=null)windows.values.filter{it.s.agentParent==s.id&&AgentProject.same(project,it.s.url)}.map{child->
                 (t?.member(child.s.id)?.assignment?.role?:child.s.agentRole).ifBlank{"Alt ajan"} to (t?.member(child.s.id)?.state?.name?:"SAVED")
@@ -1003,7 +1014,7 @@ class BrowserService:Service() {
         internal fun teamCanSend(ignoreHistory:Boolean=false)=(!historyBusy||ignoreHistory)&&attached&&!rendererUnresponsive&&!quickSending&&!nativeSending&&!nativeOpen&&nativeDraft.text.isBlank()&&
             s.phase in setOf(Phase.IDLE,Phase.READY)&&!teamSendUncertain&&!identityInFlight&&pendingIdentity==null&&!deliveryInFlight&&pendingDelivery==null&&
             (s.phase!=Phase.READY||teamObservedRevision<=0||completedReply?.revision==teamObservedRevision)&&
-            SmartLoops.visibleRun(s)?.status !in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)&&
+            SmartLoops.visibleRun(s)?.let{it.pending||it.status==LoopStatus.RUNNING||it.status==LoopStatus.PAUSED&&!it.protocolPaused()}!=true&&
             !Picker.active&&MediaPermissionFlow.current==null&&NativeChatInput.allowed(web.url.orEmpty())&&teamOnline&&teamPageFault.isBlank()
         internal fun teamCanRecover()=attached&&!quickSending&&!nativeSending&&nativeDraft.text.isBlank()&&s.phase!=Phase.ACTION&&(s.phase!=Phase.BUSY||rendererUnresponsive&&teamDraftClear)&&
             !Picker.active&&MediaPermissionFlow.current==null&&teamOnline&&!teamSendUncertain&&!identityInFlight&&!deliveryInFlight&&pendingIdentity==null&&pendingDelivery==null&&teamPageFault !in setOf("USAGE_LIMIT","APPROVAL")&&
@@ -1269,6 +1280,7 @@ class BrowserService:Service() {
             }
             val ticket=pendingDelivery?:return "null"
             val team=teamOf(s.id)
+            if(team!=null&&!teamRetired(team)&&!teamValid(team))return "null"
             if(team==null||!teamValid(team)||ticket.key!=agentCapabilityKey||
                 (s.id!=team.root&&team.member(s.id)?.state?.terminal()!=false)){
                 pendingDelivery=null;return "null"
@@ -1324,6 +1336,7 @@ class BrowserService:Service() {
         private fun identityPollArgument(url:String):String{
             val ticket=pendingIdentity?:return "null"
             val team=teamOf(s.id)
+            if(team!=null&&!teamRetired(team)&&!teamValid(team))return "null"
             if(team==null||!teamValid(team)||team.member(s.id)?.state!=AgentWork.HANDSHAKE||
                 ticket.key!=agentCapabilityKey||SystemClock.elapsedRealtime()>=ticket.deadline){
                 pendingIdentity=null;return "null"
@@ -1358,7 +1371,7 @@ class BrowserService:Service() {
             return route
         }
         internal fun observeAgentRoot(t:AgentTeam,url:String,ready:Boolean){
-            agentTabGate.observe(t.deadline,pageEpoch,url,if(url==t.rootUrl)AgentTabRoute.VERIFIED else AgentTabRoute.WAIT,
+            agentTabGate.observe(t.deadline,pageEpoch,url,if(AgentProject.sameConversation(t.rootUrl,url))AgentTabRoute.VERIFIED else AgentTabRoute.WAIT,
                 ready&&teamPageFault.isBlank()&&s.phase in setOf(Phase.IDLE,Phase.READY),SystemClock.elapsedRealtime())
         }
         internal fun agentTabReady(t:AgentTeam,url:String)=agentTabGate.ready(t.deadline,pageEpoch,url)
@@ -1527,7 +1540,7 @@ class BrowserService:Service() {
         }
         private fun tickLoop(revision:Int,url:String){
             val team=teamOf(s.id)
-            if(team!=null&&teamValid(team)&&!teamRouteAllowsSend(team,s.id,url,false))return
+            if(team!=null&&!team.closed&&(!teamValid(team)||!teamRouteAllowsSend(team,s.id,url,false)))return
             val reply=completedReply?.takeIf{it.revision==revision&&it.url==url}
             SmartLoops.tick(s.id,url,s.phase,reply,completedReplyFreshGrant){message,guard,done->
                 if(reply==null){done("No confirmed reply");return@tick}
@@ -1599,11 +1612,12 @@ class BrowserService:Service() {
                     standaloneDelivery=null;standaloneSourceTurn="";teamSendUncertain=false
                     teamSendDiagnostic="old receipt released by a new user grant"
                 }
-                if(SmartLoops.agentEnabled&&grantKey==agentCapabilityKey&&
-                    SmartLoops.visibleRun(s)?.let{it.agentKey.isNotEmpty()&&it.blocksNewStart(SystemClock.elapsedRealtime())}!=true){
+                if(SmartLoops.agentEnabled&&grantKey==agentCapabilityKey){
+                    val loop=SmartLoops.visibleRun(s)
+                    val loopOwnsReply=loop?.let{it.agentKey.isNotEmpty()&&it.blocksNewStart(SystemClock.elapsedRealtime())}==true
                     val status=runCatching{JSONObject(raw?:"null").optString("agentGrantStatus","unknown")}.getOrDefault("unknown")
                     val command=AgentLoopProtocol.parseStart(reply.text,grantKey)
-                    val currentGroup=teams[s.id]?.takeIf{it.rootUrl==url}
+                    val currentGroup=teams[s.id]?.takeIf{AgentProject.sameConversation(it.rootUrl,url)}
                     val shortCommand=AgentTeamProtocol.parseCompact(reply.text,currentGroup?.workers.orEmpty(),s.agentParent.isNotBlank())
                     val teamCommand=shortCommand?:AgentTeamProtocol.parse(reply.text,grantKey)
                     val turnKey=url+"|"+reply.userMessageId
@@ -1613,15 +1627,19 @@ class BrowserService:Service() {
                     val tail=runCatching{JSONObject(raw?:"null").optString("teamReplyTail")}.getOrDefault(reply.text.takeLast(1200))
                     val helpGrant=grant&&observedHeader.isNotBlank()&&observedHeader==helpHeader&&helpUrl==url&&helpKey==grantKey&&standaloneDelivery==null&&!quickSending
                     val deliveredGrant=grant&&observedHeader.isNotBlank()&&observedHeader==lastTeamDeliveryHeader&&pendingDelivery==null&&liveTeam!=null
-                    val shortAuthorized=completedReplyFreshGrant||helpGrant||deliveredGrant
+                    val wakeStep=runCatching{JSONObject(raw?:"null").optInt("wakeStep",-1)}.getOrDefault(-1)
+                    val loopTeamGrant=liveTeam!=null&&teamCommand!=null&&teamCommand.op !in setOf("PLAN","DELETE","READY","HELP")&&
+                        liveTeam.allows(s.id,url,teamCommand)&&loopTeamWakeProof(loop,SystemClock.elapsedRealtime(),grantKey,reply,wakeStep)
+                    val shortAuthorized=completedReplyFreshGrant||helpGrant||deliveredGrant||loopTeamGrant
                     val verifiedWorker=worker!=null&&teamStatusRepairAllowed(worker,lastTeamDeliveryHeader,observedHeader,url,grant,turnKey in consumedAgentTurns,pendingDelivery!=null)&&
                         reply.userMessageId.isNotBlank()&&consumedAgentTurns.size<10000&&!SmartLoops.active(s.id)&&teamOnline&&teamFault().isBlank()
                     if(verifiedWorker&&worker!=null&&liveTeam!=null)updateWorker(liveTeam.root,worker.copy(lastReply=teamReplyCheckpoint(tail)))
                     val diagnostic=when{
+                        loopOwnsReply&&teamCommand==null->"loop:continuation"
                         liveTeam!=null&&!teamRouteAllowsSend(liveTeam,s.id,url,false)->"team:tab-not-bound"
                         worker!=null&&observedHeader.isNotBlank()&&observedHeader==lastTeamDeliveryHeader&&pendingDelivery!=null->{readRevision=-1;"team:delivery-proof-pending"}
                         reply.truncated->"truncated"
-                        !grant->"grant:"+status
+                        !grant&&!loopTeamGrant->"grant:"+status
                         reply.userMessageId.isBlank()->"no-user-id"
                         teamCommand!=null->{
                             if(pendingDelivery!=null){readRevision=-1;"team:delivery-proof-pending"}
@@ -1629,7 +1647,10 @@ class BrowserService:Service() {
                             else if(shortCommand!=null&&!shortAuthorized)"team:short-grant-missing"
                             else if(shortCommand?.op=="DELETE"&&!completedReplyFreshGrant)"team:delete-needs-fresh-user"
                             else if(turnKey in consumedAgentTurns||consumedAgentTurns.size>=10000)"team:already-consumed"
-                            else if(SmartLoops.active(s.id))"team:loop-active"
+                            else if(loop?.pending==true){readRevision=-1;"team:loop-send-pending"}
+                            else if(loopOwnsReply&&loop!=null&&
+                                (loop.status==LoopStatus.PAUSED&&!loop.protocolPaused()&&!completedReplyFreshGrant||
+                                 !shortAuthorized||teamCommand.op=="PLAN"&&!completedReplyFreshGrant))"team:loop-user-or-proof-required"
                             else{
                                 consumedAgentTurns.add(turnKey)
                                 if(teamCommand.op=="HELP"){
@@ -1646,7 +1667,12 @@ class BrowserService:Service() {
                                         else->false
                                     }
                                     if(delivered)"team:HELP" else "team:help-refused"
-                                }else if(handleTeam(this,reply,teamCommand))"team:"+teamCommand.op else{
+                                }else if(handleTeam(this,reply,teamCommand)){
+                                    // One verified final team command owns this reply. Retire
+                                    // the old scheduled wake, never send both effects.
+                                    if(loopOwnsReply)SmartLoops.stop(s.id,"Team command accepted")
+                                    "team:"+teamCommand.op
+                                }else{
                                     coordinatorRejection(this,reply,teamCommand)
                                     "team:rejected"
                                 }
@@ -1657,6 +1683,7 @@ class BrowserService:Service() {
                             coordinatorReceipt(this,reply,"SEND rejected: rol bulunamadı, birden fazla eşleşme var veya komut biçimi geçersiz. FB LIST ile güncel rolleri kontrol et.")
                             "team:send-target-not-resolved"
                         }
+                        loopOwnsReply->"loop:continuation"
                         command==null->"no-start-command"
                         consumedAgentTurns.size>=10000->"turn-limit"
                         (url+"|"+reply.userMessageId) in consumedAgentTurns->"already-consumed"
@@ -2257,10 +2284,10 @@ class BrowserService:Service() {
                     }
                 }
                 val team=teamOf(s.id)
-                if(team!=null&&!teamValid(team))stopTeam(team.root)
+                if(team!=null)teamRouteLifecycle(team)
                 val member=team?.member(s.id)
                 val now=SystemClock.elapsedRealtime()
-                if(team!=null&&member!=null&&!member.state.terminal()&&member.state !in setOf(AgentWork.BLOCKED,AgentWork.QUEUED)&&teamOnline&&
+                if(team!=null&&teamValid(team)&&member!=null&&!member.state.terminal()&&member.state !in setOf(AgentWork.BLOCKED,AgentWork.QUEUED)&&teamOnline&&
                     ((pollPending&&teamLastSnapshot>0&&now-teamLastSnapshot>45000L)||
                     (member.state in setOf(AgentWork.OPENING,AgentWork.RECOVERING,AgentWork.HANDSHAKE)&&now-member.since>120000L)||
                     (s.phase==Phase.BUSY&&teamProgressAt>0&&now-teamProgressAt>300000L))){

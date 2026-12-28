@@ -124,7 +124,9 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
             agentRoleLabel(w.assignment.role)+" · "+w.state.name+" · "+w.note
         }
     }
-    fun active(now:Long,enabled:Boolean,currentRootUrl:String?)= !closed&&enabled&&now<deadline&&currentRootUrl==rootUrl
+    fun retired(now:Long,enabled:Boolean,rootExists:Boolean)=closed||!enabled||now>=deadline||!rootExists
+    fun active(now:Long,enabled:Boolean,currentRootUrl:String?)=
+        !retired(now,enabled,currentRootUrl!=null)&&AgentProject.sameConversation(rootUrl,currentRootUrl.orEmpty())
     fun canDeliver(window:String)=window==root||member(window)?.let{it.online&&it.state in setOf(AgentWork.WORKING,AgentWork.WAITING)}==true
     fun historyAllowed(w:AgentWorker,c:AgentTeamProtocol.Command):Boolean{
         if(w.window==null||w.ownedUrl.isBlank()||!AgentProject.sameConversation(w.ownedUrl,w.boundUrl)||
@@ -149,7 +151,7 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
         val targetId=c.data.optString("id")
         val target=if(targetId.isBlank())null else worker(targetId)?:return false
         if(sender==root){
-            if(url!=rootUrl)return false
+            if(!AgentProject.sameConversation(rootUrl,url))return false
             return when(c.op){
                 "WAIT"->target==null
                 "DONE"->target==null&&workers.all{it.state==AgentWork.DONE}
@@ -255,7 +257,7 @@ internal class AgentTabGate{
 }
 internal fun teamRouteAllowsSend(t:AgentTeam,id:String,url:String,identity:Boolean):Boolean{
     if(t.closed)return false
-    if(id==t.root)return !identity&&url==t.rootUrl&&AgentProject.fromChat(url)==t.project
+    if(id==t.root)return !identity&&AgentProject.sameConversation(t.rootUrl,url)&&AgentProject.fromChat(url)==t.project
     val w=t.member(id)?:return false
     if(identity)return w.state==AgentWork.HANDSHAKE&&AgentProject.same(t.project,url)&&!AgentProject.sameConversation(w.oldUrl,url)
     return t.canDeliver(id)&&AgentProject.sameConversation(w.boundUrl,url)&&AgentProject.fromChat(url)==t.project

@@ -15,6 +15,18 @@ class SmartLoopTest{
     private fun spec(trigger:LoopTrigger=LoopTrigger.after_reply,until:String="^DONE$")=LoopSpec("Task","Continue",trigger,5000,until,60000,3)
     private fun run(spec:LoopSpec=spec())=LoopRun("token",spec,url,60000,5000)
     private fun reply(rev:Int,text:String="Working",truncated:Boolean=false)=CompletedReply(url,rev,text,truncated)
+    @Test fun onlyCurrentConfirmedLoopWakeCanGrantExistingTeamCommand(){
+        val key="0123456789abcdef0123456789abcdef"
+        val loop=run().copy(agentKey=key,count=2,sent=4,agentUserId="previous")
+        val answer=CompletedReply(url,5,"FB DONE result",false,userMessageId="new")
+        assertTrue(loopTeamWakeProof(loop,1,key,answer,2))
+        assertFalse(loopTeamWakeProof(loop,1,key,answer,1))
+        assertFalse(loopTeamWakeProof(loop.copy(pending=true),1,key,answer,2))
+        assertFalse(loopTeamWakeProof(loop,60000,key,answer,2))
+        assertFalse(loopTeamWakeProof(loop,1,key,answer.copy(userMessageId="previous"),2))
+        assertFalse(loopTeamWakeProof(loop,1,key,answer.copy(url=url+"2"),2))
+        assertFalse(loopTeamWakeProof(loop.copy(status=LoopStatus.PAUSED,note="Approval required"),1,key,answer,2))
+    }
     @Test fun taskBadgeIsScopedToItsOwnConversation(){
         val session=Session(start=url)
         try{
