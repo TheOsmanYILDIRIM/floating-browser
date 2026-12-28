@@ -2041,7 +2041,7 @@ class BrowserService:Service() {
             }
             return true
         }
-        fun sendQuickReply(reply:CompletedReply,message:String,done:(String)->Unit,loopGuard:(()->Boolean)?=null,onAttemptState:((OutboxState)->Unit)?=null){
+        internal fun sendQuickReply(reply:CompletedReply,message:String,done:(String)->Unit,loopGuard:(()->Boolean)?=null,onAttemptState:((OutboxState)->Unit)?=null){
             val eligible=if(loopGuard==null)matchesReply(reply) else attached&&s.phase==Phase.READY&&completedReply==reply&&web.url==reply.url&&loopGuard()
             if(!eligible||quickSending||message.isBlank()||message.length>4000){done(tr("Sohbet değişti veya başka gönderim sürüyor.","Chat changed or another message is being sent."));return}
             // Popup send is a real user action; a loop wake is not.
