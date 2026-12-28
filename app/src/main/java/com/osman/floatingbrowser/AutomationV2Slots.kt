@@ -55,6 +55,25 @@ internal object V2Slots {
             if(m.target==expected&&m.state==V2Delivery.QUEUED)m.copy(target=target)else m
         }) to ""
     }
+    /** A brand-new project chat normally receives its permanent URL only
+     * after the first user turn. Bind it atomically with that send's proof.
+     * No handshake or extra user message. A late receipt records delivery
+     * without reactivating a stopped/failed task. */
+    fun bindFirstReceipt(s:V2Snapshot,m:V2Message,e:V2Evidence):V2Snapshot? {
+        val a=m.target
+        val g=s.groups.firstOrNull{it.id==a.group}?:return null
+        if(m.kind!=V2Kind.ASSIGNMENT||!s.current(a)||a.slot==0||!isPending(a.conversation)||
+            m.baseline.isNotEmpty()||e.previousUserTurn.isNotEmpty()||
+            AgentProject.fromChat(e.conversation)!=g.project||
+            s.groups.any{it.slots.any{v->AgentProject.sameConversation(v.conversation,e.conversation)}}||
+            s.archive.any{AgentProject.sameConversation(it.slot.conversation,e.conversation)})return null
+        val v=g.slots[a.slot]
+        val bound=v.copy(conversation=e.conversation)
+        val address=address(g.id,bound)
+        return s.withSlot(g.id,bound).copy(messages=s.messages.map{item->
+            if(item.target==a&&(item.id==m.id||item.state==V2Delivery.QUEUED))item.copy(target=address)else item
+        })
+    }
     fun transition(s:V2Snapshot,expected:V2Address,to:V2TaskState,note:String,now:Long):Pair<V2Snapshot,String>{
         val v=s.slot(expected.group,expected.slot)?:return s to "unknown slot"
         if(!s.current(expected)||v.number==0)return s to "stale slot"

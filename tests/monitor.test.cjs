@@ -32,7 +32,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,diagnostics:()=>w.__floatingDiagnostics(),scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
+ return{out,loc,mediaErrors,v2:()=>w.__floatingV2Snapshot(),diagnostics:()=>w.__floatingDiagnostics(),scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
 test('diagnostic export reports command type without transcript or capability',()=>{
  const f=fixture(),key='0123456789abcdef0123456789abcdef';
@@ -1430,4 +1430,24 @@ test("project history removal requires a stable before list and preserved exact 
  ids=["worker","peer","another"];assert.equal(snapshot(),"WAITING");
  ids=["worker","root"];assert.equal(snapshot(),"WAITING");
  loc.href=origin+"/";assert.equal(snapshot(before),"UNSAFE");
+});
+
+test('V2 observation exposes stable user IDs without legacy capability or content hash',()=>{
+ const f=fixture('https://chatgpt.com/g/project-x/c/chat-1');
+ f.agentUser('Plain task',{'data-message-id':'user-first'});
+ f.agentResponse('Plain answer');f.change('BUSY');f.change('AGENT_REPLY');f.advance(1800);
+ const s=f.v2();
+ assert.equal(s.lastUserTurn,'user-first');assert.equal(s.previousUserTurn,'');
+ assert.equal(s.lastUserText,'Plain task');assert.equal(s.reply.userTurn,'user-first');
+ assert.equal(s.reply.text,'Plain answer');
+ const g=fixture('https://chatgpt.com/g/project-x/c/chat-2');
+ g.agentUser('Identical text without ID');g.change('AGENT_REPLY');
+ assert.equal(g.v2().lastUserTurn,'');assert.equal(g.v2().state,'UI_CHANGED');
+ assert.equal(g.v2().reply,null);
+});
+test('V2 observation distinguishes platform and busy states without writing',()=>{
+ const f=fixture('https://chatgpt.com/g/project-x/project');
+ assert.equal(f.v2().hasUser,false);
+ f.change('BUSY');assert.equal(f.v2().state,'BUSY');
+ f.change('ERROR');assert.equal(f.v2().state,'PLATFORM_BLOCKED');
 });

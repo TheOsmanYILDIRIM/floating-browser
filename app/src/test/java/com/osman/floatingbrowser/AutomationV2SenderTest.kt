@@ -192,4 +192,45 @@ class AutomationV2SenderTest {
         f.store.edit{it.copy(owner=V2Owner.LEGACY) to Unit}
         assertFalse(f.guards[1]())
     }
+    @Test fun firstTaskUsesFreshProjectAndBindsOnlyOnExactReceipt(){
+        val f=Fixture()
+        val project="https://chatgpt.com/g/project-x/project"
+        val rootUrl="https://chatgpt.com/g/project-x/c/root"
+        val root=V2Address("fresh",0,0,rootUrl)
+        f.store.addGroup(V2Group.create("fresh",project,rootUrl,f.now))
+        f.store.edit{s->V2Slots.assign(s,"fresh",1,"first task",f.now).first to Unit}
+        val a=V2Slots.address("fresh",f.store.read().slot("fresh",1)!!)
+        val sender=V2Sender(f.store,f.port,{f.now},0){_,m->m.payload+"\ncontext"}
+        sender.pump(a)
+        assertTrue(f.attempts.isEmpty())
+        f.probes[a]=V2Probe(V2PageState.READY,a.conversation,freshProject=project)
+        sender.pump(a)
+        val attempt=f.attempts.single()
+        assertEquals("first task\ncontext",attempt.message.sentText())
+        val url="https://chatgpt.com/g/project-x/c/created"
+        f.callbacks.single()(V2SendOutcome.Confirmed(V2Evidence(url,"","first-turn",attempt.message.sentText())))
+        val state=f.store.read()
+        assertEquals(url,state.slot("fresh",1)!!.conversation)
+        assertEquals(V2Delivery.CONFIRMED,state.messages.single().state)
+        assertEquals(url,state.messages.single().target.conversation)
+        assertEquals(state,V2Codec.decode(V2Codec.encode(state)))
+        assertEquals(root,state.messages.single().source)
+    }
+    @Test fun firstTaskWrongProjectNeverBindsOrRetries(){
+        val f=Fixture()
+        val project="https://chatgpt.com/g/project-x/project"
+        val rootUrl="https://chatgpt.com/g/project-x/c/root"
+        f.store.addGroup(V2Group.create("fresh",project,rootUrl,f.now))
+        f.store.edit{s->V2Slots.assign(s,"fresh",1,"first task",f.now).first to Unit}
+        val a=V2Slots.address("fresh",f.store.read().slot("fresh",1)!!)
+        f.probes[a]=V2Probe(V2PageState.READY,a.conversation,freshProject=project)
+        val sender=f.sender()
+        sender.pump(a)
+        f.callbacks.single()(V2SendOutcome.Confirmed(V2Evidence("https://chatgpt.com/g/other/c/chat","","turn","first task")))
+        assertEquals(a.conversation,f.store.read().slot("fresh",1)!!.conversation)
+        assertEquals(V2Delivery.UNCERTAIN,f.store.read().messages.single().state)
+        sender.pump(a)
+        assertEquals(1,f.attempts.size)
+    }
+
 }

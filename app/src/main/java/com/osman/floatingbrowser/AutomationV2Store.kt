@@ -37,8 +37,10 @@ internal data class V2Message(
     val id:String,val sequence:Long,val target:V2Address,val source:V2Address?,val kind:V2Kind,
     val payload:String,val state:V2Delivery=V2Delivery.QUEUED,val attempts:Int=0,
     val nextAt:Long=0,val attemptAt:Long=0,val baseline:String="",val evidence:String="",
-    val uncertainUntil:Long=0,val decisionRequired:Boolean=false,val issue:String=""
+    val uncertainUntil:Long=0,val decisionRequired:Boolean=false,val issue:String="",
+    val wireText:String=""
 ) {
+    fun sentText()=wireText.ifEmpty{payload}
     fun blocksLane()=state in setOf(V2Delivery.QUEUED,V2Delivery.SENDING,V2Delivery.UNCERTAIN) ||
         state==V2Delivery.FAILED && decisionRequired
 }
@@ -182,7 +184,7 @@ internal object V2Codec {
             .put("kind",m.kind.name).put("payload",m.payload).put("state",m.state.name)
             .put("attempts",m.attempts).put("nextAt",m.nextAt).put("attemptAt",m.attemptAt)
             .put("baseline",m.baseline).put("evidence",m.evidence).put("uncertainUntil",m.uncertainUntil)
-            .put("decisionRequired",m.decisionRequired).put("issue",m.issue)})).toString()
+            .put("decisionRequired",m.decisionRequired).put("issue",m.issue).put("wireText",m.wireText)})).toString()
     fun decode(raw:String):V2Snapshot {
         val o=JSONObject(raw)
         require(o.getInt("schema")==2)
@@ -192,7 +194,7 @@ internal object V2Codec {
             address(m.getJSONObject("target")),if(m.isNull("source"))null else address(m.getJSONObject("source")),
             V2Kind.valueOf(m.getString("kind")),m.getString("payload"),V2Delivery.valueOf(m.getString("state")),
             m.getInt("attempts"),m.getLong("nextAt"),m.getLong("attemptAt"),m.getString("baseline"),
-            m.getString("evidence"),m.getLong("uncertainUntil"),m.getBoolean("decisionRequired"),m.getString("issue"))}
+            m.getString("evidence"),m.getLong("uncertainUntil"),m.getBoolean("decisionRequired"),m.getString("issue"),m.optString("wireText"))}
         val s=V2Snapshot(o.getLong("revision"),V2Owner.valueOf(o.getString("owner")),o.getBoolean("enabled"),
             o.getBoolean("halted"),o.getLong("nextSequence"),o.getLong("nextSendAt"),groups,messages,
             list(o.getJSONArray("archive")){a->V2ArchivedTask(a.getString("group"),slot(a.getJSONObject("slot")))},
@@ -207,7 +209,7 @@ internal object V2Codec {
         require(s.processed.map{it.key}.distinct().size==s.processed.size)
         require(s.archive.map{Triple(it.group,it.slot.number,it.slot.epoch)}.distinct().size==s.archive.size)
         require(messages.map{it.id}.distinct().size==messages.size&&messages.map{it.sequence}.distinct().size==messages.size)
-        require(messages.all{it.sequence in 1 until s.nextSequence&&it.attempts in 0..3&&it.payload.isNotBlank()&&it.payload.length<=32000})
+        require(messages.all{it.sequence in 1 until s.nextSequence&&it.attempts in 0..3&&it.payload.isNotBlank()&&it.payload.length<=32000&&it.wireText.length<=32000})
         return s
     }
 }

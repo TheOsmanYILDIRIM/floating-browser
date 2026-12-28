@@ -1006,6 +1006,46 @@
    function latestUser(){return latestMessage("user");}
    const userText=e=>{const b=messageBody(e);return (b?.innerText||b?.textContent||"").trim();};
    const userId=e=>e?.getAttribute?.("data-message-id")||e?.id||"";
+   // V2 uses stable DOM turn IDs only. No text-hash fallback, no legacy
+   // capability string and no busy/empty-composer acceptance as delivery proof.
+   function v2TurnId(e){
+     if(!e)return "";
+     const inner=e.querySelector?.('[data-message-id]');
+     const turn=e.closest?.('[data-message-id],[data-turn-id]');
+     return String(e.getAttribute?.("data-message-id")||inner?.getAttribute?.("data-message-id")||
+       turn?.getAttribute?.("data-message-id")||e.getAttribute?.("data-turn-id")||
+       turn?.getAttribute?.("data-turn-id")||"").slice(0,128);
+   }
+   window.__floatingV2Snapshot=()=>{
+     if(!manualRoute(location.href))return null;
+     scan();
+     const users=new Map();
+     for(const selector of ['[data-message-author-role]','[data-message-role]','[data-testid="user-message"]',
+       'article[data-turn],section[data-turn]','[data-chatgpt-search-unit-key]','[data-testid^="conversation-turn-"]']){
+       for(const node of all(selector)){
+         if(role(node)!=="user")continue;
+         const id=v2TurnId(node);
+         if(id&&!users.has(id))users.set(id,node);
+       }
+     }
+     const current=latestUser(),id=v2TurnId(current);
+     const ordered=[...users.entries()].sort((a,b)=>a[1]===b[1]?0:
+       (a[1].compareDocumentPosition?.(b[1])&4)?-1:1);
+     const index=ordered.findIndex(x=>x[0]===id);
+     const text=userText(current),editor=composer(),fault=agentFault();
+     const phase=observed().state;
+     let state="READY";
+     if(typeof navigator!=="undefined"&&navigator.onLine===false)state="OFFLINE";
+     else if(fault||phase==="ACTION"||phase==="ERROR")state="PLATFORM_BLOCKED";
+     else if(phase==="BUSY"||busySeen)state="BUSY";
+     else if(!editor||phase!=="IDLE"||current&&!id)state="UI_CHANGED";
+     else if(draft(editor)||composerHasAttachment(editor))state="DRAFT";
+     const reply=window.__floatingReadReply("");
+     return {url:location.href,state,fault,hasUser:!!current,lastUserTurn:id,
+       previousUserTurn:index>0?ordered[index-1][0]:"",
+       lastUserText:text.slice(0,32000),userTextTruncated:text.length>32000,
+       reply:reply&&id?{text:reply.text,truncated:reply.truncated,userTurn:id,revision:reply.revision}:null};
+   };
    function manualReady(expectedUrl){
      return location.href===expectedUrl&&manualRoute(expectedUrl)&&observed().state==="IDLE"&&!busySeen;
    }

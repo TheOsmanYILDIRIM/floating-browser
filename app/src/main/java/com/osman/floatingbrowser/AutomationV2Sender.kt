@@ -1,7 +1,7 @@
 package com.osman.floatingbrowser
 
 internal enum class V2PageState { READY, BUSY, DRAFT, OFFLINE, PLATFORM_BLOCKED, UI_CHANGED, WRONG_CONVERSATION }
-internal data class V2Probe(val state:V2PageState,val conversation:String,val lastUserTurn:String="")
+internal data class V2Probe(val state:V2PageState,val conversation:String,val lastUserTurn:String="",val freshProject:String="")
 internal data class V2Evidence(val conversation:String,val previousUserTurn:String,val userTurn:String,val text:String)
 internal data class V2Attempt(val message:V2Message) {
     val id get()=message.id
@@ -25,7 +25,8 @@ internal interface V2BrowserPort {
     fun findEvidence(attempt:V2Attempt):V2Evidence?
 }
 internal class V2Sender(private val store:V2Store,private val browser:V2BrowserPort,
-    private val clock:()->Long,private val globalSpacingMs:Long=1500) {
+    private val clock:()->Long,private val globalSpacingMs:Long=1500,
+    private val render:(V2Snapshot,V2Message)->String={_,m->m.payload}) {
     init { require(globalSpacingMs>=0) }
     companion object {
         const val ATTEMPT_TIMEOUT=30_000L
@@ -34,8 +35,14 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
         const val TECHNICAL_WAIT=120_000L
     }
     private fun evidenceMatches(m:V2Message,e:V2Evidence)=
-        e.conversation==m.target.conversation&&e.previousUserTurn==m.baseline&&
-            e.userTurn.isNotBlank()&&e.userTurn!=m.baseline&&e.text==m.payload
+        e.previousUserTurn==m.baseline&&e.userTurn.isNotBlank()&&e.userTurn!=m.baseline&&e.text==m.sentText()
+    private fun confirm(s:V2Snapshot,m:V2Message,e:V2Evidence):V2Snapshot? {
+        if(!evidenceMatches(m,e)||!unusedEvidence(s,m,e))return null
+        val bound=if(V2Slots.isPending(m.target.conversation))V2Slots.bindFirstReceipt(s,m,e)?:return null
+            else if(e.conversation==m.target.conversation)s else return null
+        val current=bound.messages.first{it.id==m.id}
+        return bound.replace(current.copy(state=V2Delivery.CONFIRMED,evidence=e.userTurn,issue="",decisionRequired=false))
+    }
     private fun unusedEvidence(s:V2Snapshot,m:V2Message,e:V2Evidence)=
         s.messages.none{it.id!=m.id&&it.state==V2Delivery.CONFIRMED&&
             it.target.conversation==e.conversation&&it.evidence==e.userTurn}
@@ -67,12 +74,14 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
                 if(m==head)s.replace(head.copy(state=V2Delivery.CANCELLED,issue="stale or inactive task/route")) to Unit else s to Unit}
             return
         }
-        // Opening intent is queued before the physical tab is bound; it is never a browser route.
-        if(V2Slots.isPending(head.target.conversation))return
+        val pending=V2Slots.isPending(head.target.conversation)
         val probe=try{browser.probe(head.target)}catch(e:Exception){
             V2Probe(V2PageState.UI_CHANGED,"")
         }
-        if(probe.state!=V2PageState.READY||probe.conversation!=head.target.conversation){
+        val project=start.groups.firstOrNull{it.id==head.target.group}?.project
+        val routeReady=probe.conversation==head.target.conversation&&
+            (!pending||head.kind==V2Kind.ASSIGNMENT&&project!=null&&probe.freshProject==project&&probe.lastUserTurn.isEmpty())
+        if(probe.state!=V2PageState.READY||!routeReady){
             val reason=if(probe.state==V2PageState.READY)"WRONG_CONVERSATION" else probe.state.name
             store.edit{s->if(s.head(lane)==head&&s.maySend())s.replace(waiting(head,now,reason)) to Unit else s to Unit}
             return
@@ -81,8 +90,11 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
             val m=s.head(lane)
             if(m!=head||!s.maySend()||!s.eligible(head)||now<s.nextSendAt||now<head.nextAt||
                 s.messages.any{it.target.sameLane(lane)&&it.state==V2Delivery.SENDING})return@edit s to null
+            val wire=if(head.wireText.isNotEmpty())head.wireText else render(s,head).trim()
+            if(wire.isBlank()||wire.length>32000)return@edit s.replace(head.copy(state=V2Delivery.FAILED,
+                decisionRequired=true,issue="message/context length limit")) to null
             val next=head.copy(state=V2Delivery.SENDING,attempts=head.attempts+1,attemptAt=now,
-                baseline=probe.lastUserTurn,issue="",decisionRequired=false)
+                baseline=probe.lastUserTurn,issue="",decisionRequired=false,wireText=wire)
             s.replace(next).copy(nextSendAt=now+globalSpacingMs) to V2Attempt(next)
         }?:return
         // Intent is now committed. If the app dies before submit, recovery errs on the side of uncertainty.
@@ -103,10 +115,12 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
         store.edit{s->
             val m=s.messages.firstOrNull{it.id==a.id}
             if(m==null||m.attempts!=a.number||m.state!=V2Delivery.SENDING)return@edit s to Unit
+            if(outcome is V2SendOutcome.Confirmed){
+                val confirmed=confirm(s,m,outcome.evidence)
+                return@edit (confirmed?:s.replace(uncertain(m,now,"receipt mismatch"))) to Unit
+            }
             val next=when(outcome){
-                is V2SendOutcome.Confirmed->if(evidenceMatches(m,outcome.evidence)&&unusedEvidence(s,m,outcome.evidence))
-                    m.copy(state=V2Delivery.CONFIRMED,evidence=outcome.evidence.userTurn,issue="",decisionRequired=false)
-                    else uncertain(m,now,"receipt mismatch")
+                is V2SendOutcome.Confirmed->error("handled above")
                 is V2SendOutcome.Uncertain->uncertain(m,now,outcome.reason.take(160))
                 is V2SendOutcome.NotSent->when{
                     !s.eligible(m)->m.copy(state=V2Delivery.CANCELLED,issue="stale target; no send")
@@ -122,11 +136,10 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
         store.edit{s->
             val current=s.messages.firstOrNull{it.id==m.id}
             if(current!=m)return@edit s to Unit
-            val next=when{
-                e!=null&&evidenceMatches(m,e)&&unusedEvidence(s,m,e)->m.copy(state=V2Delivery.CONFIRMED,evidence=e.userTurn,issue="",decisionRequired=false)
-                now>=m.uncertainUntil->m.copy(state=V2Delivery.FAILED,issue="unresolved send; user decision required",decisionRequired=true)
-                else->m
-            }
+            val confirmed=e?.let{confirm(s,m,it)}
+            if(confirmed!=null)return@edit confirmed to Unit
+            val next=if(now>=m.uncertainUntil)m.copy(state=V2Delivery.FAILED,
+                issue="unresolved send; user decision required",decisionRequired=true)else m
             s.replace(next) to Unit
         }
     }
