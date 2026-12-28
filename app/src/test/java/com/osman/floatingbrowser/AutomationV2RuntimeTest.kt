@@ -74,9 +74,11 @@ class AutomationV2RuntimeTest {
         assertEquals(2,results.size)
         assertTrue(results.all{it.state==V2Delivery.CONFIRMED})
         assertEquals(2,root.texts.count{it.contains("tamamlandı")})
-        advance(12000);advance()
         assertTrue(root.texts.any{it.contains("Otomatik takip")})
         assertEquals(1,disk.state.loops.single().count)
+        advance(12000)
+        assertEquals(2,disk.state.loops.single().count)
+        assertEquals(2,root.texts.count{it.contains("Otomatik takip")})
         assertEquals(1,t1.sends);assertEquals(1,t2.sends)
     }
 }
