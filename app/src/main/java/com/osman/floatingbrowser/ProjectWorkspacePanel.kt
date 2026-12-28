@@ -75,7 +75,9 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
                 val tint=when{
                     m.mark==ProjectMark.ERROR||m.tab.isNotEmpty()&&t==null->Color(0xFFFF7585)
                     m.mark in setOf(ProjectMark.VERIFIED,ProjectMark.REPORTED)->Color(0xFF72E4CE)
-                    else->Color(0xFFFFC477)
+                    m.mark==ProjectMark.WORKING->Color(0xFF65ADFF)
+                    m.mark==ProjectMark.APPROVAL->Color(0xFFFFC477)
+                    else->Color(0xFF8996AA)
                 }
                 var flash by remember(m.alias){mutableStateOf(false)}
                 LaunchedEffect(m.mark,t==null){if(m.mark in setOf(ProjectMark.ERROR,ProjectMark.APPROVAL)||m.tab.isNotBlank()&&t==null){repeat(2){flash=true;delay(220);flash=false;delay(220)}}else flash=false}
@@ -106,7 +108,7 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
             }
             if(projectAllReported(board))Text("Bütün ajanlar sonuç bildirdi. GitHub doğrulaması bekleniyor.",color=Color(0xFF72E4CE))
             if(ProjectMessages.valid(board.link))OutlinedButton(onClick={onPrepare(root,rootUrl,ProjectMessages.review(board.link))}){Text("Orkestratöre değerlendirme hazırla")}
-            TextButton(enabled=board.review!=ProjectReview.SENDING&&board.members.none{it.dispatch==ProjectDispatch.SENDING||it.dispatch==ProjectDispatch.UNCERTAIN},onClick={if(nextRoundConfirm){save(board.copy(round=board.round+1,notified=false,review=ProjectReview.NONE,members=board.members.map{m->m.copy(mark=ProjectMark.WAITING,lastTurn=live.firstOrNull{it.id==m.tab&&it.url==m.url}?.turn.orEmpty(),dispatch=if(board.mode!=ProjectMode.MANUAL&&live.any{it.id==m.tab&&it.url==m.url})ProjectDispatch.QUEUED else ProjectDispatch.MANUAL)}));nextRoundConfirm=false}else nextRoundConfirm=true}){Text(if(nextRoundConfirm)"Yeni görevleri başlatmayı onayla" else "Yeni tur başlat")}
+            TextButton(enabled=board.review!=ProjectReview.SENDING&&board.members.none{it.dispatch==ProjectDispatch.SENDING||it.dispatch==ProjectDispatch.UNCERTAIN},onClick={if(nextRoundConfirm){save(board.copy(round=board.round+1,notified=false,review=ProjectReview.NONE,members=board.members.map{m->m.copy(mark=ProjectMark.WAITING,lastTurn=live.firstOrNull{it.id==m.tab&&it.url==m.url}?.turn.orEmpty(),dispatch=if(board.mode==ProjectMode.AUTO&&live.any{it.id==m.tab&&it.url==m.url})ProjectDispatch.QUEUED else ProjectDispatch.MANUAL)}));nextRoundConfirm=false}else nextRoundConfirm=true}){Text(if(nextRoundConfirm)"Yeni görevleri başlatmayı onayla" else "Yeni tur başlat")}
             TextButton(onClick={if(removeConfirm){ProjectTrackStore.remove(context,root);onChanged();removeConfirm=false}else removeConfirm=true}){Text(if(removeConfirm)"Takibi kaldırmayı onayla" else "Projeyi takipten çıkar")}
         }
         if(board!=null&&!board.safetyStopped){
