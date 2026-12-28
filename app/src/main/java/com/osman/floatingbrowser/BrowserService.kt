@@ -3661,7 +3661,29 @@ class BrowserService:Service() {
                     val group=teams[groupId]
                     val children=agentGroupMembers(groupId,BrowserState.sessions.toList())
                     val rootStage=windows[groupId]?.visualAgentStage(group)?:AgentVisualStage.IDLE
-                    if((children.isNotEmpty()||group?.workers?.any{!it.state.terminal()}==true||rootStage!=AgentVisualStage.IDLE)&&!nativeOpen&&!editing&&s.mode!=Mode.MINI){
+                    val tracked=ProjectTrackStore.boards[groupId]
+                    if(tracked!=null&&!nativeOpen&&!editing&&s.mode!=Mode.MINI){
+                        DisposableEffect(Unit){onDispose{agentStripBounds=null}}
+                        Row(Modifier.fillMaxWidth().onGloballyPositioned{agentStripBounds=it.boundsInRoot()}
+                            .horizontalScroll(rememberScrollState()).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically){
+                            TextButton(onClick={selectWindow(groupId)},contentPadding=PaddingValues(horizontal=6.dp)){
+                                Text((if(groupId==s.id)"● " else "")+"Orkestratör",fontSize=11.sp,color=Accent)
+                            }
+                            for(member in tracked.members){
+                                val tint=when{
+                                    tracked.safetyStopped||member.mark==ProjectMark.ERROR||member.dispatch==ProjectDispatch.UNCERTAIN->Color(0xFFFF7585)
+                                    member.mark in setOf(ProjectMark.REPORTED,ProjectMark.VERIFIED)->Color(0xFF72E4CE)
+                                    member.mark==ProjectMark.APPROVAL->Color(0xFFFFC477)
+                                    tracked.paused->Muted
+                                    member.mark==ProjectMark.WORKING->Color(0xFF65ADFF)
+                                    else->Muted
+                                }
+                                TextButton(enabled=windows.containsKey(member.tab),onClick={selectWindow(member.tab)},contentPadding=PaddingValues(horizontal=5.dp)){
+                                    Text((if(member.tab==s.id)"● " else "")+member.alias+" · "+member.mark.label,color=tint,fontSize=10.sp,maxLines=1)
+                                }
+                            }
+                        }
+                    }else if((children.isNotEmpty()||group?.workers?.any{!it.state.terminal()}==true||rootStage!=AgentVisualStage.IDLE)&&!nativeOpen&&!editing&&s.mode!=Mode.MINI){
                         DisposableEffect(Unit){onDispose{agentStripBounds=null}}
                         Row(Modifier.fillMaxWidth()
                             .onGloballyPositioned{agentStripBounds=it.boundsInRoot()}
