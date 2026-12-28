@@ -55,7 +55,7 @@ internal object RelayProtocol {
                 val (id,request)=to.destructured
                 val open=listOf("yeni sohbet aç ve şunu yapıştır: ","yeni sohbet aç, takip et ve şunu yapıştır: ").firstOrNull{request.startsWith(it)}
                 if(open!=null){
-                    val task=request.removePrefix(open);require(task.length in 1..500&&commands.isEmpty())
+                    val task=request.removePrefix(open);require(task.length in 1..500)
                     plans.put(JSONObject().put("id",id).put("role",id).put("task",task).put("ref","").put("allowLoop",open.contains("takip et")))
                     continue
                 }
@@ -79,7 +79,7 @@ internal object RelayProtocol {
                     request.startsWith("başlangıç düşünme düzeyini ayarla: ")->"reasoning" to request.removePrefix("başlangıç düşünme düzeyini ayarla: ")
                     else->null
                 }
-                if(option!=null){require(commands.isEmpty()&&planOptions.none{it.first==id&&it.second==option.first});planOptions.add(Triple(id,option.first,option.second));continue}
+                if(option!=null){require(planOptions.none{it.first==id&&it.second==option.first});planOptions.add(Triple(id,option.first,option.second));continue}
                 val kinds=mapOf("durumunu bana ilet." to "STATUS","son cevabını bana ilet." to "REPLY","hata kayıtlarını bana ilet." to "ERROR","gönderim kayıtlarını bana ilet." to "LOG","ekranını bana göster." to "SCREEN","taslağını bana ilet." to "DRAFT","bağlantı durumunu bana ilet." to "NETWORK","arayüz durumunu bana ilet." to "UI")
                 val kind=kinds[request]
                 val c=when{
@@ -128,6 +128,11 @@ internal object RelayProtocol {
         batch!=null&&batch.commands.any{AgentTeamProtocol.inventory(it)}&&
             batch.commands.none{it.op in setOf("PLAN","HELP","READY","DELETE")}&&
             (wake||fresh&&starting&&batch.loop?.startsWith("WAKE:")==true)
+    // A verified wake authorizes eligible operations individually. An ineligible
+    // sibling must not veto valid commands; each operation still passes handleTeam.
+    // Never authorize privileged setup/help/identity/deletion through a wake.
+    fun wakeBatchEligible(commands:List<AgentTeamProtocol.Command>,allows:(AgentTeamProtocol.Command)->Boolean):Boolean =
+        commands.isNotEmpty()&&commands.none{it.op in setOf("PLAN","DELETE","READY","HELP")}&&commands.any(allows)
     fun canonical(batch:Batch?,key:String,step:Int?):String?{
         val action=batch?.loop?:return null
         if(!key.matches(Regex("[a-f0-9]{32}")))return null
@@ -138,5 +143,5 @@ internal object RelayProtocol {
     fun loopHelp()=LOOP+" (10–3600 saniye) / Döngüyü tamamla. / Döngüyü durdur. / Yanıtımı bekle. Yalnız mevcut yetkili iş. Gerçek onayı atlama."
     fun workerHelp()="Sonucumu ana sohbete ilet: … / Ana sohbete beklediğimi söyle: … / Ana sohbete ilerleyemediğimi söyle: … / Ana sohbete şu bilgiyi ilet: … / Ana sohbete durduğumu söyle: … . Başka ajan veya alt sekme açma yetkin yok."
     fun rootHelp()="A1'e yeni sohbet aç ve şunu yapıştır: … / A2'ye yeni sohbet aç, takip et ve şunu yapıştır: … / A1'e şunu yapıştır: … / A1 ve A2 bitince cevaplarını bana ilet. / Ajanların durumunu bildir. / A1'in hata kayıtlarını bana ilet. / Tamamlanan sekmeleri kapat."
-    fun fullHelp(worker:Boolean,project:Boolean)=envelope()+"\n"+loopHelp()+if(!project)"" else if(worker)"\n"+workerHelp() else "\n"+rootHelp()+"\nA1'in durumunu bana ilet. / A1'in son cevabını bana ilet. / A1'in gönderim kayıtlarını bana ilet. / A1'in ekranını bana göster. / A1'in taslağını bana ilet. / A1'in bağlantı durumunu bana ilet. / A1'in arayüz durumunu bana ilet. / A1'in görevini durdur. / A1'in sekmesini kapat. / A1'e yeni sohbette devam ettir: … / A1'e yeniden bağlan: … / A1'in başlığını değiştir: … / A1'in düşünme düzeyini ayarla: high / Tüm cevapları bana ilet. / Tüm görevleri durdur. / Bütün görevler tamamlandı. Açılış isteklerini önce yaz. İsteğe bağlı: A1'in görev başlığını belirle: Araştırmacı / A1'in kaynağını belirle: https://github.com/owner/repo / A2'nin başlamasını geciktir: 30 saniye / A2'nin önce bitmesini beklediği ajanlar: A1 ve A3 / A1'in başlangıç düşünme düzeyini ayarla: high . Kalıcı silme yok. Gönderim başarı kanıtı değildir."
+    fun fullHelp(worker:Boolean,project:Boolean)=envelope()+"\n"+loopHelp()+if(!project)"" else if(worker)"\n"+workerHelp() else "\n"+rootHelp()+"\nA1'in durumunu bana ilet. / A1'in son cevabını bana ilet. / A1'in gönderim kayıtlarını bana ilet. / A1'in ekranını bana göster. / A1'in taslağını bana ilet. / A1'in bağlantı durumunu bana ilet. / A1'in arayüz durumunu bana ilet. / A1'in görevini durdur. / A1'in sekmesini kapat. / A1'e yeni sohbette devam ettir: … / A1'e yeniden bağlan: … / A1'in başlığını değiştir: … / A1'in düşünme düzeyini ayarla: high / Tüm cevapları bana ilet. / Tüm görevleri durdur. / Bütün görevler tamamlandı. Açılış istekleri ve seçenekleri diğer isteklerden önce işlenir. İsteğe bağlı: A1'in görev başlığını belirle: Araştırmacı / A1'in kaynağını belirle: https://github.com/owner/repo / A2'nin başlamasını geciktir: 30 saniye / A2'nin önce bitmesini beklediği ajanlar: A1 ve A3 / A1'in başlangıç düşünme düzeyini ayarla: high . Kalıcı silme yok. Gönderim başarı kanıtı değildir."
 }

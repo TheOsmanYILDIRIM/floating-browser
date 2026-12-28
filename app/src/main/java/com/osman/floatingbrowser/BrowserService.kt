@@ -1908,7 +1908,7 @@ class BrowserService:Service() {
                     val wakeProof=loopTeamWakeProof(loop,SystemClock.elapsedRealtime(),grantKey,reply,wakeStep)
                     val retainedInventory=liveTeam==null&&s.agentParent.isBlank()&&coordinatorScope(this,reply)!=null&&
                         RelayProtocol.retainedInventoryBatch(batch,completedReplyFreshGrant,wakeProof,!loopOwnsReply&&command!=null)
-                    val loopTeamGrant=liveTeam!=null&&teamCommands.isNotEmpty()&&teamCommands.all{it.op !in setOf("PLAN","DELETE","READY","HELP")&&liveTeam.allows(s.id,url,it)}&&loopTeamWakeProof(loop,SystemClock.elapsedRealtime(),grantKey,reply,wakeStep)
+                    val loopTeamGrant=liveTeam!=null&&wakeProof&&RelayProtocol.wakeBatchEligible(teamCommands){liveTeam.allows(s.id,url,it)}
                     val shortAuthorized=completedReplyFreshGrant||helpGrant||deliveredGrant||loopTeamGrant
                     val verifiedWorker=worker!=null&&teamStatusRepairAllowed(worker,lastTeamDeliveryHeader,observedHeader,url,grant,!commandLedger.canTry(turnKey,revision),pendingDelivery!=null)&&
                         reply.userMessageId.isNotBlank()&&!commandLedger.full()&&!SmartLoops.active(s.id)&&teamOnline&&teamFault().isBlank()

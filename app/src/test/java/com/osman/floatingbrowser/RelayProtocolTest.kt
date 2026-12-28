@@ -14,6 +14,44 @@ class RelayProtocolTest {
         val send=RelayProtocol.parse(frame("A1'e şunu yapıştır: Bir","A2'ye şunu yapıştır: İki"),false)!!
         assertEquals(listOf("A1","A2"),send.commands.map{AgentTeamProtocol.target(it)})
     }
+    @Test fun planAndOptionsAreIndependentOfOtherRequestPositions(){
+        val open1="A1'e yeni sohbet aç ve şunu yapıştır: Bir"
+        val open2="A2'ye yeni sohbet aç, takip et ve şunu yapıştır: İki"
+        val option="A2'nin önce bitmesini beklediği ajanlar: A1"
+        val wait="A1 ve A2 bitince cevaplarını bana ilet."
+        val inspect="Ajanların durumunu bildir."
+        val wake="60 saniye sonra bana tekrar yaz."
+        val expected=RelayProtocol.parse(frame(open1,open2,option,wait,inspect,wake),false)!!
+        for(requests in listOf(
+            arrayOf(wait,open1,inspect,option,open2,wake),
+            arrayOf(option,wake,open1,wait,open2,inspect),
+            arrayOf(open1,wait,open2,option,inspect,wake))){
+            val batch=RelayProtocol.parse(frame(*requests),false)!!
+            assertEquals(expected.commands.map{it.op},batch.commands.map{it.op})
+            assertEquals(AgentTeamProtocol.plan(expected.commands.first()),AgentTeamProtocol.plan(batch.commands.first()))
+            assertEquals(expected.loop,batch.loop)
+        }
+        assertNull(RelayProtocol.parse(frame(wait,option),false))
+        assertNull(RelayProtocol.parse(frame(wait,open1,open1),false))
+        assertNull(RelayProtocol.parse(frame(wait,open1,"A1'in önce bitmesini beklediği ajanlar: A1"),false))
+        assertNull(RelayProtocol.parse(frame(wait,open1),true))
+    }
+    @Test fun wakeBatchKeepsEligibleSiblingsWithoutGrantingSetupAuthority(){
+        val send="A1'e şunu yapıştır: Test"
+        val inspect="Ajanların durumunu bildir."
+        for(requests in listOf(arrayOf(send,inspect),arrayOf(inspect,send))){
+            val commands=RelayProtocol.parse(frame(*requests),false)!!.commands
+            assertTrue(RelayProtocol.wakeBatchEligible(commands){it.op=="INSPECT"})
+            assertFalse(RelayProtocol.wakeBatchEligible(commands){false})
+        }
+        val plan=RelayProtocol.parse(frame("A1'e yeni sohbet aç ve şunu yapıştır: Test",inspect),false)!!.commands
+        assertFalse(RelayProtocol.wakeBatchEligible(plan){true})
+        for(op in listOf("DELETE","READY","HELP")){
+            val commands=listOf(AgentTeamProtocol.Command(op,org.json.JSONObject()),
+                AgentTeamProtocol.Command("INSPECT",org.json.JSONObject()))
+            assertFalse(RelayProtocol.wakeBatchEligible(commands){true})
+        }
+    }
     @Test fun passiveInventoryAndLoopUseOneSendPath(){
         val batch=RelayProtocol.parse(frame("Ajanların durumunu bildir.","10 saniye sonra bana tekrar yaz."),false)!!
         assertTrue(RelayProtocol.retainedInventoryBatch(batch,true,false,true))
