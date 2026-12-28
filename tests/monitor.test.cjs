@@ -1494,3 +1494,11 @@ test("V2 preserves Markdown soft breaks and quote/code boundaries",()=>{
  assert.equal(w.__floatingV2Snapshot().reply,null);
  now=3600;assert.equal(w.__floatingV2Snapshot().reply.text,"~~~\nISTEKLER\n[LOOP 20]\nISTEKLER SONU\n~~~");
 });
+
+ test("Natural Loop fast response recovers only a fresh paired completed duration",()=>{
+ const f=fixture();f.agentUser("Loop kullanabilirsin.",{"data-message-id":"natural-user"});f.agentResponse("20 saniye sonra tekrar kontrol edelim.");f.change("AGENT_REPLY");assert.equal(f.readReply(),null);f.advance(1800);f.tick();const r=f.readReply();assert.equal(r.freshLoopTurn,true);assert.equal(r.loopPermission,"allow");assert.equal(r.userMessageId,"natural-user");assert.equal(f.readReply().revision,r.revision);
+ });
+ test("Natural Loop has no grant from unrelated prose or legacy protocol",()=>{
+ const f=fixture();f.agentUser("Sohbet",{"data-message-id":"ordinary"});f.agentResponse("20 saniye sonra tekrar kontrol edelim.");f.change("AGENT_REPLY");f.advance(1800);f.tick();assert.equal(f.readReply().loopPermission,"");
+ const g=fixture();g.agentUser("Loop kullanabilirsin.",{"data-message-id":"old-envelope"});g.agentResponse("ISTEKLER\n[LOOP 20]\nISTEKLER SONU");g.change("AGENT_REPLY");g.advance(1800);g.tick();assert.equal(g.readReply(),null);
+ });
