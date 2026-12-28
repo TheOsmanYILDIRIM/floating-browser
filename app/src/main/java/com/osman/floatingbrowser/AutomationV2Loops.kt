@@ -112,14 +112,15 @@ internal object V2Loops {
 }
 
 /** Dispatcher composes pure reducers. No engine invokes the other engine. */
-internal class V2RuntimeCore(private val store:V2Store,private val clock:()->Long) {
+internal class V2RuntimeCore(private val store:V2Store,private val clock:()->Long,
+    private val readReducer:((V2Snapshot,V2Address,V2Command,Long)->Pair<V2Snapshot,V2CommandReceipt>)?=null) {
     fun onReply(turn:V2AssistantTurn):List<V2CommandReceipt>{
         val now=clock()
         return store.process(turn,{s,source,c->
             when(c.op){
                 in V2Agents.operations->V2Agents.reduce(s,source,c,now)
                 in V2Loops.operations->V2Loops.reduce(s,source,c,now)
-                else->s to V2CommandReceipt(c.line,false,"read adapter not connected")
+                else->readReducer?.invoke(s,source,c,now)?: (s to V2CommandReceipt(c.line,false,"read adapter not connected"))
             }
         },{s,t->V2Loops.onReply(s,t,now)})
     }

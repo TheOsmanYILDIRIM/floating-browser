@@ -30,6 +30,7 @@ internal interface V2WebSurface {
     val canWrite:Boolean
     /** Reuses the existing composer verification. Must invoke guard before insertion and click. */
     fun send(url:String,text:String,guard:()->Boolean,done:(Boolean)->Unit)
+    fun readHistory(url:String,count:Int,done:(V2History?)->Unit){done(null)}
 }
 
 /** A failed/late WebView callback is not proof that a message was never sent. */
@@ -58,6 +59,13 @@ internal class V2WebPort(private val store:V2Store,private val surface:(String)-
         if(!destination(target,o.url))return V2Probe(V2PageState.WRONG_CONVERSATION,o.url)
         if(!w.canWrite)return V2Probe(V2PageState.DRAFT,target.conversation)
         if(o.state!=V2PageState.READY)return V2Probe(o.state,target.conversation)
+        // Consume the preceding completed answer before another automated send.
+        // Otherwise two queued reports can hide the first answer from the reducer.
+        val s=store.read()
+        val v=s.slot(target.group,target.slot)
+        if(v?.baselineSet==true&&o.lastUserTurn.isNotEmpty()&&o.lastUserTurn!=v.baselineUser&&
+            s.processed.none{it.key.source==target&&it.userTurnId==o.lastUserTurn})
+            return V2Probe(V2PageState.BUSY,target.conversation)
         if(o.hasUser&&o.lastUserTurn.isEmpty())return V2Probe(V2PageState.UI_CHANGED,target.conversation)
         if(V2Slots.isPending(target.conversation)){
             if(o.hasUser)return V2Probe(V2PageState.WRONG_CONVERSATION,o.url)

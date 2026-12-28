@@ -57,7 +57,8 @@ internal data class V2Snapshot(
     val halted:Boolean=false,val nextSequence:Long=1,val nextSendAt:Long=0,
     val groups:List<V2Group> = emptyList(),val messages:List<V2Message> = emptyList(),
     val archive:List<V2ArchivedTask> = emptyList(),val processed:List<V2ProcessedTurn> = emptyList(),
-    val loops:List<V2Loop> = emptyList()
+    val loops:List<V2Loop> = emptyList(),val readTabs:List<V2ReadTab> = emptyList(),
+    val reads:List<V2ReadRequest> = emptyList()
 ) {
     fun slot(group:String,number:Int)=groups.firstOrNull{it.id==group}?.slots?.getOrNull(number)
     fun withSlot(group:String,slot:V2Slot)=copy(groups=groups.map{g->if(g.id==group)
@@ -147,6 +148,9 @@ internal class V2Store(private val persistence:V2Persistence) {
                 receipt
             }
         }
+        val updatedSlot=next.slot(turn.key.source.group,turn.key.source.slot)
+        if(updatedSlot!=null&&next.current(turn.key.source))
+            next=next.withSlot(turn.key.source.group,updatedSlot.copy(lastReply=turn.text.takeLast(4000)))
         val finished=completed(next,turn)
         require(finished.revision==s.revision)
         finished.copy(processed=finished.processed+V2ProcessedTurn(turn.key,receipts,turn.userTurnId)) to receipts
@@ -179,6 +183,11 @@ internal object V2Codec {
         .put("processed",array(s.processed.map{p->JSONObject().put("source",address(p.key.source))
             .put("number",p.key.number).put("userTurnId",p.userTurnId).put("receipts",array(p.receipts.map{v->JSONObject().put("line",v.line)
                 .put("accepted",v.accepted).put("detail",v.detail)}))}))
+        .put("readTabs",array(s.readTabs.map{v->JSONObject().put("group",v.group).put("number",v.number)
+            .put("windowId",v.windowId).put("url",v.url)}))
+        .put("reads",array(s.reads.map{v->JSONObject().put("id",v.id).put("source",address(v.source))
+            .put("windowId",v.windowId).put("url",v.url).put("number",v.number).put("count",v.count)
+            .put("requestedAt",v.requestedAt).put("result",v.result?:JSONObject.NULL)}))
         .put("loops",array(s.loops.map{v->JSONObject().put("address",address(v.address))
             .put("seconds",v.seconds).put("startedAt",v.startedAt).put("dueAt",v.dueAt)
             .put("count",v.count).put("status",v.status.name).put("pendingId",v.pendingId)
@@ -206,9 +215,16 @@ internal object V2Codec {
                 list(p.getJSONArray("receipts")){v->V2CommandReceipt(v.getInt("line"),v.getBoolean("accepted"),v.getString("detail"))},p.optString("userTurnId"))},
             list(o.optJSONArray("loops")?:JSONArray()){v->V2Loop(address(v.getJSONObject("address")),v.getInt("seconds"),
                 v.getLong("startedAt"),v.getLong("dueAt"),v.getInt("count"),V2LoopStatus.valueOf(v.getString("status")),
-                v.getString("pendingId"),v.getBoolean("pendingCounted"),v.getString("issue"))})
+                v.getString("pendingId"),v.getBoolean("pendingCounted"),v.getString("issue"))},
+            list(o.optJSONArray("readTabs")?:JSONArray()){v->V2ReadTab(v.getString("group"),v.getInt("number"),v.getString("windowId"),v.getString("url"))},
+            list(o.optJSONArray("reads")?:JSONArray()){v->V2ReadRequest(v.getString("id"),address(v.getJSONObject("source")),
+                v.getString("windowId"),v.getString("url"),v.getInt("number"),v.getInt("count"),v.getLong("requestedAt"),
+                if(v.isNull("result"))null else v.getString("result"))})
         require(s.revision>=0&&s.nextSequence>0&&s.nextSendAt>=0)
         require(groups.map{it.id}.distinct().size==groups.size)
+        require(s.readTabs.map{it.group to it.number}.distinct().size==s.readTabs.size)
+        require(s.readTabs.all{it.number>=4})
+        require(s.reads.map{it.id}.distinct().size==s.reads.size)
         require(s.loops.map{it.address.group to it.address.slot}.distinct().size==s.loops.size)
         require(s.processed.map{it.key}.distinct().size==s.processed.size)
         require(s.archive.map{Triple(it.group,it.slot.number,it.slot.epoch)}.distinct().size==s.archive.size)

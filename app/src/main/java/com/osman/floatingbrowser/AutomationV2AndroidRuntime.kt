@@ -10,9 +10,12 @@ internal class V2AndroidRuntime(
     private val open:(String,String,String,Int)->Boolean,
     private val close:(String,String)->Boolean,
     private val notice:(String)->Unit,
-    private val render:(V2Snapshot,V2Message)->String
+    private val render:(V2Snapshot,V2Message)->String,
+    private val catalog:()->List<V2LiveReadTab> = {emptyList()}
 ) {
-    private val core=V2RuntimeCore(store,clock)
+    private var readCatalog:List<V2LiveReadTab> = emptyList()
+    private val core=V2RuntimeCore(store,clock){s,a,c,now->V2Reads.reduce(s,a,c,now,readCatalog)}
+    private val reading=mutableMapOf<String,Long>()
     private val sender=V2Sender(store,V2WebPort(store,surface,clock),clock,render=render)
     private val reported=mutableSetOf<String>()
     fun snapshot()=store.read()
@@ -84,17 +87,45 @@ internal class V2AndroidRuntime(
                 val w=surface(v.windowId)?:continue
                 val o=w.observation?.takeIf{it.url==w.url&&clock()-it.observedAt in 0..V2WebPort.MAX_OBSERVATION_AGE}?:continue
                 val t=V2WindowBinding.reply(snapshot(),a,o)?:continue
+                readCatalog=catalog()
                 val receipts=core.onReply(t)
                 for(rc in receipts.filter{!it.accepted})warn("reply:"+g.id+":"+v.number+":"+t.key.number+":"+rc.line,
                     "V2 A"+v.number+": "+rc.detail)
             }
         }
+        run("Okuma"){if(snapshot().maySend())driveReads()}
         run("Durum"){
             for(m in snapshot().messages){
                 if(m.decisionRequired||m.state==V2Delivery.QUEUED&&m.issue.isNotBlank())
                     warn("message:"+m.id+":"+m.state+":"+m.issue,"V2 "+m.target.slot+": "+m.issue.ifBlank{m.state.name})
             }
         }
+    }
+    private fun driveReads(){
+        val now=clock()
+        for(q in snapshot().reads){
+            if(q.result!=null)continue
+            if(now-q.requestedAt>=V2Reads.READ_TIMEOUT){
+                reading.remove(q.id)
+                store.edit{s->V2Reads.complete(s,q.id,"Okuma zaman aşımı; hedef değiştirilmedi.") to Unit}
+                continue
+            }
+            if(reading.containsKey(q.id))continue
+            val w=surface(q.windowId)
+            if(w==null||!AgentProject.sameConversation(w.url,q.url)){
+                store.edit{s->V2Reads.complete(s,q.id,"Sohbet kapalı veya adres değişti; okunamadı.") to Unit}
+                continue
+            }
+            reading[q.id]=now
+            w.readHistory(q.url,q.count){history->
+                reading.remove(q.id)
+                val still=surface(q.windowId)?.url?.let{AgentProject.sameConversation(it,q.url)}==true
+                val result=if(still&&history!=null&&AgentProject.sameConversation(history.url,q.url))
+                    V2Reads.format(history,q.count) else "Güncel sohbet okunamadı; hedef değiştirilmedi."
+                store.edit{s->V2Reads.complete(s,q.id,result) to Unit}
+            }
+        }
+        store.edit{s->V2Reads.deliver(s,now) to Unit}
     }
     private fun warn(key:String,text:String){if(reported.add(key))notice(text)}
     private fun driveWindows(){

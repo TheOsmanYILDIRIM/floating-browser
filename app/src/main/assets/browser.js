@@ -1046,6 +1046,26 @@
        lastUserText:text.slice(0,32000),userTextTruncated:text.length>32000,
        reply:reply&&id?{text:reply.text,truncated:reply.truncated,userTurn:id,revision:reply.revision}:null};
    };
+   // Pull-only history for an explicit same-project read request. No scroll,
+   // navigation, click, composer access or message sending.
+   window.__floatingV2History=(expectedUrl,count)=>{
+     if(location.href!==expectedUrl||!/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(expectedUrl))||
+        !Number.isInteger(count)||count<1||count>50)return null;
+     const turns=new Map();
+     for(const sel of ['[data-message-author-role]','[data-message-role]','[data-testid="user-message"]',
+       '[data-testid="assistant-message"]','article[data-turn],section[data-turn]','[data-chatgpt-search-unit-key]','[data-testid^="conversation-turn-"]']){
+       for(const node of all(sel)){
+         const r=role(node),id=v2TurnId(node);
+         if(!id||!["user","assistant"].includes(r)||turns.has(r+":"+id))continue;
+         turns.set(r+":"+id,node);
+       }
+     }
+     const ordered=[...turns.values()].sort((a,b)=>a===b?0:(a.compareDocumentPosition?.(b)&4)?-1:1);
+     const running=observed().state==="BUSY"||busySeen;
+     return {url:location.href,running,turns:ordered.slice(-count).map(n=>({
+       role:role(n),text:(role(n)==="user"?userText(n):replyText(n)).slice(-2000)
+     }))};
+   };
    function manualReady(expectedUrl){
      return location.href===expectedUrl&&manualRoute(expectedUrl)&&observed().state==="IDLE"&&!busySeen;
    }

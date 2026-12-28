@@ -117,7 +117,8 @@ class BrowserService:Service() {
                 ::v2Notice,
                 {state,m->val url=if(V2Slots.isPending(m.target.conversation))
                     state.groups.first{it.id==m.target.group}.project else m.target.conversation
-                    PromptHooks.plan(url,"\n\n"+V2Agents.context(state,m.target)).apply(m.payload)})
+                    PromptHooks.plan(url,"\n\n"+V2Agents.context(state,m.target)).apply(m.payload)},
+                {windows.values.map{w->V2LiveReadTab(w.s.id,w.s.url,w.s.agentParent.isBlank())}})
             SmartLoops.setV2Owner(store.read().owner==V2Owner.V2)
             runtime.recover()
             v2Runtime=runtime
@@ -1840,6 +1841,18 @@ class BrowserService:Service() {
             override val observation get()=v2Observation
             override val canWrite get()=attached&&!rendererUnresponsive&&!quickSending&&!nativeSending&&
                 !nativeOpen&&nativeDraft.text.isBlank()&&!historyBusy&&s.phase!=Phase.ACTION
+            override fun readHistory(url:String,count:Int,done:(V2History?)->Unit){
+                val v=web;val epoch=pageEpoch
+                if(!attached||rendererUnresponsive||!AgentProject.sameConversation(url,v.url.orEmpty())){
+                    done(null);return
+                }
+                val expected=v.url.orEmpty()
+                v.evaluateJavascript("typeof window.__floatingV2History==='function'?window.__floatingV2History("+
+                    JSONObject.quote(expected)+","+count.coerceIn(1,50)+"):null"){raw->
+                    if(!attached||web!==v||pageEpoch!=epoch||v.url!=expected)done(null)
+                    else done(runCatching{V2History.decode(raw?:"null")}.getOrNull())
+                }
+            }
             override fun send(url:String,text:String,guard:()->Boolean,done:(Boolean)->Unit){
                 if(!canWrite||!guard()){done(false);return}
                 sendPreparedMessage(url,text,null,{!shuttingDown&&SmartLoops.v2OwnsAutomation&&guard()}){error->done(error.isEmpty())}
