@@ -1802,6 +1802,7 @@ class BrowserService:Service() {
                         settled=true
                         if(state==OutboxState.CONFIRMED||state==OutboxState.UNCERTAIN){
                             teamMail.removeAll(selected.toSet())
+                            if(inventory!=null&&retainedWakeInventory==inventory)retainedWakeInventory=null
                             teamCounts[live.root]=(teamCounts[live.root]?:0)+1
                             if(completion)markCompletion(live.root,live.deadline,state)
                             if(state==OutboxState.UNCERTAIN)Toast.makeText(this@BrowserService,"Döngüyle iletilen ajan bilgileri teyit edilemedi; otomatik tekrar yok.",Toast.LENGTH_LONG).show()
@@ -1929,7 +1930,7 @@ class BrowserService:Service() {
                             else{
                                 if(retainedInventory&&loop!=null){
                                     val project=coordinatorScope(this,reply)!!
-                                    val value=coordinatorInventory(this,project)
+                                    val value=cleanTeamText(coordinatorInventory(this,project))
                                     commandLedger.accept(turnKey)
                                     if(batch?.loop?.startsWith("WAKE:")==true){
                                         retainedWakeInventory=loop.token to value
@@ -2037,8 +2038,8 @@ class BrowserService:Service() {
         }
         internal fun sendStandaloneTeamReceipt(reply:CompletedReply,message:String,help:Boolean=false,wakeRun:LoopRun?=null,wakeStep:Int=-1):Boolean{
             val key=agentCapabilityKey
-            // Fresh user grant only: an automated result never grants another
-            // standalone receipt. No team is created and no limit is reset.
+            // Fresh user grant, or one verified current wake's read-only inventory.
+            // A receipt grants no further command; no team is resumed or budget reset.
             fun wakeReceiptAllowed()=wakeRun!=null&&!help&&wakeStep==wakeRun.count&&
                 SmartLoops.visibleRun(s)?.let{it.token==wakeRun.token&&it.count==wakeStep&&it.url==reply.url&&
                     it.status in setOf(LoopStatus.STOPPED,LoopStatus.DONE)&&SystemClock.elapsedRealtime()<it.deadline}==true
