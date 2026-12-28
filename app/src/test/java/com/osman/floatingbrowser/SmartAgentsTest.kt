@@ -180,6 +180,24 @@ class SmartAgentsTest {
         assertTrue(teamRouteAllowsSend(t,"root",root+"?x=1",false))
         assertFalse(teamRouteAllowsSend(t,"root",root+"-other",false))
     }
+    @Test fun transientBlockCanAcceptOnlyBoundLateDoneAndDoesNotReleaseDependenciesEarly(){
+        val root="https://chatgpt.com/g/g-p-test/c/root"
+        val url="https://chatgpt.com/g/g-p-test/c/child"
+        val w=AgentWorker(AgentAssignment("A1","Work","x","",emptySet()),"child",AgentWork.WORKING,boundUrl=url)
+        val next=AgentWorker(AgentAssignment("A2","Next","y","",setOf("A1")))
+        val t=AgentTeam("root",root,AgentProject.fromChat(root)!!,1000,listOf(w,next))
+        val done=parse("DONE","""{"note":"verified"}""")!!
+        val transient=reduceWorkerState(w,AgentWork.BLOCKED,"temporary",1,AgentBlockKind.TRANSIENT)
+        val blocked=t.replace(transient)
+        assertTrue(blocked.allows("child",url,done))
+        assertFalse(blocked.allows("child",url+"2",done))
+        assertFalse(teamRouteAllowsSend(blocked,"child",url,false))
+        assertEquals("A1",blockedDependency(blocked,next)?.assignment?.id)
+        assertTrue(blocked.ready(2).isEmpty())
+        assertFalse(t.replace(transient.copy(blockKind=AgentBlockKind.USER_OR_PLATFORM)).allows("child",url,done))
+        assertFalse(t.replace(transient.copy(blockKind=AgentBlockKind.EXPLICIT)).allows("child",url,done))
+        assertEquals(listOf("A2"),t.replace(reduceWorkerState(transient,AgentWork.DONE,"verified",2)).ready(3).map{it.assignment.id})
+    }
     @Test fun blockedAndMissingStatusKeepTaskUnfinishedAndBound(){
         val project="https://chatgpt.com/g/g-p-test/project"
         val url=project.removeSuffix("/project")+"/c/worker"

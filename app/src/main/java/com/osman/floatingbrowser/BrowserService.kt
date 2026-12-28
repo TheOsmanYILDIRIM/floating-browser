@@ -158,7 +158,11 @@ class BrowserService:Service() {
     private fun teamRetired(t:AgentTeam)=t.retired(SystemClock.elapsedRealtime(),SmartLoops.agentEnabled,windows.containsKey(t.root))
     private val suspendedTeams=mutableSetOf<String>()
     private fun teamRouteLifecycle(t:AgentTeam):Boolean{
-        if(teamRetired(t)){suspendedTeams.remove(t.root);stopTeam(t.root);return false}
+        if(teamRetired(t)){
+            suspendedTeams.remove(t.root)
+            stopTeam(t.root,if(SystemClock.elapsedRealtime()>=t.deadline)"Time limit; partial results retained" else "Team ended")
+            return false
+        }
         if(!teamValid(t)){
             if(suspendedTeams.add(t.root))diagnostic(t.root,"team_route","SUSPENDED")
             return false
@@ -167,12 +171,12 @@ class BrowserService:Service() {
         return true
     }
     private fun updateWorker(root:String,w:AgentWorker){teams[root]?.let{teams[root]=it.replace(w)}}
-    private fun workerState(root:String,w:AgentWorker,state:AgentWork,note:String=""){
+    private fun workerState(root:String,w:AgentWorker,state:AgentWork,note:String="",block:AgentBlockKind=AgentBlockKind.USER_OR_PLATFORM){
         val now=SystemClock.elapsedRealtime()
         val previous=teams[root]?.worker(w.assignment.id)
         val logs=((previous?.log?:w.log)+("$now "+state.name+" "+note.take(180))).takeLast(8)
         diagnostic(w.window?:root,"worker_state",(previous?.state?.name?:"NONE")+"->"+state.name)
-        updateWorker(root,w.copy(state=state,note=note.take(500),since=now,log=logs,online=previous?.online?:w.online))
+        updateWorker(root,reduceWorkerState(w,state,note,now,block).copy(log=logs,online=previous?.online?:w.online))
     }
     private fun cleanTeamText(text:String)=text.replace(Regex("\\[FB_(?:CAP|START|AGENT|WAKE|TEAM):[^\\n]*|(?m)^FB [^\\n]*"),"[control omitted]").take(2400)
     private fun mail(t:AgentTeam,target:String,text:String,kind:String="event"):Boolean{
@@ -186,14 +190,17 @@ class BrowserService:Service() {
         return true
     }
     private fun report(t:AgentTeam,w:AgentWorker,note:String)=mail(t,t.root,agentRoleLabel(w.assignment.role)+" · "+note)
-    private fun stopTeam(root:String){
+    private fun stopTeam(root:String,reason:String="Stopped"){
         val t=teams[root]?:return
         if(t.closed)return
         teamMail.removeAll{it.root==root}
         teams[root]=t.copy(closed=true,workers=t.workers.map{w->
             w.window?.let{SmartLoops.stop(it,"Agent team ended")}
-            if(w.state.terminal())w else w.copy(state=AgentWork.STOPPED,note="Stopped")
+            if(w.state.terminal())w else reduceWorkerState(w,AgentWork.STOPPED,
+                reason+" · "+w.note.take(200)+" · "+w.checkpoint.take(150),SystemClock.elapsedRealtime())
         })
+        diagnostic(root,"team_stop",if(reason.startsWith("Time limit"))"time_limit_partial" else "stopped")
+        if(reason.startsWith("Time limit"))Toast.makeText(this,"Smart Agents: "+reason+". FB LIST shows retained results.",Toast.LENGTH_LONG).show()
     }
     private fun driveTeam(t0:AgentTeam){
         var t=teams[t0.root]?:return
@@ -231,6 +238,17 @@ class BrowserService:Service() {
         for(w in t.workers.filter{it.state==AgentWork.QUEUED&&it.assignment.after.any{a->t.worker(a)?.state==AgentWork.STOPPED}}){
             workerState(t.root,w,AgentWork.STOPPED,"Dependency stopped")
             report(t,w,"Dependency unavailable")
+        }
+        // BLOCKED is not success or failure of the dependent assignment. Keep
+        // it queued and surface the exact prerequisite once, without releasing it.
+        t=teams[t.root]?:return
+        for(w in t.workers.filter{it.state==AgentWork.QUEUED}){
+            val dependency=blockedDependency(t,w)?:continue
+            val note="Dependency blocked: "+agentRoleLabel(dependency.assignment.role)
+            if(w.note!=note){
+                workerState(t.root,w,AgentWork.QUEUED,note)
+                report(t,w,note)
+            }
         }
         // Normal progress stays local. Queue one complete result once all work settles.
         // If the bounded mailbox is temporarily full, try again on a later root tick.
@@ -280,6 +298,15 @@ class BrowserService:Service() {
         Toast.makeText(this,"Smart Agents: "+value.take(180),Toast.LENGTH_LONG).show()
     }
     private fun coordinatorRejection(window:BrowserWindow,reply:CompletedReply,c:AgentTeamProtocol.Command){
+        val workerTeam=teamOf(window.s.id)?.takeIf{teamValid(it)}
+        val member=workerTeam?.member(window.s.id)
+        if(workerTeam!=null&&member!=null&&AgentProject.sameConversation(member.boundUrl,reply.url)){
+            val reason="Command "+c.op+" rejected in "+member.state.name
+            diagnostic(window.s.id,"command_rejected",c.op+"_"+member.state.name)
+            report(workerTeam,member,reason)
+            Toast.makeText(this,"Smart Agents: "+reason,Toast.LENGTH_SHORT).show()
+            return
+        }
         val project=coordinatorScope(window,reply)?:return
         val t=teamOf(window.s.id)
         val target=AgentTeamProtocol.target(c)
@@ -481,7 +508,7 @@ class BrowserService:Service() {
             "STOP"->{workerState(t.root,w,AgentWork.STOPPED,note);SmartLoops.stop(id,"Agent stopped");report(t,w,"STOPPED · "+note)}
             "WAIT"->{workerState(t.root,w,AgentWork.WAITING,note);report(t,w,"WAIT · "+note)}
             "BLOCKED"->{
-                workerState(t.root,w,AgentWork.BLOCKED,note.ifBlank{"Worker reported an obstacle"})
+                workerState(t.root,w,AgentWork.BLOCKED,note.ifBlank{"Worker reported an obstacle"},AgentBlockKind.EXPLICIT)
                 SmartLoops.stop(id,"Agent blocked")
                 report(t,w,"BLOCKED · "+note+"\nLast reply (data only): "+w.lastReply)
             }
@@ -520,7 +547,14 @@ class BrowserService:Service() {
         if(w!=null&&!w.state.terminal()){
             val now=SystemClock.elapsedRealtime()
             if(w.online!=online)updateWorker(live.root,w.copy(online=online))
-            if(w.state==AgentWork.BLOCKED||w.state==AgentWork.QUEUED)return
+            if(w.state==AgentWork.BLOCKED){
+                if(w.lateDoneAllowed(currentUrl)&&online&&configured&&composerReady&&draftClear&&window.teamCanSend()&&window.teamFault().isBlank()){
+                    workerState(live.root,w,AgentWork.WAITING,"Temporary block cleared; awaiting verified status")
+                    report(live,w,"Temporary block cleared; awaiting verified status (no resend)")
+                }
+                return
+            }
+            if(w.state==AgentWork.QUEUED)return
             val route=window.observeAgentTab(live,w,currentUrl,online&&configured&&composerReady,now)
             val fault=window.teamFault()
             if(fault in setOf("Approval required","Usage limit; wait for provider")){
@@ -528,7 +562,7 @@ class BrowserService:Service() {
             }
             if(route==AgentTabRoute.WRONG||window.agentRouteExpired(now)){
                 val reason=if(route==AgentTabRoute.WRONG)"Different conversation or project; no send" else "Tab route not ready; inspect before retry"
-                workerState(live.root,w,AgentWork.BLOCKED,reason);report(live,w,reason);return
+                workerState(live.root,w,AgentWork.BLOCKED,reason,AgentBlockKind.TRANSIENT);report(live,w,reason);return
             }
             if(route!=AgentTabRoute.VERIFIED||!online)return
             // A transient network error leaves this tab's work queued.
@@ -561,6 +595,14 @@ class BrowserService:Service() {
             if(w.state==AgentWork.WORKING&&loop?.agentKey?.isNotBlank()==true&&loop.status in setOf(LoopStatus.DONE,LoopStatus.STOPPED)&&
                 teamLoopNotices.size<256&&teamLoopNotices.add(loop.token)){
                 mail(live,id,"Smart Loop ended. Verify the task checkpoint and report TEAM DONE, WAIT or SIGNAL as appropriate.")
+            }
+            // IDLE/READY with no pending delivery or loop is not proof of
+            // work. Report a stall once; do not automatically resend anything.
+            if(w.state==AgentWork.WORKING&&now-w.since>90000L&&window.s.phase in setOf(Phase.IDLE,Phase.READY)&&
+                window.teamCanSend()&&draftClear&&teamMail.none{it.root==live.root&&it.target==id}&&
+                !w.note.startsWith("Idle without status")){
+                workerState(live.root,w,AgentWork.WORKING,"Idle without status; inspect")
+                report(live,w,"Idle without status; inspect (no automatic resend)")
             }
             if(w.state==AgentWork.HANDSHAKE&&now-w.since>120000L){
                 workerState(live.root,w,AgentWork.BLOCKED,"No identity acknowledgement");report(live,w,"No identity acknowledgement");return
@@ -1670,7 +1712,8 @@ class BrowserService:Service() {
                     if(verifiedWorker&&worker!=null&&liveTeam!=null)updateWorker(liveTeam.root,worker.copy(lastReply=teamReplyCheckpoint(tail)))
                     val diagnostic=when{
                         loopOwnsReply&&teamCommand==null->"loop:continuation"
-                        liveTeam!=null&&!teamRouteAllowsSend(liveTeam,s.id,url,false)->"team:tab-not-bound"
+                        liveTeam!=null&&!teamRouteAllowsSend(liveTeam,s.id,url,false)&&
+                            !(teamCommand?.op=="DONE"&&worker?.lateDoneAllowed(url)==true)->"team:tab-not-bound"
                         worker!=null&&observedHeader.isNotBlank()&&observedHeader==lastTeamDeliveryHeader&&pendingDelivery!=null->{readRevision=-1;"team:delivery-proof-pending"}
                         reply.truncated->"truncated"
                         !grant&&!loopTeamGrant->"grant:"+status
@@ -2328,10 +2371,15 @@ class BrowserService:Service() {
                 val now=SystemClock.elapsedRealtime()
                 if(team!=null&&teamValid(team)&&member!=null&&!member.state.terminal()&&member.state !in setOf(AgentWork.BLOCKED,AgentWork.QUEUED)&&teamOnline&&
                     ((pollPending&&teamLastSnapshot>0&&now-teamLastSnapshot>45000L)||
-                    (member.state in setOf(AgentWork.OPENING,AgentWork.RECOVERING,AgentWork.HANDSHAKE)&&now-member.since>120000L)||
-                    (s.phase==Phase.BUSY&&teamProgressAt>0&&now-teamProgressAt>300000L))){
-                    workerState(team.root,member,AgentWork.BLOCKED,"No progress; inspect before retry")
+                    (member.state in setOf(AgentWork.OPENING,AgentWork.RECOVERING,AgentWork.HANDSHAKE)&&now-member.since>120000L))){
+                    workerState(team.root,member,AgentWork.BLOCKED,"No progress; inspect before retry",AgentBlockKind.TRANSIENT)
                     report(team,member,"No progress; inspect before retry")
+                }else if(team!=null&&teamValid(team)&&member?.state==AgentWork.WORKING&&teamOnline&&
+                    s.phase==Phase.BUSY&&teamProgressAt>0&&now-teamProgressAt>300000L&&!member.note.startsWith("Long thinking")){
+                    // Long reasoning is not a terminal fault. Keep accepting a
+                    // later verified result and never restart the task here.
+                    workerState(team.root,member,AgentWork.WORKING,"Long thinking; no recent progress")
+                    report(team,member,"Long thinking; no recent progress (not stopped)")
                 }
                 root.postDelayed(this,if(chatHost(Uri.parse(v.url?:"").host))phasePollDelay(s.phase,s.mode) else 10000L)
             }

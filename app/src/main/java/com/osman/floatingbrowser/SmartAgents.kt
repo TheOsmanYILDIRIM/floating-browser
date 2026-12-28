@@ -47,6 +47,7 @@ internal object AgentProject {
 internal data class AgentAssignment(val id:String,val role:String,val task:String,val ref:String,val after:Set<String>,val delaySeconds:Int=0,val reasoning:String="inherit")
 internal val agentReasoningLevels=setOf("inherit","instant","medium","high","extra_high")
 internal enum class AgentWork { QUEUED, OPENING, HANDSHAKE, WORKING, WAITING, RECOVERING, BLOCKED, DONE, STOPPED }
+internal enum class AgentBlockKind { NONE, TRANSIENT, USER_OR_PLATFORM, EXPLICIT }
 internal fun AgentWork.terminal()=this==AgentWork.DONE||this==AgentWork.STOPPED
 // Display only: these stages do not change the protocol, send gates or timers.
 internal enum class AgentVisualStage(val trLabel:String,val enLabel:String,val moving:Boolean=false){
@@ -97,7 +98,12 @@ internal fun agentVisualStage(phase:Phase,work:AgentWork?=null,groupWork:AgentWo
 internal fun confirmedWakeState(state:AgentWork,confirmed:Boolean)=
     if(confirmed&&state==AgentWork.WAITING)AgentWork.WORKING else state
 internal data class AgentWorker(val assignment:AgentAssignment,val window:String?=null,val state:AgentWork=AgentWork.QUEUED,
-    val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true,val log:List<String> = emptyList(),val fresh:Boolean=false,val bootRetries:Int=0,val boundUrl:String="",val repairCount:Int=0,val lastReply:String="",val reasoningNotice:Boolean=false,val ownedUrl:String="")
+    val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true,val log:List<String> = emptyList(),val fresh:Boolean=false,val bootRetries:Int=0,val boundUrl:String="",val repairCount:Int=0,val lastReply:String="",val reasoningNotice:Boolean=false,val ownedUrl:String="",val blockKind:AgentBlockKind=AgentBlockKind.NONE)
+internal fun AgentWorker.lateDoneAllowed(url:String)=state==AgentWork.BLOCKED&&blockKind==AgentBlockKind.TRANSIENT&&
+    boundUrl.isNotBlank()&&AgentProject.sameConversation(boundUrl,url)
+internal fun reduceWorkerState(w:AgentWorker,state:AgentWork,note:String,now:Long,block:AgentBlockKind=AgentBlockKind.USER_OR_PLATFORM)=
+    w.copy(state=state,note=note.take(500),since=now,blockKind=if(state==AgentWork.BLOCKED)block else AgentBlockKind.NONE)
+internal fun blockedDependency(team:AgentTeam,w:AgentWorker)=w.assignment.after.mapNotNull{team.worker(it)}.firstOrNull{it.state==AgentWork.BLOCKED}
 internal data class AgentTeam(val root:String,val rootUrl:String,val project:String,val deadline:Long,val workers:List<AgentWorker>,val closed:Boolean=false,val completionQueued:Boolean=false,val startedAt:Long=0L){
     fun worker(id:String)=workers.firstOrNull{it.assignment.id==id}
     fun member(window:String)=workers.firstOrNull{it.window==window}
@@ -171,7 +177,8 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
         return when(c.op){
             "READY"->target==null&&w.state==AgentWork.HANDSHAKE&&!AgentProject.sameConversation(w.oldUrl,url)
             "STOP"->target==null&&w.state!=AgentWork.QUEUED
-            "DONE","WAIT","BLOCKED"->target==null&&w.state in setOf(AgentWork.WORKING,AgentWork.WAITING)
+            "DONE"->target==null&&(w.state in setOf(AgentWork.WORKING,AgentWork.WAITING)||w.lateDoneAllowed(url))
+            "WAIT","BLOCKED"->target==null&&w.state in setOf(AgentWork.WORKING,AgentWork.WAITING)
             "SIGNAL"->w.state in setOf(AgentWork.WORKING,AgentWork.WAITING)&&
                 (target==null||target.window!=sender&&target.state in setOf(AgentWork.WORKING,AgentWork.WAITING))
             else->false
