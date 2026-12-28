@@ -1251,7 +1251,7 @@ class BrowserService:Service() {
         private var agentScanSettling by mutableStateOf(false)
         private var agentReplyReading by mutableStateOf(false)
         private var agentSendFailed by mutableStateOf(false)
-        var completedReply:CompletedReply?=null
+        var completedReply:CompletedReply? by mutableStateOf(null)
             private set
         private var readRevision=-1
         private var readUrl=""
@@ -3761,6 +3761,7 @@ class BrowserService:Service() {
                 BrowserMenuSection.REOPEN->tr("WebView'i yeniden aç","Reopen WebView")
                 BrowserMenuSection.V2->"Eski otomasyon kayıtları"
                 BrowserMenuSection.PROJECT->tr("Proje takibi","Project tracking")
+                BrowserMenuSection.LOOP_APPROVAL->"Tek seferlik Loop"
             }
             BoxWithConstraints(Modifier.fillMaxSize()){
                 val maxMenuHeight=BrowserMenuLayout.height(maxHeight.value.toInt()).dp
@@ -3800,11 +3801,7 @@ class BrowserService:Service() {
                                 }
                                 BrowserMenuSection.CHAT->{
                                     MenuRow(tr("Proje takibi","Project tracking"),onClick={menuSection=BrowserMenuSection.PROJECT},arrow=true)
-                                    if(proposal!=null)MenuRow("$proposal sn · Tek seferlik Loop başlat",enabled=!SmartLoops.v2Blocks(s.id)&&!SmartLoops.blocksManual(s.id),onClick={
-                                        val r=completedReply
-                                        if(r!=null&&s.phase==Phase.READY&&web.url==r.url&&SmartLoops.startApprovedOnce(s,r)){close();Toast.makeText(this@BrowserService,"Zamanlayıcı başlatıldı.",Toast.LENGTH_SHORT).show()}
-                                        else Toast.makeText(this@BrowserService,"Loop başlatılamadı; sohbet ve mevcut çalışmayı kontrol et.",Toast.LENGTH_SHORT).show()
-                                    },detail="Onaylarsan zamanlayıcı bir otomatik bildirim gönderir.")
+                                    if(NativeChatInput.allowed(s.url))MenuRow("Tek seferlik Loop · Onayla",onClick={menuSection=BrowserMenuSection.LOOP_APPROVAL},arrow=true,detail=proposal?.let{"Önerilen süre: $it saniye"}?:"Süreyi seç ve başlat")
                                     if(AgentProject.fromChat(s.url)!=null)MenuRow("Eski otomasyon kayıtları",
                                         onClick={v2SkipConfirm="";menuSection=BrowserMenuSection.V2},detail=tr("Deneysel motor · durum ve kontrol","Experimental engine · status and control"),arrow=true)
                                     MenuRow(tr("Prompt ve Hook araçları","Prompt and hook tools"),onClick={openPromptHooks()},arrow=true,detail=PromptHooks.displayName(s.url))
@@ -3812,6 +3809,26 @@ class BrowserService:Service() {
                                     MenuRow(tr("Tanıla","Diagnostics"),onClick={close();exportGroupDiagnostics(this@BrowserWindow)},detail=tr("Downloads · tek JSON · sohbet metni ve oturum bilgileri hariç","Downloads · single JSON · excludes chat text and credentials"))
                                     MenuRow(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),onClick={close();nativeEnabled=!nativeEnabled;closeNativeComposer()})
                                     if(contextTransfer.available(SystemClock.elapsedRealtime())!=null)MenuRow(tr("Bağlamı yapıştır","Paste context"),onClick={close();pasteChatContext()})
+                                }
+                                BrowserMenuSection.LOOP_APPROVAL->{
+                                    var input by remember(s.id,proposal){mutableStateOf((proposal?:60).toString())}
+                                    val seconds=input.toIntOrNull()?.takeIf{it in 10..3600}
+                                    val r=completedReply
+                                    val ready=r!=null&&!r.truncated&&r.url==s.url&&r.url==web.url&&r.revision==teamObservedRevision&&r.userMessageId.isNotBlank()&&s.phase==Phase.READY&&!AutomationSafetyStop.detected(r.text)
+                                    val active=loop?.let{it.pending||it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)||it.expectedUserTurn==r?.userMessageId}==true
+                                    val blocked=SmartLoops.v2Blocks(s.id)
+                                    Text(proposal?.let{"Sohbet önerisi: $it saniye."}?:"Otomatik süre önerisi algılanmadı. Süreyi kendin seçebilirsin.",color=Color.LightGray,fontSize=12.sp)
+                                    OutlinedTextField(value=input,onValueChange={input=it.filter(Char::isDigit).take(4)},label={Text("Saniye (10–3600)")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                                    Text("Süre dolunca mevcut sohbete bir otomatik zamanlayıcı bildirimi gönderilir.",color=Muted,fontSize=12.sp)
+                                    if(!ready)Text("Tamamlanan cevap henüz doğrulanmadı.",color=Color(0xFFFFC477),fontSize=12.sp)
+                                    if(active||blocked)Text("Mevcut döngü veya eski gönderim kaydını kontrol et.",color=Color(0xFFFFC477),fontSize=12.sp)
+                                    if(!ready)TextButton(onClick={if(s.phase==Phase.READY&&teamObservedRevision>0){readRevision=-1;readCompletedReply(teamObservedRevision,s.url)}}){Text("Son cevabı yeniden oku")}
+                                    OutlinedButton(enabled=ready&&!active&&!blocked&&seconds!=null,onClick={
+                                        val reply=completedReply
+                                        if(reply!=null&&seconds!=null&&s.phase==Phase.READY&&web.url==reply.url&&reply.revision==teamObservedRevision&&SmartLoops.startApprovedOnce(s,reply,seconds)){
+                                            close();Toast.makeText(this@BrowserService,"$seconds saniyelik Loop başlatıldı.",Toast.LENGTH_SHORT).show()
+                                        }else Toast.makeText(this@BrowserService,"Loop başlatılamadı; sohbeti kontrol et.",Toast.LENGTH_SHORT).show()
+                                    }){Text("Onayla ve başlat")}
                                 }
                                 BrowserMenuSection.PROJECT->{
                                     val projectRoot=ProjectTrackStore.rootFor(s.id)?:s.agentParent.ifBlank{s.id}
@@ -4039,7 +4056,7 @@ class BrowserService:Service() {
 internal enum class ChromeAction(val label:String){
     BACK("Geri"),SESSIONS("Oturum"),MINIMIZE("Küçült"),EXPAND("Büyüt"),FLOAT("Yüzen"),WRITE("Yaz"),TASK("Görev"),MENU("Menü")
 }
-internal enum class BrowserMenuSection{MAIN,CHAT,PAGE,WORKSPACE,REOPEN,V2,PROJECT}
+internal enum class BrowserMenuSection{MAIN,CHAT,PAGE,WORKSPACE,REOPEN,V2,PROJECT,LOOP_APPROVAL}
 internal object BrowserMenuLayout{
     fun width(windowDp:Int)=(windowDp-12).coerceIn(1,300)
     fun height(windowDp:Int)=(windowDp-12).coerceIn(1,390)

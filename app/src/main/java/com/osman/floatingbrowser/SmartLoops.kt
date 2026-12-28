@@ -354,8 +354,8 @@ internal object SmartLoops{
         agentRunChanged?.invoke(session.id)
         return AgentLoopProtocol.compactSetupPrompt(key,maxRuns,spec.maxDuration)
     }
-    fun startApprovedOnce(session:Session,reply:CompletedReply):Boolean{
-        val seconds=NaturalLoopProposal.seconds(reply.text)?:return false
+    fun startApprovedOnce(session:Session,reply:CompletedReply,seconds:Int=NaturalLoopProposal.seconds(reply.text)?:0):Boolean{
+        if(seconds !in 10..3600||AutomationSafetyStop.detected(reply.text))return false
         if(v2Blocks(session.id)||reply.truncated||reply.url!=session.url||reply.userMessageId.isBlank()||recentChatKey(session.url)==null||runs[session.id]?.let{it.pending||it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)||it.expectedUserTurn==reply.userMessageId}==true)return false
         val now=SystemClock.elapsedRealtime();val delay=seconds*1000L
         val spec=LoopSpec("Zamanlı kontrol",NaturalLoopProposal.MESSAGE,LoopTrigger.once,delay,"",delay+60000L,1)
