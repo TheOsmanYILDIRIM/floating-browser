@@ -1096,6 +1096,7 @@ class BrowserService:Service() {
             var confirmedAt=0L
             var probeEpoch=-1L
             var lastStatus="START"
+            var composerWaitAt=0L
             var listStage=if(c.op=="DELETE")"BEFORE" else ""
             var listEpoch=pageEpoch
             var listAt=SystemClock.elapsedRealtime()
@@ -1106,6 +1107,7 @@ class BrowserService:Service() {
             fun finish(value:String){
                 if(finished)return
                 finished=true;historyBusy=false
+                diagnostic(s.id,"history_finish",value)
                 historyProbeUrl="";historyProbeHttpStatus=0
                 if(c.op=="DELETE"&&value !in setOf("DELETED","HISTORY_REMOVED","NOT_SAFE")&&(confirmed||value in setOf("RESULT_UNVERIFIED_NO_RETRY","TIMEOUT_NO_RETRY")))historyUncertainUrl=w.boundUrl
                 // Bounded diagnostics disclose only stages, never other chats or text.
@@ -1148,7 +1150,9 @@ class BrowserService:Service() {
                         if(!valid()){finish(if(confirmed)"RESULT_UNVERIFIED_NO_RETRY" else "NOT_SAFE");return@evaluateJavascript}
                         val status=runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull().orEmpty()
                         val stamp=SystemClock.elapsedRealtime()
-                        lastStatus=when{status.startsWith("BASELINE:")->"BASELINE";status in setOf("HISTORY_REMOVED","PRESENT","UNSAFE","WAITING")->status;else->"LIST_WAITING"}
+                        val nextStatus=when{status.startsWith("BASELINE:")->"BASELINE";status in setOf("HISTORY_REMOVED","PRESENT","UNSAFE","WAITING")->status;else->"LIST_WAITING"}
+                        if(nextStatus!=lastStatus)diagnostic(s.id,"history_list",nextStatus)
+                        lastStatus=nextStatus
                         if(status=="UNSAFE"){finish(if(confirmed)"RESULT_UNVERIFIED_NO_RETRY" else "NOT_SAFE");return@evaluateJavascript}
                         if(listStage=="BEFORE"){
                             if(status.startsWith("BASELINE:")&&status.length<2000){
@@ -1157,6 +1161,7 @@ class BrowserService:Service() {
                             }else{candidate="";candidateAt=0L}
                             if(baseline.isNotBlank()||stamp-listAt>=8500L){
                                 listStage="RETURN";listEpoch=pageEpoch;listAt=stamp;candidate="";candidateAt=0L
+                                diagnostic(s.id,"history_stage","RETURN")
                                 v.loadUrl(url)
                             }
                         }else if(listStage=="AFTER"){
@@ -1189,7 +1194,9 @@ class BrowserService:Service() {
                 v.evaluateJavascript(js){raw->
                     if(finished)return@evaluateJavascript
                     val status=runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull()?:"UNAVAILABLE"
+                    if(status!=lastStatus)diagnostic(s.id,"history_step",status)
                     lastStatus=status
+                    if(status!="WAITING_HISTORY_COMPOSER")composerWaitAt=0L
                     if(status=="COMMITTED"){confirmed=true;confirmedAt=SystemClock.elapsedRealtime()}
                     if(readOnly&&probeEpoch>=0&&baseline.isNotBlank()&&status=="WAITING"&&AgentProject.deleteLanding(t.project,v.url.orEmpty())){
                         val now=SystemClock.elapsedRealtime()
@@ -1200,6 +1207,12 @@ class BrowserService:Service() {
                         }
                     }else probeLandingAt=0L
                     when(status){
+                        "WAITING_HISTORY_COMPOSER"->{
+                            val now=SystemClock.elapsedRealtime()
+                            if(composerWaitAt==0L)composerWaitAt=now
+                            if(now-composerWaitAt>=12000L)finish("UNSAFE_HISTORY_COMPOSER")
+                            else root.postDelayed({step()},350L)
+                        }
                         "OPENED","WAITING","EDITED","COMMITTED"->root.postDelayed({step()},if(confirmed&&c.op=="DELETE")150L else 600L)
                         "MISSING"->finish(if(readOnly&&probeEpoch>=0&&pageEpoch>probeEpoch&&valid())"DELETED" else "RESULT_UNVERIFIED_NO_RETRY")
                         "PRESENT"->finish("RESULT_UNVERIFIED_NO_RETRY")
@@ -1209,8 +1222,17 @@ class BrowserService:Service() {
                     }
                 }
             }
+            diagnostic(s.id,"history_start",c.op)
+            // Before leaving the conversation for the read-only baseline,
+            // prove the current draft is empty. No navigation on uncertainty.
             if(listStage=="BEFORE"){
-                v.loadUrl(t.project);root.postDelayed({step()},350L)
+                val initialEpoch=pageEpoch
+                v.evaluateJavascript("window.__floatingAgentDraftClear?window.__floatingAgentDraftClear():false"){raw->
+                    if(finished)return@evaluateJavascript
+                    if(!valid()||pageEpoch!=initialEpoch||v.url!=url||raw!="true"){finish("NOT_SAFE");return@evaluateJavascript}
+                    diagnostic(s.id,"history_stage","BEFORE")
+                    v.loadUrl(t.project);root.postDelayed({step()},350L)
+                }
             }else step()
         }
         internal fun checkCompletedClose(t:AgentTeam,w:AgentWorker,done:(Boolean)->Unit){

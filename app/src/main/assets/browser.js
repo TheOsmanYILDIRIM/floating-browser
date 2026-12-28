@@ -546,8 +546,19 @@
      if(here!==expected)return "UNSAFE_HISTORY_ROUTE";
      if(!["IDLE","UNKNOWN"].includes(observed().state))return "UNSAFE_HISTORY_PHASE";
      if(agentFault())return "UNSAFE_HISTORY_FAULT";
-     if(!composer())return "UNSAFE_HISTORY_COMPOSER";
-     if(!agentDraftClear())return "UNSAFE_HISTORY_DRAFT";
+     if(!composer()){
+       // Loading after the read-only history baseline is asynchronous.
+       // No mutation occurs until the exact conversation has an empty editor.
+       if(!h||h.token!==token)return "WAITING_HISTORY_COMPOSER";
+       // Our own verified menu/modal can hide or disable an existing editor.
+       // Read only that editor, never waive draft/attachment proof.
+       if(op!=="DELETE"||h.expected!==expected||h.op!==op||
+          !["sidebar","menu","dialog"].includes(h.stage))return "UNSAFE_HISTORY_COMPOSER";
+       const editors=[...new Set(Array.from(document.querySelectorAll('#prompt-textarea,form[data-chatgpt-composer] [contenteditable="true"],textarea[name="prompt"],form [contenteditable="true"][role="textbox"]')))];
+       if(editors.length!==1)return "WAITING_HISTORY_COMPOSER";
+       const editor=editors[0],area=editor.closest?.('form')||editor.closest?.('[data-testid="composer"]')||document;
+       if(draft(editor)||area.querySelector?.('[data-testid="attachment-preview"],[data-testid="file-preview"],[data-testid="upload-preview"],[data-testid="file-attachment"],[data-testid="remove-attachment"],input[type="file"][value]:not([value=""])'))return "UNSAFE_HISTORY_DRAFT";
+     }else if(!agentDraftClear())return "UNSAFE_HISTORY_DRAFT";
      // On narrow mobile layouts, the actual conversation title is itself
      // the menu opener. The exact current URL is already independently bound
      // and ownership-checked by native code; never navigate to another chat.

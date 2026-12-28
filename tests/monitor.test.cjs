@@ -1031,7 +1031,7 @@ test("history operations refuse missing bound row and never click unrelated UI",
  assert.equal(del(),"HISTORY_ROW_UNAVAILABLE");
  rows=[unrelated];assert.equal(del(),"HISTORY_ROW_UNAVAILABLE");assert.equal(clicks,0);
  loc.href=unrelated.href;assert.equal(del(),"UNSAFE_HISTORY_ROUTE");assert.equal(clicks,0);
- loc.href=url;editor.disabled=true;assert.equal(del(),"UNSAFE_HISTORY_COMPOSER");assert.equal(clicks,0);
+ loc.href=url;editor.disabled=true;assert.equal(del(),"WAITING_HISTORY_COMPOSER");assert.equal(clicks,0);
  editor.disabled=false;editor.innerText="user draft";assert.equal(del(),"UNSAFE_HISTORY_DRAFT");assert.equal(clicks,0);
  editor.innerText="";assert.equal(w.__floatingAgentHistory(url,project,"DELETE","",""),"UNSAFE_HISTORY_ARGUMENTS");assert.equal(clicks,0);
 });
@@ -1039,8 +1039,8 @@ test("history operations refuse missing bound row and never click unrelated UI",
 test("history delete verifies exact target, explicit dialog and fresh provider success",()=>{
  const url="https://chatgpt.com/g/g-p-test/c/worker",project="https://chatgpt.com/g/g-p-test/project";
  const loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"},w={};w.top=w;
- let open=false,dialogOpen=false,removed=false,notice=false,wrong=false,clicks=0;
- const visible=()=>[{}],editor={getClientRects:visible,innerText:"",getAttribute:()=>null,closest:()=>({querySelector:()=>null})};
+ let open=false,dialogOpen=false,removed=false,notice=false,wrong=false,clicks=0,loading=true;
+ const visible=()=>[{}],editor={getClientRects:()=>open||dialogOpen?[]:visible(),innerText:"",getAttribute:()=>null,closest:()=>({querySelector:()=>null})};
  const list={getClientRects:visible,isConnected:true};
  const trigger={getClientRects:visible,getAttribute:k=>k==="aria-expanded"?String(open):null,click(){open=true}};
  const row={querySelectorAll:s=>s==='a[href]'?[link]:[trigger]};
@@ -1054,7 +1054,7 @@ test("history delete verifies exact target, explicit dialog and fresh provider s
  const toast={getClientRects:visible,innerText:"Conversation deleted"};
  const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
    if(s.includes("stop-button"))return [];
-   if(s.includes("prompt-textarea"))return [editor];
+   if(s.includes("prompt-textarea"))return loading?[]:[editor];
    if(s.startsWith("nav a[href]"))return removed?[rootLink]:[link,rootLink];
    if(s==='[role="menu"]')return open?[menu]:[];
    if(s==='[role="dialog"]')return dialogOpen?[dialog]:[];
@@ -1064,7 +1064,9 @@ test("history delete verifies exact target, explicit dialog and fresh provider s
  }};
  vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{}});
  const del=()=>w.__floatingAgentHistory(url,project,"DELETE","","one");
+ assert.equal(del(),"WAITING_HISTORY_COMPOSER");assert.equal(clicks,0);loading=false;
  assert.equal(del(),"OPENED");assert.equal(del(),"OPENED");
+ editor.innerText="unsent";assert.equal(del(),"UNSAFE_HISTORY_DRAFT");assert.equal(clicks,0);editor.innerText="";
  wrong=true;assert.equal(del(),"DELETE_CONFIRMATION_UNVERIFIED");assert.equal(clicks,0);
  wrong=false;assert.equal(del(),"COMMITTED");assert.equal(clicks,1);
  assert.equal(del(),"WAITING");notice=true;assert.equal(del(),"DELETED");assert.equal(clicks,1);
