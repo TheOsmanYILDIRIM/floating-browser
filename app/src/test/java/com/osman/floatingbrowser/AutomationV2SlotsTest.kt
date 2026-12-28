@@ -86,7 +86,7 @@ class AutomationV2SlotsTest {
             }
         })
         var reductions=0
-        val apply:(V2Snapshot,V2Address,V2Command)->Pair<V2Snapshot,V2CommandReceipt>={s,_,cmd->
+        val apply:(V2Snapshot,V2Address,V2Command)->Pair<V2Snapshot,V2CommandReceipt> = {s,_,cmd->
             reductions++;s to V2CommandReceipt(cmd.line,true,"ok")
         }
         val text="ISTEKLER\n[LOOP 30]\nISTEKLER SONU"
