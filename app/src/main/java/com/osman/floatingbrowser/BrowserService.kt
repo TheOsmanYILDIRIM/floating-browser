@@ -125,7 +125,7 @@ class BrowserService:Service() {
                         runCatching{
                             val uri=androidx.core.content.FileProvider.getUriForFile(this,packageName+".uploads",file)
                             val intent=Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM,uri)
-                                .setClipData(ClipData.newRawUri("Floating Browser diagnostics",uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                .apply{clipData=ClipData.newRawUri("Floating Browser diagnostics",uri);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)}
                             startActivity(Intent.createChooser(intent,tr("Tanılama paketini paylaş","Share diagnostic package")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         }.onFailure{Toast.makeText(this,tr("Paket hazır, paylaşım açılamadı","Package created; sharing unavailable"),Toast.LENGTH_LONG).show()}
                     }.onFailure{Toast.makeText(this,tr("Tanılama paketi oluşturulamadı","Could not create diagnostic package"),Toast.LENGTH_LONG).show()}
