@@ -72,8 +72,9 @@ class AutomationV2RuntimeTest {
         assertEquals(V2TaskState.DONE,disk.state.groups.single().slots[2].state)
         val results=disk.state.messages.filter{it.kind==V2Kind.RESULT}
         assertEquals(2,results.size)
-        assertTrue(results.all{it.state==V2Delivery.CONFIRMED})
-        assertEquals(2,root.texts.count{it.contains("tamamlandı")})
+        assertTrue("result delivery states: "+results.map{it.state to it.issue},results.all{it.state==V2Delivery.CONFIRMED})
+        assertEquals("both exact result messages must reach root in sequence",
+            results.sortedBy{it.sequence}.map{it.sentText()},root.texts.filter{it.contains("tamamlandı")})
         assertTrue(root.texts.any{it.contains("Otomatik takip")})
         assertEquals(1,disk.state.loops.single().count)
         advance(12000)

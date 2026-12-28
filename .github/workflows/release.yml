@@ -43,6 +43,14 @@ jobs:
         env:
           FB_V2_TEST: ${{ github.ref == 'refs/heads/automation-v2' && '1' || '0' }}
         run: APP_VERSION_CODE="$GITHUB_RUN_NUMBER" gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease
+      - name: Preserve unit test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-unit-test-results
+          path: app/build/test-results/testReleaseUnitTest/
+          if-no-files-found: warn
+          retention-days: 7
       - name: Verify unsigned input
         run: |
           set -euo pipefail
