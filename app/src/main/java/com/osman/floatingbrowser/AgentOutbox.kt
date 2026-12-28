@@ -70,3 +70,15 @@ internal fun commandDecisionLabel(code:String):String{
     }
     return status+":"+code
 }
+
+/** Number of whole messages that fit in one relay payload, without truncation. */
+internal fun relayBatchCount(texts:List<String>,maxChars:Int=2400):Int{
+    var used=0
+    var count=0
+    for(text in texts){
+        val next=used+text.length+if(count==0)0 else 2
+        if(next>maxChars)break
+        used=next;count++
+    }
+    return count.coerceAtLeast(if(texts.isEmpty())0 else 1)
+}

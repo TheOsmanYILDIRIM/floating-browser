@@ -142,7 +142,8 @@ class BrowserService:Service() {
         }
     }
     private val teams=mutableStateMapOf<String,AgentTeam>()
-    private data class TeamMail(val root:String,val target:String,val text:String,val retries:Int=0,val kind:String="event")
+    private data class TeamMail(val root:String,val target:String,val text:String,val retries:Int=0,val kind:String="event",val at:Long=SystemClock.elapsedRealtime(),val warned:Boolean=false)
+    private val relayWatchNotices=mutableMapOf<String,String>()
     private val teamMail=mutableStateListOf<TeamMail>()
     private val teamCounts=mutableMapOf<String,Int>()
     private val agentOutbox=AgentOutbox(changed={persistAgentRuntime()})
@@ -222,13 +223,45 @@ class BrowserService:Service() {
         if(!teamValid(t)||!teamBudgetAllows(teamCounts[t.root]?:0,completion)){diagnostic(target,"queue_rejected","team_or_budget");return false}
         if(target!=t.root&&t.member(target)?.state?.terminal()!=false){diagnostic(target,"queue_rejected","target_unavailable");return false}
         val item=TeamMail(t.root,target,cleanTeamText(text),kind=kind)
-        if(item in teamMail)return true
+        if(teamMail.any{it.root==item.root&&it.target==item.target&&it.text==item.text&&it.kind==item.kind})return true
         if(!teamQueueAllows(teamMail.count{it.root==t.root},completion)){diagnostic(target,"queue_rejected","full");return false}
         if(kind=="assignment")teamMail.add(0,item) else teamMail.add(item)
         diagnostic(target,"queued",kind)
         return true
     }
     private fun report(t:AgentTeam,w:AgentWorker,note:String)=mail(t,t.root,w.assignment.id+": "+note)
+    private fun relayWarning(t:AgentTeam,w:AgentWorker,note:String){
+        val message=w.assignment.id+": "+note
+        if(!mail(t,t.root,message,kind="urgent")){
+            diagnostic(t.root,"relay_warning","queue_unavailable")
+            Toast.makeText(this,message.take(180),Toast.LENGTH_LONG).show()
+        }else if(windows[t.root]?.let{!it.teamCanSend()}==true){
+            Toast.makeText(this,message.take(180),Toast.LENGTH_LONG).show()
+        }
+    }
+    private fun watchRelay(t:AgentTeam){
+        val now=SystemClock.elapsedRealtime()
+        for(item in teamMail.filter{it.root==t.root&&it.target!=t.root&&!it.warned&&now-it.at>=60000L}){
+            val index=teamMail.indexOf(item)
+            if(index<0)continue
+            teamMail[index]=item.copy(warned=true)
+            t.member(item.target)?.takeUnless{it.state.terminal()}?.let{w->
+                relayWarning(t,w,"İletilecek mesaj 60 saniyedir kuyrukta; gönderim henüz teyit edilmedi.")
+            }
+        }
+        val liveKeys=mutableSetOf<String>()
+        for(w in t.workers.filter{!it.state.terminal()&&it.state!=AgentWork.QUEUED}){
+            val key=t.root+":"+t.deadline+":"+w.assignment.id
+            liveKeys.add(key)
+            val issue=w.window?.let{windows[it]}?.relayWatchIssue(w,now)
+            if(issue==null){relayWatchNotices.remove(key);continue}
+            if(relayWatchNotices[key]!=issue){
+                relayWatchNotices[key]=issue
+                relayWarning(t,w,issue)
+            }
+        }
+        relayWatchNotices.keys.removeAll{it.startsWith(t.root+":")&&it !in liveKeys}
+    }
     private fun markCompletion(root:String,deadline:Long,state:OutboxState){
         val t=teams[root]?.takeIf{it.deadline==deadline&&it.completionQueued}?:return
         if(t.completionDelivery==OutboxState.CONFIRMED)return
@@ -258,6 +291,7 @@ class BrowserService:Service() {
     private fun driveTeam(t0:AgentTeam){
         var t=teams[t0.root]?:return
         if(!teamRouteLifecycle(t))return
+        watchRelay(t)
         for(w in t.ready(SystemClock.elapsedRealtime())){
             val reused=w.window?.let{windows[it]}
             if(reused!=null){
@@ -472,7 +506,7 @@ class BrowserService:Service() {
                     val child=w.window?.let{windows[it]}
                     val summary=agentRoleLabel(w.assignment.role)+" · "+w.state+" · task: "+w.assignment.task+" · ref: "+w.assignment.ref+
                         " · "+w.note+" · age "+((SystemClock.elapsedRealtime()-w.since)/1000)+"s · previous: "+w.oldUrl
-                    if(kind=="LOG")mail(t,id,summary+" · "+w.log.joinToString(" | "))
+                    if(kind=="LOG"){val log=summary+" · "+w.log.joinToString(" | ");if(child==null)mail(t,id,log) else child.inspectTeam("LOG"){data->teams[id]?.takeIf{teamValid(it)&&it.deadline==t.deadline&&it.member(child.s.id)!=null&&AgentProject.same(it.project,child.s.url)}?.let{live->mail(live,id,log+" · "+data)}}}
                     else if(child==null)mail(t,id,summary+" · no live tab · "+liveTabCapacity().summary(t.root))
                     else if(!AgentProject.same(t.project,child.s.url))mail(t,id,summary+" · outside project; inspection refused")
                     else child.inspectTeam(kind){data->
@@ -667,10 +701,18 @@ class BrowserService:Service() {
         if(!online||!configured||!window.agentTabReady(live,currentUrl)||!window.teamCanSend()||!teamRouteAllowsSend(live,id,currentUrl,false))return
         if(w!=null&&!window.prepareTeamReasoning(live,w,currentUrl,draftClear))return
         val waiting=teamMail.filter{it.root==live.root&&it.target==id}
-        val item=waiting.firstOrNull{it.kind=="completion"}?:waiting.firstOrNull()?:return
+        val first=waiting.firstOrNull{it.kind=="urgent"}?:waiting.firstOrNull{it.kind=="completion"}?:waiting.firstOrNull()?:return
+        val canMerge=id==live.root&&first.kind in setOf("event","urgent","completion")
+        if(canMerge&&waiting.size==1&&first.kind=="event"&&SystemClock.elapsedRealtime()-first.at<1200L)return
+        val ordered=if(canMerge)listOf(first)+waiting.filter{it!==first&&it.kind in setOf("event","urgent","completion")} else listOf(first)
+        val selected=ordered.take(relayBatchCount(ordered.map{it.text}))
+        val item=if(selected.size==1)first else first.copy(
+            text=selected.joinToString("\n\n"){it.text},
+            kind=if(selected.any{it.kind=="completion"})"completion" else if(selected.any{it.kind=="urgent"})"urgent" else "event",
+            retries=selected.maxOf{it.retries},at=selected.minOf{it.at})
         val completion=item.kind=="completion"
         if(!teamBudgetAllows(teamCounts[live.root]?:0,completion)){
-            teamMail.remove(item)
+            teamMail.removeAll(selected.toSet())
             diagnostic(id,"queue_rejected","team_or_budget")
             if(completion)markCompletion(live.root,live.deadline,OutboxState.DROPPED)
             if(w!=null&&!w.state.terminal())workerState(live.root,w,AgentWork.BLOCKED,"Team message budget reached; result retained")
@@ -682,7 +724,7 @@ class BrowserService:Service() {
             if(w!=null){workerState(live.root,w,AgentWork.BLOCKED,"Draft present; status correction paused");report(live,w,"Draft present; status correction paused\nLast reply (data only): "+w.lastReply)}
             return
         }
-        teamMail.remove(item);teamCounts[live.root]=(teamCounts[live.root]?:0)+1
+        teamMail.removeAll(selected.toSet());teamCounts[live.root]=(teamCounts[live.root]?:0)+1
         diagnostic(id,"dequeued",item.kind)
         window.sendTeam(item.text,live.root,reminder=item.kind=="reminder",completion=completion){error->
             diagnostic(id,"delivery_result",if(error.isBlank())"confirmed" else if(window.teamUncertain())"uncertain" else "failed_before_confirmation")
@@ -692,12 +734,13 @@ class BrowserService:Service() {
                 if(active!=null&&window.teamUncertain()&&window.hasPendingDelivery()){
                     // Already clicked: reconcile the actual user turn, not another send.
                     SmartLoops.agentDiagnostics[id]="team: awaiting delivery receipt"
+                    if(current!=null)relayWarning(active,current,"Mesajın ulaştığı teyit edilemedi; aynı mesajı yeniden göndermiyorum.")
                 }else if(active!=null&&teamMayRetry(window.teamUncertain(),item.retries)&&
                     teamQueueAllows(teamMail.count{it.root==live.root},completion)&&teamBudgetAllows(teamCounts[live.root]?:0,completion)&&
                     (id==active.root||current?.state?.terminal()==false)){
                     teamMail.add(0,item.copy(retries=item.retries+1))
                     if(completion)markCompletion(live.root,live.deadline,OutboxState.PENDING)
-                }else if(current!=null&&!current.state.terminal()){workerState(live.root,current,AgentWork.BLOCKED,error);report(live,current,error)}
+                }else if(current!=null&&!current.state.terminal()){workerState(live.root,current,AgentWork.BLOCKED,error);if(active!=null)relayWarning(active,current,"Mesaj gönderilemedi: "+error)}
                 else{
                     if(completion)markCompletion(live.root,live.deadline,if(window.teamUncertain())OutboxState.UNCERTAIN else OutboxState.DROPPED)
                     SmartLoops.agentDiagnostics[id]="team-send: "+error.take(100)
@@ -1517,6 +1560,29 @@ class BrowserService:Service() {
         internal fun agentTabReady(t:AgentTeam,url:String)=agentTabGate.ready(t.deadline,pageEpoch,url)
         internal fun agentRouteExpired(now:Long)=agentTabGate.routeExpired(now)
         internal fun teamUncertain()=teamSendUncertain
+        internal fun relayWatchIssue(w:AgentWorker,now:Long):String?{
+            if(w.state==AgentWork.BLOCKED)return null
+            val age=now-w.since
+            if(teamLastSnapshot>0&&now-teamLastSnapshot>45000L)return "Sekmeden 45 saniyedir durum bilgisi alınamıyor."
+            if(!teamOnline&&age>30000L)return "Sekme çevrimdışı; mesaj iletimi bekliyor."
+            val loop=SmartLoops.visibleRun(s)
+            if(loop!=null&&loop.agentKey.isNotBlank()){
+                if(loop.status==LoopStatus.PAUSED&&loop.note!="Paused by user"&&!loop.waitingForUser())
+                    return "Tekrar yazma döngüsü durakladı: "+loop.note.take(160)
+                if(loop.status==LoopStatus.RUNNING&&loop.agentWaiting&&now-loop.due>30000L)
+                    return "Tekrar yazma zamanı 30 saniye önce geçti; sayaç ilerlemedi."
+                if(loop.status==LoopStatus.RUNNING&&loop.pending&&now-loop.due>60000L)
+                    return "Döngü mesajının gönderim teyidi gecikti."
+                if(loop.status==LoopStatus.RUNNING&&!loop.pending&&!loop.agentWaiting&&age>90000L&&
+                    now-loop.due>90000L&&s.phase in setOf(Phase.IDLE,Phase.READY))
+                    return "Döngü mesajından sonra yeni yanıt algılanmadı."
+            }
+            if(w.state==AgentWork.WORKING&&age>90000L&&s.phase in setOf(Phase.IDLE,Phase.READY)&&
+                loop?.status!=LoopStatus.RUNNING&&pendingDelivery==null&&!deliveryInFlight&&
+                !w.note.startsWith("Idle without status"))
+                return "90 saniyedir yeni yanıt veya durum bildirimi yok."
+            return null
+        }
         private var teamDraftClear=false
         private var teamObservedRevision=0
         private var teamLastSnapshot=0L
@@ -1554,7 +1620,12 @@ class BrowserService:Service() {
         }
         internal fun inspectTeam(kind:String,done:(String)->Unit){
             val status=s.url+" · "+s.phase+" · "+teamFault()+" · "+(if(teamOf(s.id)?.let{agentTabReady(it,web.url.orEmpty())}==true)"tab ready" else "tab waiting")+" · "+(if(teamOnline)"online" else "offline")+" · "+(SmartLoops.agentDiagnostics[s.id]?:"")+" · "+(if(teamSendUncertain)"send uncertain" else "no uncertain send")+" · "+teamSendDiagnostic
-            if(kind in setOf("STATUS","NETWORK","LOG")){done(status);return}
+            if(kind in setOf("STATUS","NETWORK","LOG")){
+                val loop=SmartLoops.visibleRun(s)
+                val loopInfo=if(loop==null)"Döngü yok" else "Döngü: "+loop.status+"; sayaç "+loop.count+"/"+loop.spec.maxRuns+"; kalan "+((loop.due-SystemClock.elapsedRealtime()).coerceAtLeast(0)/1000)+" sn; "+loop.note
+                val attempts=agentOutbox.snapshot().filter{it.tab==s.id&&AgentProject.sameConversation(it.route,s.url)}.takeLast(5).joinToString(", "){it.kind+"="+it.state}
+                done(status+" · "+loopInfo+" · Gönderim kayıtları: "+attempts.ifBlank{"yok"});return
+            }
             val v=web;val epoch=pageEpoch
             if(kind=="DRAFT"&&nativeDraft.text.isNotBlank()){done(nativeDraft.text.take(1200));return}
             if(!attached||rendererUnresponsive){done(status+" · renderer unavailable");return}

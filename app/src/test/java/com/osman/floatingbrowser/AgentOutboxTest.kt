@@ -43,4 +43,10 @@ class AgentOutboxTest{
         assertFalse(releaseUncertainOnFreshTurn(a,url+"2","new",true))
         assertTrue(releaseUncertainOnFreshTurn(a,url,"new",true))
     }
+    @org.junit.Test fun relayBatchPreservesWholeMessagesAndBudget(){
+        org.junit.Assert.assertEquals(3,relayBatchCount(listOf("A1","A2","A3"),10))
+        org.junit.Assert.assertEquals(2,relayBatchCount(listOf("A1","A2","A3"),9))
+        org.junit.Assert.assertEquals(1,relayBatchCount(listOf("a".repeat(2400),"b")))
+        org.junit.Assert.assertEquals(0,relayBatchCount(emptyList()))
+    }
 }
