@@ -1,0 +1,132 @@
+package com.osman.floatingbrowser
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+// V2 is deliberately not wired to the legacy runtime. Only the selected owner may send.
+internal enum class V2Owner { LEGACY, V2 }
+internal enum class V2TaskState { EMPTY, OPENING, WORKING, WAITING, DONE, STOPPED, ERROR }
+internal enum class V2Delivery { QUEUED, SENDING, UNCERTAIN, CONFIRMED, FAILED, CANCELLED }
+internal enum class V2Kind { ASSIGNMENT, MESSAGE, RESULT, LOOP, READ }
+
+internal data class V2Address(val group:String,val slot:Int,val epoch:Long,val conversation:String) {
+    init { require(group.isNotBlank() && slot in 0..3 && epoch>=0 && conversation.isNotBlank()) }
+    fun sameLane(other:V2Address)=group==other.group && slot==other.slot
+}
+internal data class V2Slot(val number:Int,val epoch:Long=0,val conversation:String="",
+    val state:V2TaskState=V2TaskState.EMPTY,val task:String="",val since:Long=0) {
+    init { require(number in 0..3 && epoch>=0) }
+}
+internal data class V2Group(val id:String,val project:String,val slots:List<V2Slot>) {
+    init {
+        require(id.isNotBlank() && project.isNotBlank())
+        require(slots.map{it.number}==listOf(0,1,2,3))
+        require(slots[0].conversation.isNotBlank())
+    }
+    companion object {
+        fun create(id:String,project:String,rootConversation:String,now:Long)=V2Group(id,project,
+            listOf(V2Slot(0,conversation=rootConversation,state=V2TaskState.WORKING,since=now))+
+                (1..3).map{V2Slot(it,since=now)})
+    }
+}
+internal data class V2Message(
+    val id:String,val sequence:Long,val target:V2Address,val source:V2Address?,val kind:V2Kind,
+    val payload:String,val state:V2Delivery=V2Delivery.QUEUED,val attempts:Int=0,
+    val nextAt:Long=0,val attemptAt:Long=0,val baseline:String="",val evidence:String="",
+    val uncertainUntil:Long=0,val decisionRequired:Boolean=false,val issue:String=""
+) {
+    fun blocksLane()=state in setOf(V2Delivery.QUEUED,V2Delivery.SENDING,V2Delivery.UNCERTAIN) ||
+        state==V2Delivery.FAILED && decisionRequired
+}
+internal data class V2Snapshot(
+    val revision:Long=0,val owner:V2Owner=V2Owner.LEGACY,val enabled:Boolean=false,
+    val halted:Boolean=false,val nextSequence:Long=1,val nextSendAt:Long=0,
+    val groups:List<V2Group> = emptyList(),val messages:List<V2Message> = emptyList()
+) {
+    fun current(address:V2Address):Boolean=groups.firstOrNull{it.id==address.group}?.slots?.get(address.slot)
+        ?.let{it.epoch==address.epoch && it.conversation==address.conversation && it.state!=V2TaskState.EMPTY}==true
+    fun current(message:V2Message)=current(message.target) && (message.source==null || current(message.source))
+    fun head(lane:V2Address)=messages.filter{it.target.sameLane(lane)&&it.blocksLane()}.minByOrNull{it.sequence}
+    fun maySend()=owner==V2Owner.V2 && enabled && !halted
+    fun replace(message:V2Message)=copy(messages=messages.map{if(it.id==message.id)message else it})
+}
+
+/** A single local writer; persistence must atomically reject a stale revision. */
+internal interface V2Persistence {
+    fun load():V2Snapshot
+    fun compareAndSet(expectedRevision:Long,next:V2Snapshot):Boolean
+}
+internal class V2Store(private val persistence:V2Persistence) {
+    fun read()=persistence.load()
+    @Synchronized
+    fun <T> edit(change:(V2Snapshot)->Pair<V2Snapshot,T>):T {
+        repeat(4) {
+            val old=persistence.load()
+            val (next,result)=change(old)
+            if(next==old)return result
+            require(next.revision==old.revision)
+            if(persistence.compareAndSet(old.revision,next.copy(revision=old.revision+1)))return result
+        }
+        error("V2 store revision conflict")
+    }
+    fun addGroup(group:V2Group)=edit { s ->
+        require(s.groups.none{it.id==group.id})
+        s.copy(groups=s.groups+group) to Unit
+    }
+    fun enqueue(target:V2Address,source:V2Address?,kind:V2Kind,payload:String,now:Long,
+        id:String=UUID.randomUUID().toString()):String=edit { s ->
+        require(payload.isNotBlank()&&payload.length<=32000&&id.isNotBlank())
+        require(source==null||source.group==target.group)
+        val existing=s.messages.firstOrNull{it.id==id}
+        if(existing!=null){
+            require(existing.target==target&&existing.source==source&&existing.kind==kind&&existing.payload==payload)
+            return@edit s to id
+        }
+        require(s.current(target)&&(source==null||s.current(source)))
+        require(s.messages.count{it.target.sameLane(target)&&it.blocksLane()}<128)
+        val m=V2Message(id,s.nextSequence,target,source,kind,payload,nextAt=now)
+        s.copy(nextSequence=s.nextSequence+1,messages=s.messages+m) to id
+    }
+    fun halt()=edit{s->s.copy(halted=true) to Unit}
+}
+
+/** Explicit versioned codec. Malformed/unknown persisted state fails closed, never resets. */
+internal object V2Codec {
+    private fun array(values:Iterable<JSONObject>)=JSONArray().also{a->values.forEach{a.put(it)}}
+    private fun <T> list(a:JSONArray,read:(JSONObject)->T)=(0 until a.length()).map{read(a.getJSONObject(it))}
+    private fun address(a:V2Address)=JSONObject().put("group",a.group).put("slot",a.slot)
+        .put("epoch",a.epoch).put("conversation",a.conversation)
+    private fun address(o:JSONObject)=V2Address(o.getString("group"),o.getInt("slot"),o.getLong("epoch"),o.getString("conversation"))
+    fun encode(s:V2Snapshot):String=JSONObject().put("schema",1).put("revision",s.revision)
+        .put("owner",s.owner.name).put("enabled",s.enabled).put("halted",s.halted)
+        .put("nextSequence",s.nextSequence).put("nextSendAt",s.nextSendAt)
+        .put("groups",array(s.groups.map{g->JSONObject().put("id",g.id).put("project",g.project)
+            .put("slots",array(g.slots.map{v->JSONObject().put("number",v.number).put("epoch",v.epoch)
+                .put("conversation",v.conversation).put("state",v.state.name).put("task",v.task).put("since",v.since)}))}))
+        .put("messages",array(s.messages.map{m->JSONObject().put("id",m.id).put("sequence",m.sequence)
+            .put("target",address(m.target)).put("source",m.source?.let{address(it)}?:JSONObject.NULL)
+            .put("kind",m.kind.name).put("payload",m.payload).put("state",m.state.name)
+            .put("attempts",m.attempts).put("nextAt",m.nextAt).put("attemptAt",m.attemptAt)
+            .put("baseline",m.baseline).put("evidence",m.evidence).put("uncertainUntil",m.uncertainUntil)
+            .put("decisionRequired",m.decisionRequired).put("issue",m.issue)})).toString()
+    fun decode(raw:String):V2Snapshot {
+        val o=JSONObject(raw)
+        require(o.getInt("schema")==1)
+        val groups=list(o.getJSONArray("groups")){g->V2Group(g.getString("id"),g.getString("project"),
+            list(g.getJSONArray("slots")){v->V2Slot(v.getInt("number"),v.getLong("epoch"),
+                v.getString("conversation"),V2TaskState.valueOf(v.getString("state")),v.getString("task"),v.getLong("since"))})}
+        val messages=list(o.getJSONArray("messages")){m->V2Message(m.getString("id"),m.getLong("sequence"),
+            address(m.getJSONObject("target")),if(m.isNull("source"))null else address(m.getJSONObject("source")),
+            V2Kind.valueOf(m.getString("kind")),m.getString("payload"),V2Delivery.valueOf(m.getString("state")),
+            m.getInt("attempts"),m.getLong("nextAt"),m.getLong("attemptAt"),m.getString("baseline"),
+            m.getString("evidence"),m.getLong("uncertainUntil"),m.getBoolean("decisionRequired"),m.getString("issue"))}
+        val s=V2Snapshot(o.getLong("revision"),V2Owner.valueOf(o.getString("owner")),o.getBoolean("enabled"),
+            o.getBoolean("halted"),o.getLong("nextSequence"),o.getLong("nextSendAt"),groups,messages)
+        require(s.revision>=0&&s.nextSequence>0&&s.nextSendAt>=0)
+        require(groups.map{it.id}.distinct().size==groups.size)
+        require(messages.map{it.id}.distinct().size==messages.size&&messages.map{it.sequence}.distinct().size==messages.size)
+        require(messages.all{it.sequence in 1 until s.nextSequence&&it.attempts in 0..3&&it.payload.isNotBlank()&&it.payload.length<=32000})
+        return s
+    }
+}
