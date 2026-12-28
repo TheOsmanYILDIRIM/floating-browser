@@ -7,7 +7,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 
-internal enum class ProjectMode(val label:String){ AUTO("Otomatik bildirim"), SEMI("Yarı otomatik"), MANUAL("Manuel") }
+internal enum class ProjectMode(val label:String){ AUTO("Otomatik"), SEMI("Yarı otomatik"), MANUAL("Manuel") }
+internal enum class ProjectReview { NONE, SENDING, SENT, UNCERTAIN }
 internal enum class ProjectMark(val label:String){
     WAITING("Sonuç bekleniyor"), WORKING("Çalışıyor"), REPORTED("Tamamlandığı bildirildi"),
     VERIFIED("Elle doğrulandı"), ERROR("Hata bildirildi"), APPROVAL("Onay bekliyor")
@@ -15,11 +16,12 @@ internal enum class ProjectMark(val label:String){
 internal data class ProjectTab(val id:String,val title:String,val url:String,val phase:String,val reply:String,val turn:String)
 internal data class ProjectMember(val alias:String,val tab:String="",val url:String="",val mark:ProjectMark=ProjectMark.WAITING,val lastTurn:String="")
 internal data class ProjectBoard(val root:String,val url:String,val link:String="",val round:Int=1,
-    val mode:ProjectMode=ProjectMode.SEMI,val paused:Boolean=false,val members:List<ProjectMember> = emptyList(),val notified:Boolean=false)
+    val mode:ProjectMode=ProjectMode.SEMI,val paused:Boolean=false,val members:List<ProjectMember> = emptyList(),val notified:Boolean=false,val review:ProjectReview=ProjectReview.NONE)
 internal object ProjectMessages {
     const val GUIDE="https://github.com/TheOsmanYILDIRIM/floating-browser/blob/automation-v2/Vault/FloatingBrowser/Orkestrator.md"
     fun setup()="Mevcut konuşmamıza göre projeyi planla. Rehber: $GUIDE. Yetkili GitHub erişiminle proje dosyalarını hazırla, görev dosyasının bağlantısını paylaş ve başlatma onayımı bekle."
     fun agent(link:String,id:String)="GitHub'daki $id görevlerini incele: $link. Ajan rehberi: "+GUIDE.substringBeforeLast('/')+"/Ajan.md. Sonucunu kendi dosyana kaydet."
+    fun automaticReview(link:String)="Floating Browser otomatik proje bildirimi: Atanmış ajanlar sonuç bildirdi; GitHub doğrulaması gerekiyor. "+review(link)
     fun review(link:String)="GitHub'daki görevleri ve güncel sonuçları incele: $link. Tamamlananları doğrula, gerekirse yeni görevleri kaydet ve bana bildir."
     fun valid(link:String):Boolean=runCatching{
         val u=URI(link.trim())
@@ -37,6 +39,7 @@ internal object ProjectMessages {
     }
 }
 internal fun projectAllReported(board:ProjectBoard)=board.members.isNotEmpty()&&board.members.all{it.mark in setOf(ProjectMark.REPORTED,ProjectMark.VERIFIED)}
+internal fun projectReviewEligible(b:ProjectBoard)=b.mode==ProjectMode.AUTO&&!b.paused&&b.review==ProjectReview.NONE&&ProjectMessages.valid(b.link)&&projectAllReported(b)&&b.members.all{it.tab.isNotBlank()&&it.url.isNotBlank()}
 internal object ProjectTrackStore {
     val boards=mutableStateMapOf<String,ProjectBoard>()
     private var loaded=false
@@ -50,26 +53,40 @@ internal object ProjectTrackStore {
                 val o=a.getJSONObject(i);val m=o.getJSONArray("members")
                 val members=(0 until minOf(m.length(),12)).map{j->val x=m.getJSONObject(j)
                     ProjectMember(x.getString("alias"),x.optString("tab"),x.optString("url"),ProjectMark.valueOf(x.getString("mark")),x.optString("lastTurn"))}
-                val board=ProjectBoard(o.getString("root"),o.getString("url"),o.optString("link"),o.optInt("round",1),ProjectMode.valueOf(o.getString("mode")),true,members,o.optBoolean("notified"))
+                val board=ProjectBoard(o.getString("root"),o.getString("url"),o.optString("link"),o.optInt("round",1),ProjectMode.valueOf(o.getString("mode")),true,members,o.optBoolean("notified"),runCatching{ProjectReview.valueOf(o.optString("review","NONE"))}.getOrDefault(ProjectReview.UNCERTAIN).let{if(it==ProjectReview.SENDING)ProjectReview.UNCERTAIN else it})
                 boards[board.root]=board
             }
         }.onFailure{boards.clear()}
     }
-    private fun persist(c:Context){
+    private fun persist(c:Context,durable:Boolean=false):Boolean{
         val a=JSONArray()
         for(b in boards.values){
             val m=JSONArray()
             for(x in b.members)m.put(JSONObject().put("alias",x.alias).put("tab",x.tab).put("url",x.url).put("mark",x.mark.name).put("lastTurn",x.lastTurn))
-            a.put(JSONObject().put("root",b.root).put("url",b.url).put("link",b.link).put("round",b.round).put("mode",b.mode.name).put("members",m).put("notified",b.notified))
+            a.put(JSONObject().put("root",b.root).put("url",b.url).put("link",b.link).put("round",b.round).put("mode",b.mode.name).put("members",m).put("notified",b.notified).put("review",b.review.name))
         }
-        prefs(c).edit().putString("boards",a.toString()).apply()
+        val edit=prefs(c).edit().putString("boards",a.toString())
+        return if(durable)edit.commit() else {edit.apply();true}
     }
     fun set(c:Context,b:ProjectBoard){
         require(b.members.size<=12&&b.members.map{it.alias}.distinct().size==b.members.size)
         boards[b.root]=b;persist(c)
     }
+    fun claimReview(c:Context,root:String,round:Int):Boolean{
+        val b=boards[root]?:return false
+        if(b.round!=round||!projectReviewEligible(b))return false
+        boards[root]=b.copy(review=ProjectReview.SENDING)
+        if(!persist(c,true)){boards[root]=b.copy(paused=true,review=ProjectReview.UNCERTAIN);return false}
+        return true
+    }
+    fun finishReview(c:Context,root:String,round:Int,confirmed:Boolean){
+        val b=boards[root]?:return
+        if(b.round!=round||b.review!=ProjectReview.SENDING)return
+        boards[root]=b.copy(review=if(confirmed)ProjectReview.SENT else ProjectReview.UNCERTAIN,paused=b.paused||!confirmed)
+        persist(c,true)
+    }
     fun rootFor(tab:String):String?=boards.values.firstOrNull{it.root==tab||it.members.any{m->m.tab==tab}}?.root
-    fun diagnostic(root:String):JSONObject?=boards[root]?.let{b->JSONObject().put("round",b.round).put("mode",b.mode.name).put("paused",b.paused).put("linkPresent",b.link.isNotBlank()).put("members",JSONArray(b.members.map{m->JSONObject().put("alias",m.alias).put("tab",m.tab).put("state",m.mark.name).put("route",diagnosticRoute(m.url))}))}
+    fun diagnostic(root:String):JSONObject?=boards[root]?.let{b->JSONObject().put("round",b.round).put("mode",b.mode.name).put("paused",b.paused).put("linkPresent",b.link.isNotBlank()).put("review",b.review.name).put("members",JSONArray(b.members.map{m->JSONObject().put("alias",m.alias).put("tab",m.tab).put("state",m.mark.name).put("route",diagnosticRoute(m.url))}))}
     fun remove(c:Context,root:String){boards.remove(root);persist(c)}
     fun watches(tab:String,url:String)=boards.values.any{!it.paused&&(it.root==tab&&it.url==url||it.members.any{m->m.tab==tab&&m.url==url})}
     fun bind(c:Context,b:ProjectBoard,alias:String,t:ProjectTab):Boolean{

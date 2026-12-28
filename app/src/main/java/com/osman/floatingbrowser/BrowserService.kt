@@ -95,7 +95,20 @@ class BrowserService:Service() {
                 SmartLoops.setV2Owner(true)
                 diagnostic("v2","journal","failed")
             }
+            runCatching{driveProjectReviews()}.onFailure{diagnostic("project","review","failed")}
             v2Handler.postDelayed(this,1000L)
+        }
+    }
+    private fun driveProjectReviews(){
+        for(board in ProjectTrackStore.boards.values.toList()){
+            if(board.paused)continue
+            val parent=windows[board.root]?:continue
+            if(parent.s.url!=board.url)continue
+            val members=board.members.map{m->windows[m.tab]?.takeIf{it.s.url==m.url}}
+            if(parent.s.phase in setOf(Phase.ACTION,Phase.ERROR)||members.any{it?.s?.phase in setOf(Phase.ACTION,Phase.ERROR)}){
+                ProjectTrackStore.set(this,board.copy(paused=true));v2Notice("Proje duraklatıldı. Sohbet hatasını veya gerekli onayı kontrol et.");continue
+            }
+            if(projectReviewEligible(board)&&members.all{it!=null&&it.s.phase==Phase.READY})parent.sendProjectReview(board)
         }
     }
     private var v2StatusRevision by mutableStateOf(0L)
@@ -2412,6 +2425,22 @@ class BrowserService:Service() {
             nativeDraft=androidx.compose.ui.text.input.TextFieldValue(next,androidx.compose.ui.text.TextRange(cursor.coerceIn(0,next.length)))
             nativeDraftUrl=if(next.isEmpty())"" else expectedUrl
             nativeNotice="";showManager(false);openNativeComposer()
+        }
+        internal fun sendProjectReview(board:ProjectBoard){
+            val reply=completedReply?:return
+            if(board.root!=s.id||board.url!=s.url||reply.url!=s.url||reply.truncated||reply.userMessageId.isBlank()||s.phase!=Phase.READY||!teamCanSend()||!teamDraftClear||SmartLoops.v2Blocks(s.id))return
+            if(!ProjectTrackStore.claimReview(this@BrowserService,board.root,board.round))return
+            fun authorized():Boolean{
+                val current=ProjectTrackStore.boards[board.root]?:return false
+                return current.round==board.round&&current.mode==ProjectMode.AUTO&&!current.paused&&current.review==ProjectReview.SENDING&&current.url==s.url&&current.link==board.link&&projectAllReported(current)&&
+                    current.members.all{m->windows[m.tab]?.let{it.s.url==m.url&&it.s.phase==Phase.READY}==true}&&attached&&web.url==reply.url&&completedReply==reply&&s.phase==Phase.READY&&teamOnline&&teamPageFault.isBlank()&&!nativeOpen&&nativeDraft.text.isBlank()&&!SmartLoops.blocksManual(s.id)&&!SmartLoops.v2Blocks(s.id)
+            }
+            diagnostic(s.id,"project_review","started")
+            sendQuickReply(reply,ProjectMessages.automaticReview(board.link),{error->
+                ProjectTrackStore.finishReview(this@BrowserService,board.root,board.round,error.isEmpty())
+                diagnostic(s.id,"project_review",if(error.isEmpty())"confirmed" else "uncertain")
+                if(error.isNotEmpty())v2Notice("Proje bildirimi doğrulanamadı; otomatik tekrar yapılmadı.")
+            },::authorized)
         }
         internal fun prepareProjectDraft(expected:String,text:String){
             if(!attached||s.url!=expected||web.url!=expected||nativeSending||quickSending||!nativeEnabled||!NativeChatInput.allowed(expected)||nativeDraft.text.isNotBlank()||text.length>NativeChatInput.MAX_TEXT||s.phase in setOf(Phase.BUSY,Phase.ACTION,Phase.ERROR)){

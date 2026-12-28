@@ -23,6 +23,8 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
     var binding by remember(root){mutableStateOf("")}
     var verify by remember(root){mutableStateOf("")}
     var removeConfirm by remember(root){mutableStateOf(false)}
+    var autoConfirm by remember(root){mutableStateOf(false)}
+    var nextRoundConfirm by remember(root){mutableStateOf(false)}
     LaunchedEffect(root){while(true){live=tabs();delay(1000)}}
     fun copy(text:String){
         (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Floating Browser",text))
@@ -46,10 +48,12 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
             OutlinedTextField(value=link,onValueChange={link=it},label={Text("Görev bağlantısı (isteğe bağlı)")},singleLine=true,modifier=Modifier.fillMaxWidth())
             TextButton(enabled=ProjectMessages.valid(link),onClick={save(board.copy(link=link.trim()))}){Text("Bağlantıyı kaydet")}
             for(mode in ProjectMode.values())Row{
-                RadioButton(selected=board.mode==mode,onClick={save(board.copy(mode=mode))})
+                RadioButton(selected=board.mode==mode,onClick={if(mode==ProjectMode.AUTO&&board.mode!=mode)autoConfirm=true else {autoConfirm=false;save(board.copy(mode=mode))}})
                 Text(mode.label,color=Color.White,modifier=Modifier.padding(top=12.dp))
             }
-            Text("Mesajlar kullanıcı tarafından gönderilir. Otomatik mod yalnızca durum bildirimi yapar.",color=Color.LightGray,fontSize=11.sp)
+            if(autoConfirm)OutlinedButton(onClick={save(board.copy(mode=ProjectMode.AUTO));autoConfirm=false}){Text("Otomatik proje bildirimine izin ver")}
+            Text(when(board.mode){ProjectMode.AUTO->"Bu mod, tüm ajanlar sonuç bildirdiğinde hazır orkestratör sohbetine bir kez otomatik değerlendirme bildirimi gönderir.";ProjectMode.SEMI->"Ajanlar sonuç bildirdiğinde sana haber verilir; orkestratöre bildirimi sen başlatırsın.";ProjectMode.MANUAL->"Durumları ve bildirimleri sen yönetirsin."},color=Color.LightGray,fontSize=11.sp)
+            if(board.review!=ProjectReview.NONE)Text("Değerlendirme: "+when(board.review){ProjectReview.SENDING->"Gönderiliyor";ProjectReview.SENT->"Gönderildi";ProjectReview.UNCERTAIN->"Belirsiz · sohbeti kontrol et";else->""},fontSize=12.sp,color=if(board.review==ProjectReview.UNCERTAIN)Color(0xFFFF7585)else Color.LightGray)
             Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
                 OutlinedButton(onClick={save(board.copy(paused=!board.paused))}){Text(if(board.paused)"Devam" else "Duraklat")}
                 OutlinedButton(enabled=board.members.size<12,onClick={
@@ -94,7 +98,7 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
             }
             if(projectAllReported(board))Text("Bütün ajanlar sonuç bildirdi. GitHub doğrulaması bekleniyor.",color=Color(0xFF72E4CE))
             if(ProjectMessages.valid(board.link))OutlinedButton(onClick={onPrepare(root,rootUrl,ProjectMessages.review(board.link))}){Text("Orkestratöre değerlendirme hazırla")}
-            TextButton(onClick={save(board.copy(round=board.round+1,notified=false,members=board.members.map{m->m.copy(mark=ProjectMark.WAITING,lastTurn=live.firstOrNull{it.id==m.tab&&it.url==m.url}?.turn.orEmpty())}))}){Text("Yeni tur başlat")}
+            TextButton(enabled=board.review!=ProjectReview.SENDING,onClick={if(nextRoundConfirm){save(board.copy(round=board.round+1,notified=false,review=ProjectReview.NONE,members=board.members.map{m->m.copy(mark=ProjectMark.WAITING,lastTurn=live.firstOrNull{it.id==m.tab&&it.url==m.url}?.turn.orEmpty())}));nextRoundConfirm=false}else nextRoundConfirm=true}){Text(if(nextRoundConfirm)"Yeni görevlerin hazır olduğunu onayla" else "Yeni tur başlat")}
             TextButton(onClick={if(removeConfirm){ProjectTrackStore.remove(context,root);onChanged();removeConfirm=false}else removeConfirm=true}){Text(if(removeConfirm)"Takibi kaldırmayı onayla" else "Projeyi takipten çıkar")}
         }
         TextButton(onClick=onDiagnostics){Text("Mevcut teşhis kaydını dışa aktar")}
