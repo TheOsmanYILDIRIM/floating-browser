@@ -107,6 +107,8 @@ internal object V2Agents {
                 V2TaskState.WAITING->"BEKLİYOR";V2TaskState.DONE->"TAMAMLANDI";V2TaskState.STOPPED->"DURDU";V2TaskState.ERROR->"HATA"
             }
             label(v)+": "+state+(if(v.task.isBlank())"" else " | Görev: "+safe(v.task))+
+                (if(v.note.isBlank())"" else " | Durum: "+safe(v.note))+
+                (if(v.result.isBlank())"" else " | Sonuç: "+safe(v.result))+
                 (if(v.closeRequestedAt!=null)" | Kapatılıyor" else "")
         }
         val commands=if(source.slot==0)

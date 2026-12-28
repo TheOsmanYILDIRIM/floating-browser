@@ -105,6 +105,8 @@ internal class V2AndroidRuntime(
             for(g in snapshot().groups)for(v in g.slots){
                 if(v.state==V2TaskState.ERROR)warn("sloterror:"+g.id+":"+v.number+":"+v.epoch+":"+v.note,
                     "V2 A"+v.number+": "+v.note)
+                if(v.closeRequestedAt!=null&&clock()-v.closeRequestedAt>=120_000L)
+                    warn("closewait:"+g.id+":"+v.number+":"+v.epoch,"V2 A"+v.number+": kapatma bekliyor; taslak/gönderim kontrolü gerekli.")
             }
         }
     }

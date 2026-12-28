@@ -50,7 +50,8 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
         state=V2Delivery.UNCERTAIN,uncertainUntil=now+RECONCILE_TIMEOUT,issue=reason,decisionRequired=true)
     private fun waiting(m:V2Message,now:Long,reason:String):V2Message {
         // nextAt is the first eligible time, not reset by repeated observations.
-        return if(now-m.nextAt>=TECHNICAL_WAIT)m.copy(state=V2Delivery.FAILED,issue=reason,decisionRequired=true)
+        val limit=if(reason=="BUSY")60*60_000L else TECHNICAL_WAIT
+        return if(now-m.nextAt>=limit)m.copy(state=V2Delivery.FAILED,issue=reason,decisionRequired=true)
         else m.copy(issue=reason)
     }
 

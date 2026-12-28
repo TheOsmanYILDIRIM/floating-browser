@@ -40,6 +40,8 @@ jobs:
           node --check app/src/main/assets/chat-tools.js
           node --test tests/*.test.cjs
       - name: Test and R8 release
+        env:
+          FB_V2_TEST: ${{ github.ref == 'refs/heads/automation-v2' && '1' || '0' }}
         run: APP_VERSION_CODE="$GITHUB_RUN_NUMBER" gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease
       - name: Verify unsigned input
         run: |
@@ -119,5 +121,49 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: floating-browser-arm64-signed
+          path: dist/
+          if-no-files-found: error
+
+  sign-v2-test:
+    needs: build
+    if: github.ref == 'refs/heads/automation-v2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unsigned-build-input
+          path: unsigned
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Sign isolated test package (no production secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          tools="$SDK/build-tools/35.0.0"
+          if [[ ! -x "$tools/apksigner" || ! -x "$tools/aapt" ]]; then
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          fi
+          "$tools/aapt" dump badging unsigned/input.apk > "$RUNNER_TEMP/v2-badging.txt"
+          sed -n '1p' "$RUNNER_TEMP/v2-badging.txt" > package.txt
+          grep -q "name='com.osman.floatingbrowser.v2test'" package.txt
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          # One-off test certificate; deliberately cannot replace the installed production app.
+          keytool -genkeypair -storetype PKCS12 -keystore "$tmp/test.p12" -storepass android -keypass android -alias v2test -keyalg RSA -keysize 2048 -validity 365 -dname "CN=Floating Browser V2 Test"
+          mkdir -p dist
+          "$tools/zipalign" -f -p 4 unsigned/input.apk "$tmp/aligned.apk"
+          "$tools/apksigner" sign --ks "$tmp/test.p12" --ks-key-alias v2test --ks-pass pass:android --key-pass pass:android --out dist/floating-browser-v2-test-arm64.apk "$tmp/aligned.apk"
+          "$tools/apksigner" verify --verbose --print-certs dist/floating-browser-v2-test-arm64.apk > dist/signature.txt
+          cp package.txt dist/
+          (cd dist && sha256sum floating-browser-v2-test-arm64.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: floating-browser-v2-test-arm64
           path: dist/
           if-no-files-found: error
