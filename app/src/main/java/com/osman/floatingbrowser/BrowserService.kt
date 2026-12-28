@@ -164,10 +164,11 @@ class BrowserService:Service() {
     }
     private fun exportGroupDiagnostics(source:BrowserWindow){
         if(diagnosticExporting)return
-        val rootId=source.s.agentParent.ifBlank{source.s.id}
+        val rootId=ProjectTrackStore.rootFor(source.s.id)?:source.s.agentParent.ifBlank{source.s.id}
         val parent=windows[rootId]?:source
         val project=AgentProject.fromChat(parent.s.url)
-        val group=windows.values.filter{it.s.id==parent.s.id||it.s.agentParent==parent.s.id}.take(16)
+        val tracked=ProjectTrackStore.boards[parent.s.id]?.members.orEmpty().map{it.tab}.toSet()
+        val group=windows.values.filter{it.s.id==parent.s.id||it.s.agentParent==parent.s.id||it.s.id in tracked}.take(16)
         diagnosticExporting=true
         val started=System.currentTimeMillis()
         val tabs=linkedMapOf<String,JSONObject>()
@@ -176,6 +177,7 @@ class BrowserService:Service() {
             .put("androidApi",Build.VERSION.SDK_INT).put("root",parent.s.id)
             .put("scope","selected coordinator and direct children only")
             .put("privacy","No message text, drafts, raw URLs, credentials, cookies, storage or network bodies. Structural snapshot only.")
+        ProjectTrackStore.diagnostic(parent.s.id)?.let{native.put("projectTracking",it)}
         val team=teams[parent.s.id]
         native.put("team",JSONObject().put("present",team!=null).put("active",team?.let{teamValid(it)}==true)
             .put("sentCount",teamCounts[parent.s.id]?:0)
@@ -2407,6 +2409,13 @@ class BrowserService:Service() {
             nativeDraftUrl=if(next.isEmpty())"" else expectedUrl
             nativeNotice="";showManager(false);openNativeComposer()
         }
+        internal fun prepareProjectDraft(expected:String,text:String){
+            if(!attached||s.url!=expected||web.url!=expected||nativeSending||quickSending||!nativeEnabled||!NativeChatInput.allowed(expected)||nativeDraft.text.isNotBlank()||text.length>NativeChatInput.MAX_TEXT||s.phase in setOf(Phase.BUSY,Phase.ACTION,Phase.ERROR)){
+                Toast.makeText(this@BrowserService,"Taslak hazırlanamadı; sohbeti veya mevcut taslağı kontrol et.",Toast.LENGTH_LONG).show();return
+            }
+            nativeDraft=androidx.compose.ui.text.input.TextFieldValue(text,androidx.compose.ui.text.TextRange(text.length))
+            nativeDraftUrl=expected;nativeNotice="";showManager(false);openNativeComposer()
+        }
         private fun openNativeComposer(){
             if(s.mode==Mode.MINI||managerOpen||!nativeEnabled||!NativeChatInput.allowed(s.url))return
             menuOpen=false;closeContextMenus();web.clearFocus();nativeOpen=true;layout()
@@ -3907,11 +3916,13 @@ class BrowserService:Service() {
                                     if(contextTransfer.available(SystemClock.elapsedRealtime())!=null)MenuRow(tr("Bağlamı yapıştır","Paste context"),onClick={close();pasteChatContext()})
                                 }
                                 BrowserMenuSection.PROJECT->{
-                                    val projectRoot=s.agentParent.ifBlank{s.id}
+                                    val projectRoot=ProjectTrackStore.rootFor(s.id)?:s.agentParent.ifBlank{s.id}
                                     val rootWindow=windows[projectRoot]?:this@BrowserWindow
                                     ProjectWorkspacePanel(this@BrowserService,rootWindow.s.id,rootWindow.s.url,
                                         tabs={windows.values.filter{NativeChatInput.allowed(it.s.url)}.map{ProjectTab(it.s.id,it.s.title,it.s.url,it.s.phase.name,it.completedReply?.takeIf{r->!r.truncated&&r.url==it.s.url}?.text.orEmpty(),it.completedReply?.userMessageId.orEmpty())}},
-                                        onOpen={id->close();selectWindow(id)},onDiagnostics={close();exportGroupDiagnostics(rootWindow)},onContext={close();openChatCompact()})
+                                        onOpen={id->close();selectWindow(id)},onDiagnostics={close();exportGroupDiagnostics(rootWindow)},onContext={close();openChatCompact()},
+                                        onPrepare={id,expected,text->close();selectWindow(id);windows[id]?.prepareProjectDraft(expected,text)},
+                                        onNewTab={close();val start=AgentProject.fromChat(rootWindow.s.url)?: "https://chatgpt.com/";add(Session(start=start))})
                                 }
                                 BrowserMenuSection.PAGE->{
                                     MenuTiles(tr("Adres aç","Open address"),{close();menuAddressRequest=true},tr("İleri","Forward"),{close();if(web.canGoForward())web.goForward()},rightEnabled=web.canGoForward())

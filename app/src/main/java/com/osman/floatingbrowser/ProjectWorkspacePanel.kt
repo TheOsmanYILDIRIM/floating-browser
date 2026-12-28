@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 @Composable
-internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,tabs:()->List<ProjectTab>,onOpen:(String)->Unit,onDiagnostics:()->Unit,onContext:()->Unit){
+internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,tabs:()->List<ProjectTab>,onOpen:(String)->Unit,onDiagnostics:()->Unit,onContext:()->Unit,onPrepare:(String,String,String)->Unit,onNewTab:()->Unit){
     val board=ProjectTrackStore.boards[root]
     var live by remember(root){mutableStateOf(tabs())}
     var link by remember(root,board?.link){mutableStateOf(board?.link.orEmpty())}
@@ -32,7 +32,7 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
     Column(Modifier.fillMaxWidth().padding(6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         if(board==null){
             Text("Normal sohbeti proje olarak takip et. Önce hedefi birlikte planla.",color=Color.White,fontSize=13.sp)
-            OutlinedButton(onClick={save(ProjectBoard(root,rootUrl));copy(ProjectMessages.setup())}){Text("Proje başlat · rehberi kopyala")}
+            OutlinedButton(onClick={save(ProjectBoard(root,rootUrl));onPrepare(root,rootUrl,ProjectMessages.setup())}){Text("Proje başlat · rehberi hazırla")}
         }else if(board.url!=rootUrl){
             Text("Ana sohbet değişti. Eski proje korunuyor; yeni sohbete manuel aktarım gerekir.",color=Color(0xFFFFC477))
             TextButton(onClick={if(removeConfirm){ProjectTrackStore.remove(context,root);removeConfirm=false}else removeConfirm=true}){Text(if(removeConfirm)"Eski takibi kaldırmayı onayla" else "Takibi kaldır")}
@@ -40,7 +40,7 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
             val suggested=ProjectMessages.find(live.firstOrNull{it.id==root}?.reply.orEmpty())
             Text("Proje · Tur "+board.round,color=Color.White,fontSize=15.sp)
             Text("GitHub erişimi gerekmez. Durumlar ajan beyanıdır; GitHub doğrulamasını orkestratör yapar.",color=Color.LightGray,fontSize=11.sp)
-            TextButton(onClick={copy(ProjectMessages.setup())}){Text("Orkestratör rehberini hazırla")}
+            TextButton(onClick={onPrepare(root,rootUrl,ProjectMessages.setup())}){Text("Orkestratör rehberini hazırla")}
             if(suggested!=null&&suggested!=board.link)OutlinedButton(onClick={save(board.copy(link=suggested));link=suggested}){Text("Sohbetteki görev bağlantısını kullan")}
             OutlinedTextField(value=link,onValueChange={link=it},label={Text("Görev bağlantısı (isteğe bağlı)")},singleLine=true,modifier=Modifier.fillMaxWidth())
             TextButton(enabled=ProjectMessages.valid(link),onClick={save(board.copy(link=link.trim()))}){Text("Bağlantıyı kaydet")}
@@ -56,6 +56,7 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
                     save(board.copy(members=board.members+ProjectMember("A"+i),notified=false))
                 }){Text("Ajan ekle")}
             }
+            TextButton(onClick=onNewTab){Text("Yeni ajan sekmesi aç")}
             for(m in board.members){
                 val t=live.firstOrNull{it.id==m.tab&&it.url==m.url}
                 val observed=ProjectMessages.reported(t?.reply.orEmpty())
@@ -64,7 +65,9 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
                     m.mark in setOf(ProjectMark.VERIFIED,ProjectMark.REPORTED)->Color(0xFF72E4CE)
                     else->Color(0xFFFFC477)
                 }
-                Column(Modifier.fillMaxWidth().background(tint.copy(alpha=.12f),RoundedCornerShape(8.dp)).padding(8.dp)){
+                var flash by remember(m.alias){mutableStateOf(false)}
+                LaunchedEffect(m.mark,t==null){if(m.mark in setOf(ProjectMark.ERROR,ProjectMark.APPROVAL)||m.tab.isNotBlank()&&t==null){repeat(2){flash=true;delay(220);flash=false;delay(220)}}else flash=false}
+                Column(Modifier.fillMaxWidth().background(tint.copy(alpha=if(flash) .42f else .12f),RoundedCornerShape(8.dp)).padding(8.dp)){
                     Text(m.alias+" · "+m.mark.label,color=tint)
                     Text("Son durum: "+(t?.phase?:if(m.tab.isBlank())"Sekme atanmadı" else "Sekme yok / değişti"),fontSize=11.sp,color=Color.LightGray)
                     Text("Beklenen: "+if(m.mark in setOf(ProjectMark.REPORTED,ProjectMark.VERIFIED))"Orkestratör doğrulaması" else "Güncel görev sonucu",fontSize=11.sp,color=Color.LightGray)
@@ -77,8 +80,8 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
                             else Toast.makeText(context,"Sekme başka proje veya ajana bağlı.",Toast.LENGTH_SHORT).show()
                         }){Text(candidate.title.ifBlank{"Sohbet"}.take(55))}
                     }
-                    if(ProjectMessages.valid(board.link))TextButton(onClick={copy(ProjectMessages.agent(board.link,m.alias))}){Text("Görev mesajını hazırla")}
-                    if(t!=null&&observed!=null)TextButton(onClick={
+                    if(ProjectMessages.valid(board.link))TextButton(onClick={if(t!=null)onPrepare(t.id,t.url,ProjectMessages.agent(board.link,m.alias))else copy(ProjectMessages.agent(board.link,m.alias))}){Text("Görev mesajını hazırla")}
+                    if(t!=null&&observed!=null&&t.turn.isNotBlank())TextButton(onClick={
                         save(board.copy(members=board.members.map{if(it.alias==m.alias)it.copy(mark=observed,lastTurn=t.turn)else it},notified=false))
                     }){Text("Son cevabı yeniden değerlendir")}
                     TextButton(onClick={
@@ -89,7 +92,7 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
                 }
             }
             if(projectAllReported(board))Text("Bütün ajanlar sonuç bildirdi. GitHub doğrulaması bekleniyor.",color=Color(0xFF72E4CE))
-            if(ProjectMessages.valid(board.link))OutlinedButton(onClick={copy(ProjectMessages.review(board.link))}){Text("Orkestratöre değerlendirme hazırla")}
+            if(ProjectMessages.valid(board.link))OutlinedButton(onClick={onPrepare(root,rootUrl,ProjectMessages.review(board.link))}){Text("Orkestratöre değerlendirme hazırla")}
             TextButton(onClick={save(board.copy(round=board.round+1,notified=false,members=board.members.map{m->m.copy(mark=ProjectMark.WAITING,lastTurn=live.firstOrNull{it.id==m.tab&&it.url==m.url}?.turn.orEmpty())}))}){Text("Yeni tur başlat")}
             TextButton(onClick={if(removeConfirm){ProjectTrackStore.remove(context,root);removeConfirm=false}else removeConfirm=true}){Text(if(removeConfirm)"Takibi kaldırmayı onayla" else "Projeyi takipten çıkar")}
         }

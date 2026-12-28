@@ -68,10 +68,12 @@ internal object ProjectTrackStore {
         require(b.members.size<=12&&b.members.map{it.alias}.distinct().size==b.members.size)
         boards[b.root]=b;persist(c)
     }
+    fun rootFor(tab:String):String?=boards.values.firstOrNull{it.root==tab||it.members.any{m->m.tab==tab}}?.root
+    fun diagnostic(root:String):JSONObject?=boards[root]?.let{b->JSONObject().put("round",b.round).put("mode",b.mode.name).put("paused",b.paused).put("linkPresent",b.link.isNotBlank()).put("members",JSONArray(b.members.map{m->JSONObject().put("alias",m.alias).put("tab",m.tab).put("state",m.mark.name).put("route",diagnosticRoute(m.url))}))}
     fun remove(c:Context,root:String){boards.remove(root);persist(c)}
     fun watches(tab:String,url:String)=boards.values.any{!it.paused&&(it.root==tab&&it.url==url||it.members.any{m->m.tab==tab&&m.url==url})}
     fun bind(c:Context,b:ProjectBoard,alias:String,t:ProjectTab):Boolean{
-        if(t.id==b.root||t.url==b.url||boards.values.any{other->other.root==t.id||other.members.any{it.tab==t.id&&(other.root!=b.root||it.alias!=alias)}})return false
+        if(!NativeChatInput.allowed(t.url)||t.id==b.root||t.url==b.url||boards.values.any{other->other.root==t.id||other.members.any{it.tab==t.id&&(other.root!=b.root||it.alias!=alias)}})return false
         val p=AgentProject.fromChat(b.url)
         if(p!=null&&AgentProject.fromChat(t.url)!=p)return false
         set(c,b.copy(members=b.members.map{if(it.alias==alias)it.copy(tab=t.id,url=t.url,mark=ProjectMark.WAITING,lastTurn=t.turn)else it},notified=false))
