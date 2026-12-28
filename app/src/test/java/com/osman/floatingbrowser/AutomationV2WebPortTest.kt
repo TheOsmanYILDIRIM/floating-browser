@@ -70,13 +70,13 @@ class AutomationV2WebPortTest {
     @Test fun baselineAndStableUserTurnPreventReplayAcrossRestore(){
         val base=V2WindowBinding.baseline(V2WindowBinding.reserve(initial(),root,"w"),root,"old")
         assertNull(V2WindowBinding.reply(base,root,page(chat,"old",reply=V2ObservedReply("x","old",false))))
-        val next=page(chat,"new",reply=V2ObservedReply("same","new",false))
+        val next=page(chat,"new",previous="old",reply=V2ObservedReply("same","new",false))
         val t=V2WindowBinding.reply(base,root,next)!!
         val disk=Memory(base);val store=V2Store(disk)
         V2RuntimeCore(store,{1000}).onReply(t)
         disk.s=V2Codec.decode(V2Codec.encode(disk.s))
         assertNull(V2WindowBinding.reply(disk.s,root,next))
-        val later=page(chat,"later",reply=V2ObservedReply("same","later",false))
+        val later=page(chat,"later",previous="new",reply=V2ObservedReply("same","later",false))
         assertEquals(2L,V2WindowBinding.reply(disk.s,root,later)!!.key.number)
     }
 }

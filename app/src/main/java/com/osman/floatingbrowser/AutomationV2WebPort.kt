@@ -123,6 +123,10 @@ internal object V2WindowBinding {
             v.closeRequestedAt!=null||v.state !in setOf(V2TaskState.WORKING,V2TaskState.WAITING))return null
         val records=s.processed.filter{it.key.source==a}
         if(records.any{it.userTurnId==reply.userTurn})return null
+        if(s.messages.any{it.target==a&&it.state in setOf(V2Delivery.SENDING,V2Delivery.UNCERTAIN)})return null
+        val knownPrevious=records.maxByOrNull{it.key.number}?.userTurnId?:v.baselineUser
+        if(o.previousUserTurn!=knownPrevious&&
+            s.messages.none{it.target==a&&it.state==V2Delivery.CONFIRMED&&it.evidence==reply.userTurn})return null
         // A worker's first accepted turn must follow a confirmed assignment or
         // a later known user turn, not an unrelated historical answer.
         if(a.slot!=0&&s.messages.none{it.target==a&&it.kind==V2Kind.ASSIGNMENT&&it.state==V2Delivery.CONFIRMED})return null

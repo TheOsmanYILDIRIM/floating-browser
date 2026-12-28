@@ -267,16 +267,20 @@ internal object SmartLoops{
     val templates=mutableStateListOf<LoopTemplate>()
     val runs=mutableStateMapOf<String,LoopRun>()
     val agentDiagnostics=mutableStateMapOf<String,String>()
-    var agentEnabled by mutableStateOf(false)
+    private var legacyAgentEnabled by mutableStateOf(false)
+    var v2OwnsAutomation by mutableStateOf(false)
         private set
+    val agentEnabled get()=legacyAgentEnabled&&!v2OwnsAutomation
+    fun setV2Owner(value:Boolean){v2OwnsAutomation=value}
     var agentSettingChanged:(()->Unit)?=null
     var agentRunChanged:((String)->Unit)?=null
     private var loaded=false
     fun setAgentEnabled(c:Context,enabled:Boolean):Boolean{
         load(c)
+        if(v2OwnsAutomation)return !enabled
         if(agentEnabled==enabled)return true
         if(!prefs(c).edit().putBoolean("agent_global_enabled",enabled).commit())return false
-        agentEnabled=enabled
+        legacyAgentEnabled=enabled
         agentDiagnostics.clear()
         if(!enabled)runs.entries.toList().forEach{(id,run)->
             if(run.agentKey.isNotEmpty()&&(run.status==LoopStatus.RUNNING||run.status==LoopStatus.PAUSED||run.pending))
@@ -289,7 +293,7 @@ internal object SmartLoops{
     fun load(c:Context){
         if(loaded)return
         loaded=true
-        agentEnabled=prefs(c).getBoolean("agent_global_enabled",false)
+        legacyAgentEnabled=prefs(c).getBoolean("agent_global_enabled",false)
         runCatching{
             val array=JSONArray(prefs(c).getString("items","[]"))
             for(i in 0 until minOf(array.length(),50)){
@@ -344,6 +348,7 @@ internal object SmartLoops{
         return AgentLoopProtocol.compactSetupPrompt(key,maxRuns,spec.maxDuration)
     }
     fun start(session:Session,spec:LoopSpec):Boolean{
+        if(v2OwnsAutomation)return false
         if(recentChatKey(session.url)==null||runs[session.id]?.let{it.pending||it.status==LoopStatus.RUNNING}==true)return false
         val now=SystemClock.elapsedRealtime()
         val wait=if(spec.trigger==LoopTrigger.at){
@@ -358,6 +363,7 @@ internal object SmartLoops{
         return true
     }
     fun tick(id:String,url:String,phase:Phase,reply:CompletedReply?,freshUserGrant:Boolean=false,send:(String,()->Boolean,(String)->Unit)->Unit){
+        if(v2OwnsAutomation)return
         val run=runs[id]?:return
         if(run.agentKey.isNotEmpty()&&!agentEnabled)return
         if(run.obsolete(SystemClock.elapsedRealtime())){
@@ -374,7 +380,7 @@ internal object SmartLoops{
         }
         if(!decision.send)return
         val token=run.token
-        val guard={runs[id]?.let{it.token==token&&it.pending&&it.status==LoopStatus.RUNNING&&(it.agentKey.isEmpty()||agentEnabled)&&SystemClock.elapsedRealtime()<it.deadline}==true}
+        val guard={!v2OwnsAutomation&&runs[id]?.let{it.token==token&&it.pending&&it.status==LoopStatus.RUNNING&&(it.agentKey.isEmpty()||agentEnabled)&&SystemClock.elapsedRealtime()<it.deadline}==true}
         val message=if(run.agentKey.isNotEmpty())AgentLoopProtocol.wakeMessage(run.agentKey,run.count+1) else run.spec.message
         send(message,guard){error->
             val current=runs[id]
@@ -395,6 +401,7 @@ internal object SmartLoops{
         return AgentLoopProtocol.compactSetupPrompt(run.agentKey,run.spec.maxRuns-run.count,remaining)
     }
     fun resume(session:Session):Boolean{
+        if(v2OwnsAutomation)return false
         val r=runs[session.id]?:return false
         val now=SystemClock.elapsedRealtime()
         if(r.status!=LoopStatus.PAUSED||r.pending||r.url!=session.url||now>=r.deadline)return false
