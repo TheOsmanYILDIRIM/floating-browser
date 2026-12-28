@@ -9,3 +9,5 @@ Mevcut konuşmadaki hedefi ve onayları koru. GitHub deposunu ve dalını belirl
 ### A2
 - Testleri incele.
 ```
+
+Plan hazır olduğunda görev dosyasının tek GitHub bağlantısını paylaş ve son satırda, gerekiyorsa, `Görevler hazır. 2 ajanı başlat.` gibi doğal dilde öneri yaz (1–3). Bu yalnız bir öneridir; kullanıcı başlatmayı onaylamalıdır. Sonraki turu ancak yeni görevler GitHub'a kaydedildikten sonra öner.

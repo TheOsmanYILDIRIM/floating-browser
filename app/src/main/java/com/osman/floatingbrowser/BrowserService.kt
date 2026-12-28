@@ -95,8 +95,39 @@ class BrowserService:Service() {
                 SmartLoops.setV2Owner(true)
                 diagnostic("v2","journal","failed")
             }
+            runCatching{driveProjectAssignments()}.onFailure{diagnostic("project","assignment","failed")}
             runCatching{driveProjectReviews()}.onFailure{diagnostic("project","review","failed")}
             v2Handler.postDelayed(this,1000L)
+        }
+    }
+    private fun launchProjectPlan(root:String,count:Int,link:String){
+        val board=ProjectTrackStore.boards[root]?:return
+        val parent=windows[root]?:return
+        if(board.paused||board.mode==ProjectMode.MANUAL||board.members.isNotEmpty()||parent.s.url!=board.url||count !in 1..MAX_AGENT_SESSIONS||!ProjectMessages.valid(link)||SmartLoops.v2Blocks(root))return
+        val project=AgentProject.fromChat(board.url)
+        val start=project?:runCatching{val u=java.net.URI(board.url);u.scheme+"://"+u.host+"/"}.getOrNull()?.takeIf{NativeChatInput.allowed(it)}?:return
+        val members=mutableListOf<ProjectMember>()
+        for(n in 1..count){
+            val capacity=liveTabCapacity()
+            if(if(project!=null)!capacity.canOpenAgent(root)else !capacity.canOpenNormal)break
+            val child=Session(start=start).apply{mode=Mode.MINI;lastUsed=0;if(project!=null){agentParent=root;agentAlias="A"+n;agentRole="Proje"}}
+            if(add(child,restoring=true)==null)break
+            members.add(ProjectMember("A"+n,child.id,start,dispatch=ProjectDispatch.QUEUED))
+        }
+        if(members.size<count){ProjectTrackStore.set(this,board.copy(link=link,paused=true,members=members));v2Notice("Sekme kapasitesi yetersiz. Açılan sekmelerde otomatik gönderim duraklatıldı.");return}
+        ProjectTrackStore.set(this,board.copy(link=link,members=members))
+        windows.values.forEach{it.syncPromptHook(true)}
+        refreshDock()
+    }
+    private fun driveProjectAssignments(){
+        for(board in ProjectTrackStore.boards.values.toList()){
+            if(board.paused||board.mode==ProjectMode.MANUAL)continue
+            val root=windows[board.root]?:continue
+            if(root.s.url!=board.url||root.s.phase in setOf(Phase.ACTION,Phase.ERROR)){ProjectTrackStore.set(this,board.copy(paused=true));continue}
+            for(m in board.members.filter{it.dispatch==ProjectDispatch.QUEUED}){
+                val w=windows[m.tab]?:continue
+                w.sendProjectAssignment(board,m)
+            }
         }
     }
     private fun driveProjectReviews(){
@@ -2426,6 +2457,23 @@ class BrowserService:Service() {
             nativeDraftUrl=if(next.isEmpty())"" else expectedUrl
             nativeNotice="";showManager(false);openNativeComposer()
         }
+        internal fun sendProjectAssignment(board:ProjectBoard,m:ProjectMember){
+            val expected=m.url
+            if(m.tab!=s.id||expected!=s.url||expected!=web.url||!teamCanSend()||!teamDraftClear||SmartLoops.v2Blocks(s.id))return
+            if(!ProjectTrackStore.claimAssignment(this@BrowserService,board.root,board.round,m.alias))return
+            fun authorized():Boolean{
+                val current=ProjectTrackStore.boards[board.root]?:return false
+                val member=current.members.firstOrNull{it.alias==m.alias}?:return false
+                val parent=windows[current.root]?:return false
+                return current.round==board.round&&!current.paused&&current.mode!=ProjectMode.MANUAL&&current.link==board.link&&parent.s.url==current.url&&parent.s.phase !in setOf(Phase.ERROR,Phase.ACTION)&&member.tab==s.id&&member.url==expected&&member.dispatch==ProjectDispatch.SENDING&&attached&&web.url==expected&&teamOnline&&teamPageFault.isBlank()&&s.phase in setOf(Phase.IDLE,Phase.READY)&&!nativeOpen&&nativeDraft.text.isBlank()&&!SmartLoops.blocksManual(s.id)&&!SmartLoops.v2Blocks(s.id)
+            }
+            diagnostic(s.id,"project_assignment","started")
+            sendPreparedMessage(expected,ProjectMessages.automaticAgent(board.link,m.alias,board.round),null,::authorized){error->
+                ProjectTrackStore.finishAssignment(this@BrowserService,board.root,board.round,m.alias,web.url.orEmpty(),error.isEmpty())
+                diagnostic(s.id,"project_assignment",if(error.isEmpty())"confirmed" else "uncertain")
+                if(error.isNotEmpty())v2Notice(m.alias+" görevi doğrulanamadı; otomatik tekrar yapılmadı.")
+            }
+        }
         internal fun sendProjectReview(board:ProjectBoard){
             val reply=completedReply?:return
             if(board.root!=s.id||board.url!=s.url||reply.url!=s.url||reply.truncated||reply.userMessageId.isBlank()||s.phase!=Phase.READY||!teamCanSend()||!teamDraftClear||SmartLoops.v2Blocks(s.id))return
@@ -3963,6 +4011,7 @@ class BrowserService:Service() {
                                         onPrepare={id,expected,text->close();selectWindow(id);windows[id]?.prepareProjectDraft(expected,text)},
                                         onNewTab={close();val start=AgentProject.fromChat(rootWindow.s.url)?: "https://chatgpt.com/";add(Session(start=start))},
                                         onChanged={windows.values.toList().forEach{it.syncPromptHook(true)}},
+                                        onLaunch={count,link->close();launchProjectPlan(rootWindow.s.id,count,link)},
                                         canStart=!(v2Runtime?.address(rootWindow.s.id)!=null||teams[rootWindow.s.id]?.closed==false||SmartLoops.visibleRun(rootWindow.s)?.let{it.agentKey.isNotBlank()&&it.blocksNewStart(SystemClock.elapsedRealtime())}==true))
                                 }
                                 BrowserMenuSection.PAGE->{

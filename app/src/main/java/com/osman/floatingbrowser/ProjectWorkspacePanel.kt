@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 @Composable
-internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,tabs:()->List<ProjectTab>,onOpen:(String)->Unit,onDiagnostics:()->Unit,onContext:()->Unit,onPrepare:(String,String,String)->Unit,onNewTab:()->Unit,onChanged:()->Unit,canStart:Boolean){
+internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,tabs:()->List<ProjectTab>,onOpen:(String)->Unit,onDiagnostics:()->Unit,onContext:()->Unit,onPrepare:(String,String,String)->Unit,onNewTab:()->Unit,onChanged:()->Unit,onLaunch:(Int,String)->Unit,canStart:Boolean){
     val board=ProjectTrackStore.boards[root]
     var live by remember(root){mutableStateOf(tabs())}
     var link by remember(root,board?.link){mutableStateOf(board?.link.orEmpty())}
@@ -40,7 +40,10 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
             Text("Ana sohbet değişti. Eski proje korunuyor; yeni sohbete manuel aktarım gerekir.",color=Color(0xFFFFC477))
             TextButton(onClick={if(removeConfirm){ProjectTrackStore.remove(context,root);onChanged();removeConfirm=false}else removeConfirm=true}){Text(if(removeConfirm)"Eski takibi kaldırmayı onayla" else "Takibi kaldır")}
         }else{
-            val suggested=ProjectMessages.find(live.firstOrNull{it.id==root}?.reply.orEmpty())
+            val latest=live.firstOrNull{it.id==root}?.reply.orEmpty()
+            val suggested=ProjectMessages.find(latest)
+            val proposal=ProjectMessages.proposedCount(latest)
+            val planLink=suggested?:board.link
             Text("Proje · Tur "+board.round,color=Color.White,fontSize=15.sp)
             Text("GitHub erişimi gerekmez. Durumlar ajan beyanıdır; GitHub doğrulamasını orkestratör yapar.",color=Color.LightGray,fontSize=11.sp)
             TextButton(onClick={onPrepare(root,rootUrl,ProjectMessages.setup())}){Text("Orkestratör rehberini hazırla")}
@@ -53,6 +56,7 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
             }
             if(autoConfirm)OutlinedButton(onClick={save(board.copy(mode=ProjectMode.AUTO));autoConfirm=false}){Text("Otomatik proje bildirimine izin ver")}
             Text(when(board.mode){ProjectMode.AUTO->"Bu mod, tüm ajanlar sonuç bildirdiğinde hazır orkestratör sohbetine bir kez otomatik değerlendirme bildirimi gönderir.";ProjectMode.SEMI->"Ajanlar sonuç bildirdiğinde sana haber verilir; orkestratöre bildirimi sen başlatırsın.";ProjectMode.MANUAL->"Durumları ve bildirimleri sen yönetirsin."},color=Color.LightGray,fontSize=11.sp)
+            if(proposal!=null&&board.members.isEmpty()&&!board.paused&&board.mode!=ProjectMode.MANUAL&&ProjectMessages.valid(planLink))OutlinedButton(onClick={onLaunch(proposal,planLink)}){Text("$proposal ajanı aç ve görevleri otomatik gönder · onayla")}
             if(board.review!=ProjectReview.NONE)Text("Değerlendirme: "+when(board.review){ProjectReview.SENDING->"Gönderiliyor";ProjectReview.SENT->"Gönderildi";ProjectReview.UNCERTAIN->"Belirsiz · sohbeti kontrol et";else->""},fontSize=12.sp,color=if(board.review==ProjectReview.UNCERTAIN)Color(0xFFFF7585)else Color.LightGray)
             Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
                 OutlinedButton(onClick={save(board.copy(paused=!board.paused))}){Text(if(board.paused)"Devam" else "Duraklat")}
@@ -74,6 +78,7 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
                 LaunchedEffect(m.mark,t==null){if(m.mark in setOf(ProjectMark.ERROR,ProjectMark.APPROVAL)||m.tab.isNotBlank()&&t==null){repeat(2){flash=true;delay(220);flash=false;delay(220)}}else flash=false}
                 Column(Modifier.fillMaxWidth().background(tint.copy(alpha=if(flash) .42f else .12f),RoundedCornerShape(8.dp)).padding(8.dp)){
                     Text(m.alias+" · "+m.mark.label,color=tint)
+                    Text("Görev iletimi: "+when(m.dispatch){ProjectDispatch.MANUAL->"Manuel";ProjectDispatch.QUEUED->"Sırada";ProjectDispatch.SENDING->"Gönderiliyor";ProjectDispatch.SENT->"Gönderildi";ProjectDispatch.UNCERTAIN->"Belirsiz · kontrol et"},fontSize=11.sp,color=if(m.dispatch==ProjectDispatch.UNCERTAIN)Color(0xFFFF7585)else Color.LightGray)
                     Text("Son durum: "+(t?.phase?:if(m.tab.isBlank())"Sekme atanmadı" else "Sekme yok / değişti"),fontSize=11.sp,color=Color.LightGray)
                     Text("Beklenen: "+if(m.mark in setOf(ProjectMark.REPORTED,ProjectMark.VERIFIED))"Orkestratör doğrulaması" else "Güncel görev sonucu",fontSize=11.sp,color=Color.LightGray)
                     if(observed!=null&&observed!=m.mark)Text("Son cevapta durum bildirimi var: "+observed.label,fontSize=11.sp,color=Color(0xFFFFC477))
@@ -98,7 +103,7 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
             }
             if(projectAllReported(board))Text("Bütün ajanlar sonuç bildirdi. GitHub doğrulaması bekleniyor.",color=Color(0xFF72E4CE))
             if(ProjectMessages.valid(board.link))OutlinedButton(onClick={onPrepare(root,rootUrl,ProjectMessages.review(board.link))}){Text("Orkestratöre değerlendirme hazırla")}
-            TextButton(enabled=board.review!=ProjectReview.SENDING,onClick={if(nextRoundConfirm){save(board.copy(round=board.round+1,notified=false,review=ProjectReview.NONE,members=board.members.map{m->m.copy(mark=ProjectMark.WAITING,lastTurn=live.firstOrNull{it.id==m.tab&&it.url==m.url}?.turn.orEmpty())}));nextRoundConfirm=false}else nextRoundConfirm=true}){Text(if(nextRoundConfirm)"Yeni görevlerin hazır olduğunu onayla" else "Yeni tur başlat")}
+            TextButton(enabled=board.review!=ProjectReview.SENDING,onClick={if(nextRoundConfirm){save(board.copy(round=board.round+1,notified=false,review=ProjectReview.NONE,members=board.members.map{m->m.copy(mark=ProjectMark.WAITING,lastTurn=live.firstOrNull{it.id==m.tab&&it.url==m.url}?.turn.orEmpty(),dispatch=if(board.mode!=ProjectMode.MANUAL&&live.any{it.id==m.tab&&it.url==m.url})ProjectDispatch.QUEUED else ProjectDispatch.MANUAL)}));nextRoundConfirm=false}else nextRoundConfirm=true}){Text(if(nextRoundConfirm)"Yeni görevleri başlatmayı onayla" else "Yeni tur başlat")}
             TextButton(onClick={if(removeConfirm){ProjectTrackStore.remove(context,root);onChanged();removeConfirm=false}else removeConfirm=true}){Text(if(removeConfirm)"Takibi kaldırmayı onayla" else "Projeyi takipten çıkar")}
         }
         TextButton(onClick=onDiagnostics){Text("Mevcut teşhis kaydını dışa aktar")}
