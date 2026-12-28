@@ -83,7 +83,7 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
                     Text("Beklenen: "+if(m.mark in setOf(ProjectMark.REPORTED,ProjectMark.VERIFIED))"Orkestratör doğrulaması" else "Güncel görev sonucu",fontSize=11.sp,color=Color.LightGray)
                     if(observed!=null&&observed!=m.mark)Text("Son cevapta durum bildirimi var: "+observed.label,fontSize=11.sp,color=Color(0xFFFFC477))
                     if(t!=null)TextButton(onClick={onOpen(t.id)}){Text("Sohbeti aç")}
-                    TextButton(onClick={binding=if(binding==m.alias)"" else m.alias}){Text("Sekme bağla / değiştir")}
+                    TextButton(enabled=m.dispatch!=ProjectDispatch.SENDING,onClick={binding=if(binding==m.alias)"" else m.alias}){Text("Sekme bağla / değiştir")}
                     if(binding==m.alias)for(candidate in live.filter{it.id!=root}.take(20)){
                         TextButton(onClick={
                             if(ProjectTrackStore.bind(context,board,m.alias,candidate))binding=""
@@ -103,7 +103,7 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
             }
             if(projectAllReported(board))Text("Bütün ajanlar sonuç bildirdi. GitHub doğrulaması bekleniyor.",color=Color(0xFF72E4CE))
             if(ProjectMessages.valid(board.link))OutlinedButton(onClick={onPrepare(root,rootUrl,ProjectMessages.review(board.link))}){Text("Orkestratöre değerlendirme hazırla")}
-            TextButton(enabled=board.review!=ProjectReview.SENDING,onClick={if(nextRoundConfirm){save(board.copy(round=board.round+1,notified=false,review=ProjectReview.NONE,members=board.members.map{m->m.copy(mark=ProjectMark.WAITING,lastTurn=live.firstOrNull{it.id==m.tab&&it.url==m.url}?.turn.orEmpty(),dispatch=if(board.mode!=ProjectMode.MANUAL&&live.any{it.id==m.tab&&it.url==m.url})ProjectDispatch.QUEUED else ProjectDispatch.MANUAL)}));nextRoundConfirm=false}else nextRoundConfirm=true}){Text(if(nextRoundConfirm)"Yeni görevleri başlatmayı onayla" else "Yeni tur başlat")}
+            TextButton(enabled=board.review!=ProjectReview.SENDING&&board.members.none{it.dispatch==ProjectDispatch.SENDING||it.dispatch==ProjectDispatch.UNCERTAIN},onClick={if(nextRoundConfirm){save(board.copy(round=board.round+1,notified=false,review=ProjectReview.NONE,members=board.members.map{m->m.copy(mark=ProjectMark.WAITING,lastTurn=live.firstOrNull{it.id==m.tab&&it.url==m.url}?.turn.orEmpty(),dispatch=if(board.mode!=ProjectMode.MANUAL&&live.any{it.id==m.tab&&it.url==m.url})ProjectDispatch.QUEUED else ProjectDispatch.MANUAL)}));nextRoundConfirm=false}else nextRoundConfirm=true}){Text(if(nextRoundConfirm)"Yeni görevleri başlatmayı onayla" else "Yeni tur başlat")}
             TextButton(onClick={if(removeConfirm){ProjectTrackStore.remove(context,root);onChanged();removeConfirm=false}else removeConfirm=true}){Text(if(removeConfirm)"Takibi kaldırmayı onayla" else "Projeyi takipten çıkar")}
         }
         TextButton(onClick=onDiagnostics){Text("Mevcut teşhis kaydını dışa aktar")}

@@ -196,6 +196,7 @@ internal fun loopDecision(input:LoopRun,now:Long,phase:Phase,reply:CompletedRepl
         run=run.copy(status=LoopStatus.RUNNING,agentWaiting=false,waitStarted=null,agentUserAnswered=false,note="Agent waiting for user reply")
     }
     if(run.status!=LoopStatus.RUNNING)return LoopDecision(run)
+    if(reply!=null&&AutomationSafetyStop.detected(reply.text))return LoopDecision(run.copy(status=LoopStatus.STOPPED,note="Platform safety notice; stopped"))
     if(now>=run.deadline)return LoopDecision(run.copy(status=if(run.agentKey.isNotEmpty())LoopStatus.STOPPED else LoopStatus.DONE,note="Time limit"))
     if(phase==Phase.ERROR||phase==Phase.ACTION)return LoopDecision(run.copy(status=LoopStatus.PAUSED,note=if(phase==Phase.ERROR)"Chat error" else "Approval required"))
     if(phase!=Phase.READY||reply==null||reply.url!=run.url||reply.revision<=run.sent)return LoopDecision(run)
@@ -274,13 +275,14 @@ internal object SmartLoops{
     val agentEnabled get()=legacyAgentEnabled&&!v2OwnsAutomation
     fun setV2Owner(value:Boolean){v2OwnsAutomation=value}
     var v2WindowOccupied:((String)->Boolean)?=null
-    fun v2Blocks(id:String)=v2OwnsAutomation&&(v2WindowOccupied?.invoke(id)!=false)
+    fun v2Blocks(id:String)=v2OwnsAutomation&&runCatching{v2WindowOccupied?.invoke(id)!=false}.getOrDefault(true)
     var agentSettingChanged:(()->Unit)?=null
     var agentRunChanged:((String)->Unit)?=null
     private var loaded=false
     fun setAgentEnabled(c:Context,enabled:Boolean):Boolean{
         load(c)
-        if(v2OwnsAutomation)return !enabled
+        if(enabled)return false // old embedded command protocol is retired
+        if(v2OwnsAutomation)return true
         if(agentEnabled==enabled)return true
         if(!prefs(c).edit().putBoolean("agent_global_enabled",enabled).commit())return false
         legacyAgentEnabled=enabled
@@ -296,7 +298,9 @@ internal object SmartLoops{
     fun load(c:Context){
         if(loaded)return
         loaded=true
-        legacyAgentEnabled=prefs(c).getBoolean("agent_global_enabled",false)
+        // Retire the old chat suffix on upgrade. Existing templates and chats are retained.
+        legacyAgentEnabled=false
+        prefs(c).edit().putBoolean("agent_global_enabled",false).apply()
         runCatching{
             val array=JSONArray(prefs(c).getString("items","[]"))
             for(i in 0 until minOf(array.length(),50)){

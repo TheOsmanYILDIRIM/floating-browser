@@ -166,14 +166,9 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
 }
 @Composable private fun GlobalAgentSwitch(context:Context,onNotice:(String)->Unit){
     Surface(color=Panel,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
-        Row(Modifier.fillMaxWidth().padding(10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            Column(Modifier.weight(1f)){
-                Text(tr("AI Smart Loop · Genel","AI Smart Loop · Global"),fontWeight=FontWeight.SemiBold,color=Accent)
-                Text(tr("Açıkken tüm sohbetlerde gönderdiğin mesajlara döngü protokolü otomatik eklenir. AI gerektiğinde başlatır; kapatınca AI döngüleri durur.","When enabled, the loop protocol is appended to messages in every chat. AI starts as needed; disabling stops AI loops."),fontSize=12.sp,color=Muted)
-            }
-            Switch(checked=SmartLoops.agentEnabled,onCheckedChange={enabled->
-                if(!SmartLoops.setAgentEnabled(context,enabled))onNotice(tr("Ayar kaydedilemedi.","Could not save setting."))
-            })
+        Column(Modifier.fillMaxWidth().padding(10.dp)){
+            Text(tr("Bağımsız Smart Loop","Independent Smart Loop"),fontWeight=FontWeight.SemiBold,color=Accent)
+            Text(tr("Normal sohbetlerde süre önerisi geldiğinde Sohbet araçları menüsünden tek seferlik takibi onayla. Kayıtlı Loop şablonları da kullanılabilir.","Approve a one-time timer from Chat tools after a timing proposal. Saved Loop templates remain available."),fontSize=12.sp,color=Muted)
         }
     }
 }

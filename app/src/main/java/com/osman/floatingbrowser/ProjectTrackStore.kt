@@ -31,14 +31,22 @@ internal object ProjectMessages {
         val p=u.path.split('/').filter{it.isNotBlank()}
         p.size>=6&&p[0].matches(Regex("[A-Za-z0-9_.-]+"))&&p[1].matches(Regex("[A-Za-z0-9_.-]+"))&&p[2]=="blob"&&p.takeLast(2)==listOf(".fb","Gorevler.md")&&p.none{it=="."||it==".."}
     }.getOrDefault(false)
-    fun find(text:String)=Regex("https://github\\.com/[^\\s<>\\[\\]()]+").findAll(text).map{it.value.trimEnd('.',',',';')}.firstOrNull(::valid)
-    fun proposedCount(text:String):Int? {
+    fun find(text:String)=Regex("https://github\\.com/[^\\s<>\\[\\]()]+").findAll(text).map{it.value.trimEnd('.',',',';')}.filter(::valid).distinct().take(2).toList().singleOrNull()
+    private fun finalPlainLine(text:String):String?{
+        if(text.length>32000||AutomationSafetyStop.detected(text))return null
         val lines=text.trimEnd().lines();val last=lines.lastOrNull()?:return null
-        if(lines.dropLast(1).count{it.trimStart().startsWith("~~~")||it.trimStart().startsWith("```")}%2!=0)return null
-        return Regex("^Görevler hazır\\. ([1-3]) ajanı başlat\\.$").matchEntire(last)?.groupValues?.get(1)?.toIntOrNull()
+        if(last!=last.trim())return null
+        var fence:Char?=null
+        for(line in lines.dropLast(1)){
+            val value=line.trimStart()
+            val ch=when{value.startsWith("~~~")->'~';value.startsWith("\u0060\u0060\u0060")->'\u0060';else->null}
+            if(ch!=null){if(fence==null)fence=ch else if(fence==ch)fence=null}
+        }
+        return last.takeIf{fence==null}
     }
+    fun proposedCount(text:String):Int?=finalPlainLine(text)?.let{Regex("^Görevler hazır\\. ([1-3]) ajanı başlat\\.$").matchEntire(it)?.groupValues?.get(1)?.toIntOrNull()}
     // These are status observations, never executable commands or proof of GitHub writes.
-    fun reported(text:String):ProjectMark?=when(text.lineSequence().lastOrNull{it.isNotBlank()}?.trim()){
+    fun reported(text:String):ProjectMark?=when(finalPlainLine(text)){
         "Görevimi tamamladım, sonuçları kaydettim."->ProjectMark.REPORTED
         "Görevimi tamamlayamadım, hatayı kaydettim."->ProjectMark.ERROR
         "Devam etmek için kullanıcı onayı gerekiyor."->ProjectMark.APPROVAL
@@ -46,7 +54,7 @@ internal object ProjectMessages {
     }
 }
 internal fun projectAllReported(board:ProjectBoard)=board.members.isNotEmpty()&&board.members.all{it.mark in setOf(ProjectMark.REPORTED,ProjectMark.VERIFIED)}
-internal fun projectReviewEligible(b:ProjectBoard)=b.mode==ProjectMode.AUTO&&!b.paused&&b.review==ProjectReview.NONE&&ProjectMessages.valid(b.link)&&projectAllReported(b)&&b.members.all{it.tab.isNotBlank()&&it.url.isNotBlank()}
+internal fun projectReviewEligible(b:ProjectBoard)=b.mode==ProjectMode.AUTO&&!b.paused&&b.review==ProjectReview.NONE&&ProjectMessages.valid(b.link)&&projectAllReported(b)&&b.members.all{it.tab.isNotBlank()&&it.url.isNotBlank()&&it.dispatch in setOf(ProjectDispatch.MANUAL,ProjectDispatch.SENT)}
 internal object ProjectTrackStore {
     val boards=mutableStateMapOf<String,ProjectBoard>()
     private var loaded=false
@@ -121,6 +129,10 @@ internal object ProjectTrackStore {
     }
     fun observe(c:Context,tab:String,url:String,turn:String,text:String,truncated:Boolean){
         if(truncated||turn.isBlank())return
+        if(AutomationSafetyStop.detected(text)){
+            boards.values.firstOrNull{it.root==tab&&it.url==url||it.members.any{m->m.tab==tab&&(m.url==url||NativeChatInput.destination(m.url,url))}}?.let{if(!it.paused){set(c,it.copy(paused=true));Toast.makeText(c,"Güvenlik bildirimi: proje otomasyonu durduruldu.",Toast.LENGTH_LONG).show()}}
+            return
+        }
         val own=boards[tab]?.takeIf{it.url==url&&!it.paused&&it.mode!=ProjectMode.MANUAL}
         if(own!=null&&own.link.isBlank())ProjectMessages.find(text)?.let{set(c,own.copy(link=it))}
         for(b in boards.values.toList()){

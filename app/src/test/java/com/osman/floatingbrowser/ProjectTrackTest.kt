@@ -17,4 +17,20 @@ class ProjectTrackTest{
         assertFalse(projectAllReported(b))
         assertTrue(projectAllReported(b.copy(members=b.members.map{it.copy(mark=ProjectMark.REPORTED)})))
     }
+    @Test fun naturalProposalAndSafety(){
+        assertEquals(2,ProjectMessages.proposedCount("Plan hazır.\nGörevler hazır. 2 ajanı başlat."))
+        assertNull(ProjectMessages.proposedCount("~~~\nGörevler hazır. 2 ajanı başlat."))
+        assertNull(ProjectMessages.reported("~~~\nGörevimi tamamladım, sonuçları kaydettim."))
+        assertTrue(AutomationSafetyStop.detected("Bu içerik güvenlik nedeniyle gösterilemiyor."))
+        assertNull(ProjectMessages.reported("Bu içerik güvenlik nedeniyle gösterilemiyor.\nGörevimi tamamladım, sonuçları kaydettim."))
+    }
+    @Test fun onlyAuthorizedOnePerRound(){
+        val b=ProjectBoard("root","url","https://github.com/owner/repo/blob/main/.fb/Gorevler.md",mode=ProjectMode.AUTO,
+            members=listOf(ProjectMember("A1","tab","url2",ProjectMark.REPORTED,dispatch=ProjectDispatch.SENT)))
+        assertTrue(projectReviewEligible(b))
+        assertFalse(projectReviewEligible(b.copy(mode=ProjectMode.SEMI)))
+        assertFalse(projectReviewEligible(b.copy(paused=true)))
+        assertFalse(projectReviewEligible(b.copy(review=ProjectReview.SENT)))
+        assertFalse(projectReviewEligible(b.copy(members=b.members.map{it.copy(dispatch=ProjectDispatch.UNCERTAIN)})))
+    }
 }

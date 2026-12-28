@@ -53,6 +53,10 @@ internal class V2AndroidRuntime(
         }
     }
     fun halt(){store.halt()}
+    fun occupiedForMigration(id:String):Boolean{
+        val a=address(id)?:return false;val s=snapshot()
+        return s.maySend()||s.messages.any{m->m.target.sameLane(a)&&(m.state in setOf(V2Delivery.SENDING,V2Delivery.UNCERTAIN)||m.state==V2Delivery.FAILED&&m.decisionRequired)}
+    }
     fun retry(id:String)=sender.retry(id)
     fun skip(id:String)=sender.skip(id)
     fun suffix(id:String,url:String):String {
