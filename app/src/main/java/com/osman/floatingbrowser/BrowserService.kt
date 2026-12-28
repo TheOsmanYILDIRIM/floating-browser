@@ -145,6 +145,7 @@ class BrowserService:Service() {
     private data class TeamMail(val root:String,val target:String,val text:String,val retries:Int=0,val kind:String="event",val at:Long=SystemClock.elapsedRealtime(),val warned:Boolean=false)
     private val relayWatchNotices=mutableMapOf<String,String>()
     private val teamMail=mutableStateListOf<TeamMail>()
+    private val relayWaitGroups=mutableMapOf<String,MutableSet<Set<String>>>()
     private val teamCounts=mutableMapOf<String,Int>()
     private val agentOutbox=AgentOutbox(changed={persistAgentRuntime()})
     private val archivedLoops=mutableMapOf<String,ArchivedLoop>()
@@ -274,6 +275,7 @@ class BrowserService:Service() {
         val t=teams[root]?:return
         if(t.closed)return
         teamMail.removeAll{it.root==root}
+        relayWaitGroups.keys.removeAll{it.startsWith(root+"|")}
         val completion=when(t.completionDelivery){
             OutboxState.PENDING->OutboxState.DROPPED
             OutboxState.SENT->OutboxState.UNCERTAIN
@@ -286,7 +288,7 @@ class BrowserService:Service() {
         })
         persistAgentRuntime()
         diagnostic(root,"team_stop",if(reason.startsWith("Time limit"))"time_limit_partial" else "stopped")
-        if(reason.startsWith("Time limit"))Toast.makeText(this,"Smart Agents: "+reason+". FB LIST shows retained results.",Toast.LENGTH_LONG).show()
+        if(reason.startsWith("Time limit"))Toast.makeText(this,"Smart Agents: "+reason+". Ajanların durumunu isteyerek kayıtlı sonuçları görebilirsin.",Toast.LENGTH_LONG).show()
     }
     private fun driveTeam(t0:AgentTeam){
         var t=teams[t0.root]?:return
@@ -340,6 +342,19 @@ class BrowserService:Service() {
         // Normal progress stays local. Queue one complete result once all work settles.
         // If the bounded mailbox is temporarily full, try again on a later root tick.
         val settled=teams[t.root]?:return
+        val groupKey=settled.root+"|"+settled.deadline
+        val groups=relayWaitGroups[groupKey]
+        if(settled.finished())relayWaitGroups.remove(groupKey)
+        else if(groups!=null){
+            groups.toList().forEach{ids->
+                val selected=settled.workers.filter{it.assignment.id in ids}
+                if(selected.size==ids.size&&selected.all{it.state.terminal()}){
+                    val summary=selected.joinToString("\n"){it.assignment.id+" · "+it.state.name+": "+it.note}
+                    if(mail(settled,settled.root,"Beklediğin ajanların sonuçları:\n"+summary,kind="result"))groups.remove(ids)
+                }
+            }
+            if(groups.isEmpty())relayWaitGroups.remove(groupKey)
+        }
         val result=settled.completionMessage()
         if(result!=null&&mail(settled,settled.root,result,kind="completion")){
             teams[settled.root]=settled.copy(completionQueued=true,completionDelivery=OutboxState.PENDING);persistAgentRuntime()
@@ -415,7 +430,7 @@ class BrowserService:Service() {
         // Permanent chat deletion is intentionally unavailable. Local CLOSE
         // retains the chat and remains supported.
         if(c.op=="DELETE"){
-            coordinatorReceipt(window,reply,"Permanent deletion disabled. Use FB CLOSE to close local tabs without deleting conversations.")
+            coordinatorReceipt(window,reply,"Permanent deletion disabled. Sohbeti silmeden sekmeyi kapat.")
             return true
         }
         if(AgentTeamProtocol.inventory(c)){
@@ -486,7 +501,15 @@ class BrowserService:Service() {
         val note=AgentTeamProtocol.note(c)
         if(id==t.root){
             when(c.op){
-                "WAIT"->return true
+                "WAIT"->{
+                    val ids=c.data.optJSONArray("ids")
+                    if(ids!=null){
+                        val wanted=(0 until ids.length()).map{ids.getString(it)}.toSet()
+                        if(wanted.isEmpty()||wanted.any{t.worker(it)==null})return false
+                        if(wanted.size<t.workers.size)relayWaitGroups.getOrPut(t.root+"|"+t.deadline){mutableSetOf()}.add(wanted)
+                    }
+                    driveTeam(t);return true
+                }
                 "DONE"->{if(!t.finished())return false;stopTeam(id);return true}
                 "STOP"->{
                     if(target==null){stopTeam(id);return true}
@@ -1158,7 +1181,7 @@ class BrowserService:Service() {
             }.take(3) else emptyList()
             val role=if(s.agentParent.isNotBlank())s.agentAlias.ifBlank{"Alt ajan"} else null
             val active=if(forDelivery)null else AgentLoopProtocol.compactActiveHook(SmartLoops.visibleRun(s),SystemClock.elapsedRealtime())
-            if(active!=null)return "\n\n"+active+(if(children.isEmpty())"" else "\nAlt sekmeler: "+children.joinToString(", "){agentRoleLabel(it.first)}+" (güncel durum: FB LIST)")
+            if(active!=null)return "\n\n"+active+"\n"+AgentTeamProtocol.compactHook(role,children,includeState=false)
             return "\n\n[FB_CAP:"+agentCapabilityKey+"]\n"+AgentTeamProtocol.compactHook(role,children,includeState=false)
         }
         internal var historyBusy by mutableStateOf(false)
@@ -1536,10 +1559,10 @@ class BrowserService:Service() {
             val proof=o.optJSONObject("identity")?:return
             val id=proof.optString("id").take(128)
             val text=proof.optString("text")
-            if(id.isBlank()||text !in setOf("Hazırım, görevimi bekliyorum.","FB READY","[FB_TEAM:"+ticket.key+":READY:{}]"))return
+            if(id.isBlank()||text!="Hazırım, görevimi bekliyorum.")return
             val turn=url+"|"+id
             if(!commandLedger.canTry(turn,0))return
-            val command=if(text in setOf("Hazırım, görevimi bekliyorum.","FB READY"))AgentTeamProtocol.Command("READY",JSONObject()) else AgentTeamProtocol.parse(text,ticket.key)?:return
+            val command=AgentTeamProtocol.Command("READY",JSONObject())
             val reply=CompletedReply(url,0,text,false,emptyList(),id)
             if(handleTeam(this,reply,command)){
                 commandLedger.accept(turn)
@@ -1748,16 +1771,18 @@ class BrowserService:Service() {
         fun matchesReply(reply:CompletedReply):Boolean =
             attached&&s.mode==Mode.MINI&&s.phase==Phase.READY&&completedReply==reply&&web.url==reply.url&&chatHost(Uri.parse(reply.url).host)
         private var completedReplyFreshGrant=false
+        private var verifiedRelayLoopText:String?=null
         private fun clearCompletedReply(){
             replyReadTicket++;agentReplyReading=false;agentScanSettling=false
-            completedReplyFreshGrant=false;completedReply=null;readRevision=-1;readUrl=""
+            completedReplyFreshGrant=false;verifiedRelayLoopText=null;completedReply=null;readRevision=-1;readUrl=""
             if(replyPopupId==s.id)closeReplyPopup()
         }
         private fun tickLoop(revision:Int,url:String){
             val team=teamOf(s.id)
             if(team!=null&&!team.closed&&(!teamValid(team)||!teamRouteAllowsSend(team,s.id,url,false)))return
             val reply=completedReply?.takeIf{it.revision==revision&&it.url==url}
-            SmartLoops.tick(s.id,url,s.phase,reply,completedReplyFreshGrant){message,guard,done->
+            val internalReply=if(SmartLoops.visibleRun(s)?.agentKey?.isNotBlank()==true)reply?.copy(text=verifiedRelayLoopText.orEmpty()) else reply
+            SmartLoops.tick(s.id,url,s.phase,internalReply,completedReplyFreshGrant){message,guard,done->
                 if(reply==null){done("No confirmed reply");return@tick}
                 sendQuickReply(reply,message,done,guard)
             }
@@ -1793,6 +1818,7 @@ class BrowserService:Service() {
                 if(ticket!=replyReadTicket)return@evaluateJavascript
                 agentReplyReading=false
                 if(!attached||v!==web||pageEpoch!=epoch||v.url!=url||s.phase!=Phase.READY)return@evaluateJavascript
+                var relayLoopText:String?=null
                 val reply=runCatching{
                     val o=JSONObject(raw?:"null")
                     if(o.optString("url")!=url||o.optInt("revision")!=revision)null
@@ -1805,8 +1831,8 @@ class BrowserService:Service() {
                         val helpGrant=o.optBoolean("agentGrant")&&observedHeader.isNotBlank()&&observedHeader==helpHeader&&helpUrl==url&&helpKey==grantKey&&standaloneDelivery==null&&!quickSending
                         val eventGrant=o.optBoolean("agentGrant")&&observedHeader.isNotBlank()&&observedHeader==lastTeamDeliveryHeader&&pendingDelivery==null&&teamOf(s.id)?.let{teamValid(it)}==true
                         val shortProof=fresh||helpGrant||eventGrant||run!=null&&o.optString("userMessageId").isNotBlank()&&o.optInt("wakeStep",-1)==run.count
-                        val canonical=if(shortProof)AgentLoopProtocol.compact(rawText,grantKey,run?.count) else null
-                        CompletedReply(url,revision,canonical?:rawText,o.optBoolean("truncated"),
+                        relayLoopText=if(shortProof&&!o.optBoolean("truncated"))RelayProtocol.canonical(RelayProtocol.parse(rawText,s.agentParent.isNotBlank()),grantKey,run?.count) else null
+                        CompletedReply(url,revision,rawText,o.optBoolean("truncated"),
                             (0 until minOf(a?.length()?:0,12)).map{a!!.optString(it).take(160)},o.optString("userMessageId").take(128))
                     }
                 }.getOrNull()
@@ -1818,6 +1844,7 @@ class BrowserService:Service() {
                 val suspended=teamOf(s.id)?.let{!teamRetired(it)&&!teamValid(it)}==true
                 if(suspended){readRevision=-1;SmartLoops.agentDiagnostics[s.id]="team: suspended; reply retained for read-only retry";return@evaluateJavascript}
                 completedReply=reply
+                verifiedRelayLoopText=relayLoopText
                 val grant=runCatching{JSONObject(raw?:"null").optBoolean("agentGrant")}.getOrDefault(false)
                 completedReplyFreshGrant=grant&&runCatching{JSONObject(raw?:"null").optBoolean("agentFreshUserGrant")}.getOrDefault(false)
                 // A distinct, explicitly authorized later user turn can release
@@ -1839,10 +1866,10 @@ class BrowserService:Service() {
                     val loop=SmartLoops.visibleRun(s)
                     val loopOwnsReply=loop?.let{it.agentKey.isNotEmpty()&&it.blocksNewStart(SystemClock.elapsedRealtime())}==true
                     val status=runCatching{JSONObject(raw?:"null").optString("agentGrantStatus","unknown")}.getOrDefault("unknown")
-                    val command=AgentLoopProtocol.parseStart(reply.text,grantKey)
-                    val currentGroup=teams[s.id]?.takeIf{AgentProject.sameConversation(it.rootUrl,url)}
-                    val shortCommand=AgentTeamProtocol.parseCompact(reply.text,currentGroup?.workers.orEmpty(),s.agentParent.isNotBlank())
-                    val teamCommand=shortCommand?:AgentTeamProtocol.parse(reply.text,grantKey)
+                    val batch=RelayProtocol.parse(reply.text,s.agentParent.isNotBlank())
+                    val command=AgentLoopProtocol.parseStart(relayLoopText.orEmpty(),grantKey)
+                    val teamCommands=batch?.commands.orEmpty()
+                    val teamCommand=teamCommands.firstOrNull()
                     val turnKey=url+"|"+reply.userMessageId
                     val liveTeam=teamOf(s.id)?.takeIf{teamValid(it)}
                     val worker=liveTeam?.member(s.id)
@@ -1851,8 +1878,7 @@ class BrowserService:Service() {
                     val helpGrant=grant&&observedHeader.isNotBlank()&&observedHeader==helpHeader&&helpUrl==url&&helpKey==grantKey&&standaloneDelivery==null&&!quickSending
                     val deliveredGrant=grant&&observedHeader.isNotBlank()&&observedHeader==lastTeamDeliveryHeader&&pendingDelivery==null&&liveTeam!=null
                     val wakeStep=runCatching{JSONObject(raw?:"null").optInt("wakeStep",-1)}.getOrDefault(-1)
-                    val loopTeamGrant=liveTeam!=null&&teamCommand!=null&&teamCommand.op !in setOf("PLAN","DELETE","READY","HELP")&&
-                        liveTeam.allows(s.id,url,teamCommand)&&loopTeamWakeProof(loop,SystemClock.elapsedRealtime(),grantKey,reply,wakeStep)
+                    val loopTeamGrant=liveTeam!=null&&teamCommands.isNotEmpty()&&teamCommands.all{it.op !in setOf("PLAN","DELETE","READY","HELP")&&liveTeam.allows(s.id,url,it)}&&loopTeamWakeProof(loop,SystemClock.elapsedRealtime(),grantKey,reply,wakeStep)
                     val shortAuthorized=completedReplyFreshGrant||helpGrant||deliveredGrant||loopTeamGrant
                     val verifiedWorker=worker!=null&&teamStatusRepairAllowed(worker,lastTeamDeliveryHeader,observedHeader,url,grant,!commandLedger.canTry(turnKey,revision),pendingDelivery!=null)&&
                         reply.userMessageId.isNotBlank()&&!commandLedger.full()&&!SmartLoops.active(s.id)&&teamOnline&&teamFault().isBlank()
@@ -1868,8 +1894,7 @@ class BrowserService:Service() {
                         teamCommand!=null->{
                             if(pendingDelivery!=null){readRevision=-1;"team:delivery-proof-pending"}
                             else if(teamCommand.op=="READY")"team:identity-proof-required"
-                            else if(shortCommand!=null&&!shortAuthorized)"team:short-grant-missing"
-                            else if(shortCommand?.op=="DELETE"&&!completedReplyFreshGrant)"team:delete-needs-fresh-user"
+                            else if(!shortAuthorized)"team:short-grant-missing"
                             else if(!commandLedger.canTry(turnKey,revision))"team:already-consumed"
                             else if(loop?.pending==true){readRevision=-1;"team:loop-send-pending"}
                             else if(loopOwnsReply&&loop!=null&&
@@ -1878,7 +1903,7 @@ class BrowserService:Service() {
                             else{
                                 if(teamCommand.op=="DELETE"){
                                     commandLedger.reject(turnKey,revision)
-                                    coordinatorReceipt(this,reply,"Permanent deletion disabled. Use FB CLOSE to retain the conversation.")
+                                    coordinatorReceipt(this,reply,"Permanent deletion disabled. Sohbeti korumak için sekmeyi kapat.")
                                     "team:delete-disabled"
                                 }else if(teamCommand.op=="HELP"){
                                     val workerHelp=liveTeam?.member(s.id)!=null
@@ -1895,33 +1920,30 @@ class BrowserService:Service() {
                                     }
                                     if(delivered){commandLedger.accept(turnKey);"team:HELP"}
                                     else{commandLedger.reject(turnKey,revision);"team:help-refused"}
-                                }else if(handleTeam(this,reply,teamCommand)){
+                                }else{
+                                    // One verified turn, one ledger acceptance, multiple individually gated actions.
                                     commandLedger.accept(turnKey)
-                                    if(liveTeam!=null&&worker!=null&&teamCommand.op in setOf("DONE","WAIT","SIGNAL","BLOCKED","STOP")){
+                                    var accepted=0
+                                    for(c in teamCommands){
+                                        if(handleTeam(this,reply,c))accepted++ else coordinatorRejection(this,reply,c)
+                                    }
+                                    if(accepted>0&&liveTeam!=null&&worker!=null&&teamCommands.any{it.op in setOf("DONE","WAIT","SIGNAL","BLOCKED","STOP")}){
                                         teams[liveTeam.root]?.member(s.id)?.let{updateWorker(liveTeam.root,it.copy(repairCount=0))}
                                     }
-                                    // One verified final team command owns this reply. Retire
-                                    // the old scheduled wake, never send both effects.
-                                    if(loopOwnsReply)SmartLoops.stop(s.id,"Team command accepted")
-                                    "team:"+teamCommand.op
-                                }else{
-                                    commandLedger.reject(turnKey,revision)
-                                    coordinatorRejection(this,reply,teamCommand)
-                                    "team:rejected"
+                                    if(accepted>0&&batch?.loop==null&&loopOwnsReply)SmartLoops.stop(s.id,"Team request accepted")
+                                    if(command!=null&&!loopOwnsReply&&teamFault().isBlank()&&(s.agentParent.isBlank()||completedReplyFreshGrant||worker?.assignment?.allowLoop==true)){
+                                        if(!SmartLoops.startFromReply(s,reply.copy(text=relayLoopText.orEmpty()),grantKey))coordinatorReceipt(this,reply,"Tekrar yazma isteği başlatılamadı.")
+                                    }
+                                    if(accepted>0)"team:"+teamCommand.op else "team:rejected"
                                 }
                             }
-                        }
-                        teamCommand==null&&shortAuthorized&&s.agentParent.isBlank()&&compactControlLine(reply.text)?.startsWith("FB SEND ")==true&&commandLedger.canTry(turnKey,revision)->{
-                            commandLedger.reject(turnKey,revision)
-                            coordinatorReceipt(this,reply,"SEND rejected: rol bulunamadı, birden fazla eşleşme var veya komut biçimi geçersiz. FB LIST ile güncel rolleri kontrol et.")
-                            "team:send-target-not-resolved"
                         }
                         loopOwnsReply->"loop:continuation"
                         command==null->"no-start-command"
                         liveTeam!=null&&!completedReplyFreshGrant&&worker?.assignment?.allowLoop!=true->"team:loop-opt-in-required"
                         commandLedger.full()->"turn-limit"
                         !commandLedger.canTry(turnKey,revision)->"already-consumed"
-                        shortAuthorized&&teamFault().isBlank()&&SmartLoops.startFromReply(s,reply,grantKey)->{
+                        shortAuthorized&&teamFault().isBlank()&&SmartLoops.startFromReply(s,reply.copy(text=relayLoopText.orEmpty()),grantKey)->{
                             commandLedger.accept(turnKey)
                             Toast.makeText(this@BrowserService,tr("Smart Loop başladı · "+command.seconds+" sn","Smart Loop started · "+command.seconds+" s"),Toast.LENGTH_SHORT).show()
                             "started"
@@ -1937,7 +1959,7 @@ class BrowserService:Service() {
                         if(current!=null&&current.state in setOf(AgentWork.WORKING,AgentWork.WAITING)){
                             val next=current.copy(repairCount=current.repairCount+1,repairTotal=current.repairTotal+1)
                             if(current.repairCount==0&&current.repairTotal<3&&teamDraftClear&&mail(liveTeam,s.id,
-                                "Önceki işi tekrar yapma. Mevcut sonucu doğrula ve son satırda şunlardan birini kullan: Görevimi tamamladım, sonuç: … / Devam edemiyorum: … / Şimdilik bekliyorum: … .",kind="repair")){
+                                "Önceki işi tekrar yapma. Mevcut sonucu doğrula ve doğal istek bölümünde bildir.",kind="repair")){
                                 workerState(liveTeam.root,next,AgentWork.WORKING,"Status correction queued")
                             }else{
                                 workerState(liveTeam.root,next,AgentWork.BLOCKED,"Invalid or missing status; inspect before retry")

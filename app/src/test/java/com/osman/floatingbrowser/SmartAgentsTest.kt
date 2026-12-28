@@ -224,7 +224,7 @@ class SmartAgentsTest {
         assertFalse(teamStatusRepairAllowed(w,"nonce","nonce",url,true,false,true))
         assertTrue(teamContextCheckpoint(w,"").contains("checkpoint"))
         assertFalse(teamReplyCheckpoint("result\n[FB_TEAM:$key:DONE:{}]").contains(key))
-        assertTrue(AgentTeamProtocol.prompt(key,a).contains("BLOCKED:"))
+        assertTrue(AgentTeamProtocol.prompt(key,a).contains("Ana sohbete ilerleyemediğimi söyle:"))
         assertTrue(AgentTeamProtocol.prompt(key).contains("## Koordinatör"))
     }
     @Test fun onlyCompletedWorkerTabsCanCloseAndEffortIsStrict(){
@@ -315,16 +315,14 @@ class SmartAgentsTest {
     }
     @Test fun coordinatorPromptTeachesActualSubtabCreationWithValidPlan(){
         val prompt=AgentTeamProtocol.prompt(key)
-        val line=prompt.lines().single{it.startsWith("[FB_TEAM:$key:PLAN:")}
-        val assignments=AgentTeamProtocol.parse(line,key)?.let{AgentTeamProtocol.plan(it)}!!
-        assertEquals(listOf("A1","A2","A3"),assignments.map{it.id})
+        assertTrue(prompt.contains("A1'e yeni sohbet aç ve şunu yapıştır:"))
+        val line=RelayProtocol.BEGIN+"\nA1'e yeni sohbet aç ve şunu yapıştır: Araştır\nA2'ye yeni sohbet aç ve şunu yapıştır: Test et\n"+RelayProtocol.END
+        val assignments=AgentTeamProtocol.plan(RelayProtocol.parse(line,false)!!.commands.single())!!
+        assertEquals(listOf("A1","A2"),assignments.map{it.id})
         assertTrue(assignments.all{it.after.isEmpty()&&it.reasoning=="inherit"})
-        assertTrue(prompt.contains("alt sekmelerini"))
-        assertTrue(prompt.contains("AYNI yanıtta son satıra PLAN"))
-        assertTrue(prompt.contains("PLAN gönderilmesi sekmelerin açıldığına kanıt değildir"))
         val childPrompt=AgentTeamProtocol.prompt(key,assignments.first())
-        assertFalse(childPrompt.lines().any{it.startsWith("[FB_TEAM:$key:PLAN:")})
-        assertTrue(childPrompt.contains("başka ajan veya alt sekme açma yetkin yok"))
+        assertFalse(childPrompt.contains("A1'e yeni sohbet aç"))
+        assertTrue(childPrompt.contains("Başka ajan veya alt sekme açma yetkin yok"))
     }
 
     @Test fun compactPlanUsesRoleNamesAndKeepsGroupBoundaries(){
@@ -343,9 +341,9 @@ class SmartAgentsTest {
         assertNull(AgentTeamProtocol.parseCompact("FB HELP\nFB LIST",emptyList(),false))
         assertEquals("HELP",AgentTeamProtocol.parseCompact("FB HELP",emptyList(),false)!!.op)
         val hook=AgentTeamProtocol.compactHook(null,listOf("Code" to "WORKING"))
-        assertTrue(hook.contains("FB HELP")&&hook.contains("Code"))
+        assertTrue(hook.contains(RelayProtocol.HELP)&&hook.contains("Code"))
         assertFalse(hook.contains("FB OPEN"));assertTrue(hook.contains("A1"))
-        assertTrue(hook.length*5<AgentTeamProtocol.prompt(key).length)
+        assertTrue(hook.length<AgentTeamProtocol.prompt(key).length)
     }
 
     @Test fun naturalTeamCommandsKeepExistingPlanAndScope(){

@@ -169,7 +169,7 @@
        const step=finalLine.match(/^\[FB_AGENT:([a-f0-9]{32}):[0-9]{1,3}:(?:WAKE:([0-9]{1,4})|DONE|STOP|NEED_USER)\]$/);
        const matched=start||step;
        const team=finalLine.match(/^\[FB_TEAM:([a-f0-9]{32}):(PLAN|READY|WAKE|SIGNAL|WAIT|DONE|STOP|BLOCKED|INSPECT|RECOVER|HANDOFF|CLOSE|REASON|DELETE|RENAME):(\{.{0,3400}\})\]$/);
-       const command=!!matched&&matched[1]===agentKey&&(!matched[2]||Number(matched[2])>=10&&Number(matched[2])<=3600)||!!team&&team[1]===agentKey||/^FB (?:HELP|READY|OPEN|LIST|INSPECT|SEND|WAIT|DONE|STOP|BLOCKED|SIGNAL|CLOSE|DELETE|RENAME|REASON|RECOVER|HANDOFF|LOOP)(?: .{1,3400})?$/.test(finalLine);
+       const command=(finalLine==="İsteklerim bu kadar."&&text.trimEnd().split(/\r?\n/).filter(x=>x==="Senden şunları istiyorum:").length===1)||finalLine==="Hazırım, görevimi bekliyorum."||!!matched&&matched[1]===agentKey&&(!matched[2]||Number(matched[2])>=10&&Number(matched[2])<=3600)||!!team&&team[1]===agentKey||/^FB (?:HELP|READY|OPEN|LIST|INSPECT|SEND|WAIT|DONE|STOP|BLOCKED|SIGNAL|CLOSE|DELETE|RENAME|REASON|RECOVER|HANDOFF|LOOP)(?: .{1,3400})?$/.test(finalLine);
        // Missing status is diagnostic only; native also checks the exact delivery nonce.
        const delivered=!!ev.grant&&!!ev.teamHeader&&/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href));
        if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser&&(o.terminal||state==="IDLE"&&(command||delivered))){
@@ -1079,7 +1079,7 @@
    window.__floatingReceiptPrepare=(url,rev,text,token,header,help=false)=>{
      if(!agentKey||agentScope!==hookScope()||!sameReply(url,rev)||!(help===true?url===location.href&&manualRoute(url):sameProjectChat(url,location.href))||
         !/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9-]{36}$/.test(header||"")||
-        typeof text!=="string"||!text.startsWith(header+"\n")||(help===true?!text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")||replyText(latestMessage()).split(/\r?\n/).at(-1)!=="FB HELP":text.includes("[FB_CAP:"))||
+        typeof text!=="string"||!text.startsWith(header+"\n")||(help===true?!text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")||!replyText(latestMessage()).trimEnd().endsWith("Senden şunları istiyorum:\nKullanabileceğim istekleri bana göster.\nİsteklerim bu kadar."):text.includes("[FB_CAP:"))||
         !token||agentFault()||deliveryUser(header))return "STALE";
      const ev=agentEvidence(agentKey);
      if(!ev.grant||ev.continuation||ev.teamHeader)return "STALE";

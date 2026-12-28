@@ -60,7 +60,7 @@ class SmartLoopTest{
         assertEquals(key,AgentLoopProtocol.commandKey(cap,active))
         val hook=AgentLoopProtocol.activeHook(active,1000)!!
         assertTrue(hook.contains("[FB_CAP:"+key+"]"))
-        assertTrue(hook.contains("[FB_AGENT:"+key+":0:WAKE:N]"))
+        assertTrue(hook.contains(RelayProtocol.LOOP))
         assertFalse(hook.contains(cap))
         assertFalse(hook.contains("[FB_START:"))
         assertFalse(hook.contains("[FB_TEAM:"))
@@ -139,7 +139,7 @@ class SmartLoopTest{
         val paused=loopDecision(r,1000,Phase.READY,bad).run
         assertTrue(paused.protocolPaused())
         assertEquals(k,AgentLoopProtocol.commandKey("other",paused))
-        assertTrue(AgentLoopProtocol.activeHook(paused,1000)!!.contains("[FB_AGENT:"+k+":1:WAKE:N]"))
+        assertTrue(AgentLoopProtocol.activeHook(paused,1000)!!.contains(RelayProtocol.LOOP))
         val wake=reply(3,"[FB_AGENT:"+k+":1:WAKE:10]").copy(userMessageId="new")
         assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake).run)
         assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake.copy(userMessageId="old"),true).run)
@@ -180,7 +180,7 @@ class SmartLoopTest{
         assertFalse(route.blocksNewStart(2000));assertNull(AgentLoopProtocol.compactActiveHook(route,2000))
         assertTrue(route.copy(note="Approval required").blocksNewStart(2000))
         assertTrue(route.copy(note="Paused by user").blocksNewStart(2000))
-        assertTrue(AgentLoopProtocol.compactSetupPrompt(k,30,120000).contains("FB LOOP 60"))
+        assertTrue(AgentLoopProtocol.compactSetupPrompt(k,30,120000).contains(RelayProtocol.LOOP))
     }
 
     @Test fun needUserResumesSameKeyAndStepOnlyWithNewAnswer(){
