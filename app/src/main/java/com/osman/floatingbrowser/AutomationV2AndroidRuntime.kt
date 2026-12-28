@@ -18,6 +18,8 @@ internal class V2AndroidRuntime(
     private val reading=mutableMapOf<String,Long>()
     private val sender=V2Sender(store,V2WebPort(store,surface,clock),clock,render=render)
     private val reported=mutableSetOf<String>()
+    private val observations=mutableMapOf<String,String>()
+    fun observationStatus(id:String)=observations[id].orEmpty()
     fun snapshot()=store.read()
     fun recover(){
         sender.recoverAfterRestart()
@@ -89,9 +91,14 @@ internal class V2AndroidRuntime(
                 val a=V2Slots.address(g.id,v)
                 val w=surface(v.windowId)?:continue
                 val o=w.observation?.takeIf{it.url==w.url&&clock()-it.observedAt in 0..V2WebPort.MAX_OBSERVATION_AGE}?:continue
-                val t=V2WindowBinding.reply(snapshot(),a,o)?:continue
+                val current=snapshot()
+                observations[v.windowId]=V2WindowBinding.rejection(current,a,o)
+                val t=V2WindowBinding.reply(current,a,o)?:continue
                 readCatalog=catalog()
                 val receipts=core.onReply(t)
+                observations[v.windowId]="reply processed: "+receipts.count{it.accepted}+" accepted, "+receipts.count{!it.accepted}+" rejected"
+                if(receipts.isEmpty()&&t.text.contains("ISTEKLER",ignoreCase=true)||receipts.isEmpty()&&t.text.contains("İSTEKLER",ignoreCase=true))
+                    warn("envelope:"+g.id+":"+v.number+":"+t.key.number,"V2: komut bölümü okunamadı.")
                 for(rc in receipts.filter{!it.accepted})warn("reply:"+g.id+":"+v.number+":"+t.key.number+":"+rc.line,
                     "V2 A"+v.number+": "+rc.detail)
             }

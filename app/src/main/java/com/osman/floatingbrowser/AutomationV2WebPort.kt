@@ -123,6 +123,19 @@ internal object V2WindowBinding {
         if(!s.current(a)||v.baselineSet)return s
         return s.withSlot(a.group,v.copy(baselineSet=true,baselineUser=userId))
     }
+    fun rejection(s:V2Snapshot,a:V2Address,o:V2ObservedPage):String {
+        val v=s.slot(a.group,a.slot)?:return "slot missing"
+        if(!s.maySend())return "automation halted"
+        if(!s.current(a)||!AgentProject.sameConversation(a.conversation,o.url))return "route mismatch"
+        if(!v.baselineSet)return "baseline missing"
+        if(o.lastUserTurn.isBlank())return "user turn ID missing"
+        if(o.lastUserTurn==v.baselineUser)return "waiting for new user turn"
+        if(s.processed.any{it.key.source==a&&it.userTurnId==o.lastUserTurn})return "already processed"
+        if(o.reply==null)return "waiting for stable assistant reply: "+o.state.name
+        if(o.reply.truncated)return "reply too large"
+        if(s.messages.any{it.target==a&&it.state in setOf(V2Delivery.SENDING,V2Delivery.UNCERTAIN)})return "delivery proof pending"
+        return if(reply(s,a,o)==null)"reply pairing or task state rejected" else "reply ready"
+    }
     fun reply(s:V2Snapshot,a:V2Address,o:V2ObservedPage):V2AssistantTurn?{
         val v=s.slot(a.group,a.slot)?:return null
         val reply=o.reply?:return null

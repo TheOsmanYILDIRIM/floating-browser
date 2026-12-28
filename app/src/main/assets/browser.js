@@ -1016,17 +1016,73 @@
        turn?.getAttribute?.("data-message-id")||e.getAttribute?.("data-turn-id")||
        turn?.getAttribute?.("data-turn-id")||"").slice(0,128);
    }
+   // Preserve source soft breaks in ordinary Markdown paragraphs. innerText
+   // collapses them into spaces in Chromium, hiding the command envelope.
+   // Preserve code/quote boundaries so examples never gain command authority.
+   function v2ReplyText(e){
+     const blocks=Array.from(e?.querySelectorAll?.('[data-markdown-text-style],.markdown,[data-bubble-text]')||[]);
+     const outer=blocks.filter(b=>!blocks.some(parent=>parent!==b&&parent.contains?.(b)));
+     const roots=outer.length?outer:[messageBody(e)];
+     function walk(n){
+       if(!n)return "";
+       if(n.nodeType===3)return n.nodeValue||"";
+       const tag=String(n.tagName||"").toUpperCase();
+       if(/^(BUTTON|SCRIPT|STYLE|SVG|NOSCRIPT)$/.test(tag)||n.getAttribute?.("aria-hidden")==="true")return "";
+       if(tag==="BR")return "\n";
+       if(!n.childNodes?.length)return n.textContent||n.innerText||"";
+       const body=Array.from(n.childNodes).map(walk).join("");
+       if(tag==="PRE")return "\n~~~\n"+body+"\n~~~\n";
+       if(tag==="BLOCKQUOTE"||tag==="LI")return "\n"+body.trim().split(/\r?\n/).map(x=>"> "+x).join("\n")+"\n";
+       if(tag==="CODE")return "\u0060"+body+"\u0060";
+       return /^(P|DIV|SECTION|ARTICLE|H[1-6]|UL|OL|TABLE|TR)$/.test(tag)?"\n"+body+"\n":body;
+     }
+     return roots.map(walk).join("\n").replace(/\r\n/g,"\n").trim();
+   }
+   // V2 completion is a passive observation, independent of legacy grants.
+   // A terminal assistant paired to a stable user turn can be recovered
+   // after a missed BUSY transition. Native ownership/baseline checks still
+   // decide whether the turn may execute; this does not authorize history.
+   let v2Candidate="",v2Since=0;
+   function v2Completed(user,id){
+     const e=latestMessage(),o=observed();
+     if(!id||!user||!e||role(e)!=="assistant"||
+       !(user.compareDocumentPosition?.(e)&4)||agentFault()||
+       !["IDLE","UNKNOWN"].includes(o.state)||busySeen){
+       v2Candidate="";return null;
+     }
+     const text=v2ReplyText(e);
+     if(!text||!o.signature){v2Candidate="";return null;}
+     const key=location.href+"\n"+id+"\n"+o.signature+"\n"+text;
+     const legacy=window.__floatingReadReply("");
+     if(!legacy){
+       // Terminal controls are strong completion evidence. For layouts
+       // without them, require the exact trailing V2 envelope and a stable
+       // idle composer, not arbitrary prose or a guessed response state.
+       const lines=text.trimEnd().split("\n");
+       const marker=x=>x.trim().replace(/^\*\*|\*\*$/g,"").replace(/İ/g,"I");
+       const explicit=lines.some(x=>marker(x)==="ISTEKLER")&&marker(lines.at(-1)||"")==="ISTEKLER SONU";
+       if(!o.terminal&&!(o.state==="IDLE"&&explicit&&composer())){
+         v2Candidate="";return null;
+       }
+       if(v2Candidate!==key){v2Candidate=key;v2Since=Date.now();return null;}
+       if(Date.now()-v2Since<(o.terminal?1800:4500))return null;
+     }
+     return {text:text.slice(0,32000),truncated:text.length>32000,userTurn:id,revision:legacy?.revision||0};
+   }
    window.__floatingV2Snapshot=()=>{
      if(!manualRoute(location.href))return null;
      scan();
-     const users=new Map();
+     const users=new Map(),nodes=new Set();
      for(const selector of ['[data-message-author-role]','[data-message-role]','[data-testid="user-message"]',
        'article[data-turn],section[data-turn]','[data-chatgpt-search-unit-key]','[data-testid^="conversation-turn-"]']){
-       for(const node of all(selector)){
-         if(role(node)!=="user")continue;
-         const id=v2TurnId(node);
-         if(id&&!users.has(id))users.set(id,node);
-       }
+       for(const node of all(selector))if(role(node)==="user")nodes.add(node);
+     }
+     // An article and its nested message can expose different turn/message
+     // IDs for the SAME user turn. Count only the deepest role-bearing node.
+     const leaves=[...nodes].filter(n=>![...nodes].some(other=>n!==other&&n.contains?.(other)));
+     for(const node of leaves){
+       const id=v2TurnId(node);
+       if(id&&!users.has(id))users.set(id,node);
      }
      const current=latestUser(),id=v2TurnId(current);
      const ordered=[...users.entries()].sort((a,b)=>a[1]===b[1]?0:
@@ -1040,12 +1096,12 @@
      else if(phase==="BUSY"||busySeen)state="BUSY";
      else if(!editor||phase!=="IDLE"||current&&!id)state="UI_CHANGED";
      else if(draft(editor)||composerHasAttachment(editor))state="DRAFT";
-     const reply=window.__floatingReadReply("");
+     const reply=v2Completed(current,id);
      return {url:location.href,state,fault,hasUser:!!current,lastUserTurn:id,
        draftClear:!!editor&&!draft(editor)&&!composerHasAttachment(editor)&&phase!=="BUSY"&&!busySeen,
        previousUserTurn:index>0?ordered[index-1][0]:"",
        lastUserText:text.slice(0,32000),userTextTruncated:text.length>32000,
-       reply:reply&&id?{text:reply.text,truncated:reply.truncated,userTurn:id,revision:reply.revision}:null};
+       reply:reply};
    };
    // Pull-only history for an explicit same-project read request. No scroll,
    // navigation, click, composer access or message sending.

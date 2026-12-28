@@ -3931,6 +3931,7 @@ class BrowserService:Service() {
                                         onClick={close();toggleV2(this@BrowserWindow)},
                                         detail=if(snapshot?.maySend()==true)"Otomasyon etkin" else "Kayıtlar korunur")
                                     if(group!=null&&snapshot!=null){
+                                        Text(runtime?.observationStatus(s.id).orEmpty(),fontSize=12.sp,color=Muted)
                                         for(v in group.slots){
                                             val label=if(v.number==0)"0 · Orkestratör" else "A"+v.number
                                             val loop=snapshot.loops.firstOrNull{it.address.group==group.id&&it.address.slot==v.number}
