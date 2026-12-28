@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 @Composable
-internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,tabs:()->List<ProjectTab>,onOpen:(String)->Unit,onDiagnostics:()->Unit,onContext:()->Unit,onPrepare:(String,String,String)->Unit,onNewTab:()->Unit,onChanged:()->Unit,onLaunch:(Int,String)->Unit,canStart:Boolean){
+internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,tabs:()->List<ProjectTab>,onOpen:(String)->Unit,onDiagnostics:()->Unit,onContext:()->Unit,onPrepare:(String,String,String)->Unit,onNewTab:()->Unit,onChanged:()->Unit,onLaunch:(Int,String)->Unit,onTransfer:(ProjectTab)->Boolean,canStart:Boolean){
     val board=ProjectTrackStore.boards[root]
     var live by remember(root){mutableStateOf(tabs())}
     var link by remember(root,board?.link){mutableStateOf(board?.link.orEmpty())}
@@ -25,6 +25,8 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
     var removeConfirm by remember(root){mutableStateOf(false)}
     var autoConfirm by remember(root){mutableStateOf(false)}
     var nextRoundConfirm by remember(root){mutableStateOf(false)}
+    var transferOpen by remember(root){mutableStateOf(false)}
+    var transferTarget by remember(root){mutableStateOf("")}
     LaunchedEffect(root){while(true){live=tabs();delay(1000)}}
     fun copy(text:String){
         (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Floating Browser",text))
@@ -32,6 +34,7 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
     }
     fun save(b:ProjectBoard){ProjectTrackStore.set(context,b);onChanged()}
     Column(Modifier.fillMaxWidth().padding(6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        if(board?.safetyStopped==true)Text("Güvenlik bildirimi nedeniyle otomasyon durduruldu. Bu proje kaydı otomatik gönderim için yeniden kullanılamaz.",color=Color(0xFFFF7585),fontSize=12.sp)
         if(board==null){
             Text("Normal sohbeti proje olarak takip et. Önce hedefi birlikte planla.",color=Color.White,fontSize=13.sp)
             if(!canStart)Text("Önce eski otomasyonun çalışmasını durdur.",color=Color(0xFFFFC477))
@@ -59,7 +62,7 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
             if(proposal!=null&&board.members.isEmpty()&&!board.paused&&board.mode!=ProjectMode.MANUAL&&ProjectMessages.valid(planLink))OutlinedButton(onClick={onLaunch(proposal,planLink)}){Text("$proposal ajanı aç ve görevleri otomatik gönder · onayla")}
             if(board.review!=ProjectReview.NONE)Text("Değerlendirme: "+when(board.review){ProjectReview.SENDING->"Gönderiliyor";ProjectReview.SENT->"Gönderildi";ProjectReview.UNCERTAIN->"Belirsiz · sohbeti kontrol et";else->""},fontSize=12.sp,color=if(board.review==ProjectReview.UNCERTAIN)Color(0xFFFF7585)else Color.LightGray)
             Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                OutlinedButton(onClick={save(board.copy(paused=!board.paused))}){Text(if(board.paused)"Devam" else "Duraklat")}
+                OutlinedButton(enabled=!board.safetyStopped,onClick={save(board.copy(paused=!board.paused))}){Text(if(board.paused)"Devam" else "Duraklat")}
                 OutlinedButton(enabled=board.members.size<12,onClick={
                     val i=(1..12).first{n->board.members.none{it.alias=="A"+n}}
                     save(board.copy(members=board.members+ProjectMember("A"+i),notified=false))
@@ -105,6 +108,15 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
             if(ProjectMessages.valid(board.link))OutlinedButton(onClick={onPrepare(root,rootUrl,ProjectMessages.review(board.link))}){Text("Orkestratöre değerlendirme hazırla")}
             TextButton(enabled=board.review!=ProjectReview.SENDING&&board.members.none{it.dispatch==ProjectDispatch.SENDING||it.dispatch==ProjectDispatch.UNCERTAIN},onClick={if(nextRoundConfirm){save(board.copy(round=board.round+1,notified=false,review=ProjectReview.NONE,members=board.members.map{m->m.copy(mark=ProjectMark.WAITING,lastTurn=live.firstOrNull{it.id==m.tab&&it.url==m.url}?.turn.orEmpty(),dispatch=if(board.mode!=ProjectMode.MANUAL&&live.any{it.id==m.tab&&it.url==m.url})ProjectDispatch.QUEUED else ProjectDispatch.MANUAL)}));nextRoundConfirm=false}else nextRoundConfirm=true}){Text(if(nextRoundConfirm)"Yeni görevleri başlatmayı onayla" else "Yeni tur başlat")}
             TextButton(onClick={if(removeConfirm){ProjectTrackStore.remove(context,root);onChanged();removeConfirm=false}else removeConfirm=true}){Text(if(removeConfirm)"Takibi kaldırmayı onayla" else "Projeyi takipten çıkar")}
+        }
+        if(board!=null&&!board.safetyStopped){
+            TextButton(onClick={if(!board.paused)save(board.copy(paused=true));transferOpen=!transferOpen;transferTarget=""}){Text("Proje kaydını yeni sohbete taşı")}
+            if(transferOpen){
+                Text("Önce eski sohbetin bağlamını kopyala ve yeni sohbete aktar. Burada yalnızca takip kaydı taşınır; otomasyon duraklatılmış kalır.",color=Color.LightGray,fontSize=11.sp)
+                for(candidate in live.filter{projectTransferRoute(board.url,it.url)&&it.phase=="READY"&&it.turn.isNotBlank()&&!board.members.any{m->m.tab==it.id}}.take(20)){
+                    TextButton(onClick={if(transferTarget==candidate.id){if(onTransfer(candidate)){transferOpen=false;transferTarget="";onOpen(candidate.id)}else Toast.makeText(context,"Aktarım yapılamadı; açık gönderimleri ve hedef sohbeti kontrol et.",Toast.LENGTH_LONG).show()}else transferTarget=candidate.id}){Text(if(transferTarget==candidate.id)"Bu sohbete taşımayı onayla" else candidate.title.ifBlank{"Sohbet"}.take(55))}
+                }
+            }
         }
         TextButton(onClick=onDiagnostics){Text("Mevcut teşhis kaydını dışa aktar")}
         TextButton(onClick=onContext){Text("Sohbet bağlamını taşı")}

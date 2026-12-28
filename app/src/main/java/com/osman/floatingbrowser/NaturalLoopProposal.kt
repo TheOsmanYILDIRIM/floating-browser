@@ -5,7 +5,7 @@ internal object NaturalLoopProposal {
     const val MESSAGE="Floating Browser zamanlayıcısı: İstenen süre doldu. Önceki yetkili işi kontrol et."
     private val sentence=Regex("^([1-9][0-9]{0,3}) saniye sonra tekrar kontrol edelim\\.$")
     fun seconds(text:String):Int? {
-        if(text.length>32000)return null
+        if(text.length>32000||AutomationSafetyStop.detected(text))return null
         val lines=text.trimEnd().lines()
         if(lines.isEmpty()||lines.last()!=lines.last().trim())return null
         val last=sentence.matchEntire(lines.last())?:return null

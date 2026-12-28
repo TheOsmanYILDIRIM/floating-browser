@@ -125,7 +125,8 @@ class BrowserService:Service() {
         for(board in ProjectTrackStore.boards.values.toList()){
             if(board.paused||board.mode==ProjectMode.MANUAL)continue
             val root=windows[board.root]?:continue
-            if(root.s.url!=board.url||root.s.phase in setOf(Phase.ACTION,Phase.ERROR)||AutomationSafetyStop.detected(root.completedReply?.text.orEmpty())){ProjectTrackStore.set(this,board.copy(paused=true));continue}
+            if(AutomationSafetyStop.detected(root.completedReply?.text.orEmpty())||board.members.any{m->AutomationSafetyStop.detected(windows[m.tab]?.completedReply?.text.orEmpty())}){ProjectTrackStore.safetyStop(this,board.root);continue}
+            if(root.s.url!=board.url||root.s.phase in setOf(Phase.ACTION,Phase.ERROR)||board.members.any{m->windows[m.tab]?.s?.phase in setOf(Phase.ACTION,Phase.ERROR)}){ProjectTrackStore.set(this,board.copy(paused=true));continue}
             for(m in board.members.filter{it.dispatch==ProjectDispatch.QUEUED}){
                 val w=windows[m.tab]?:continue
                 w.sendProjectAssignment(board,m)
@@ -138,7 +139,8 @@ class BrowserService:Service() {
             val parent=windows[board.root]?:continue
             if(parent.s.url!=board.url)continue
             val members=board.members.map{m->windows[m.tab]?.takeIf{it.s.url==m.url}}
-            if(parent.s.phase in setOf(Phase.ACTION,Phase.ERROR)||AutomationSafetyStop.detected(parent.completedReply?.text.orEmpty())||members.any{it?.s?.phase in setOf(Phase.ACTION,Phase.ERROR)||AutomationSafetyStop.detected(it?.completedReply?.text.orEmpty())}){
+            if(AutomationSafetyStop.detected(parent.completedReply?.text.orEmpty())||members.any{AutomationSafetyStop.detected(it?.completedReply?.text.orEmpty())}){ProjectTrackStore.safetyStop(this,board.root);v2Notice("Güvenlik bildirimi: proje otomasyonu durduruldu.");continue}
+            if(parent.s.phase in setOf(Phase.ACTION,Phase.ERROR)||members.any{it?.s?.phase in setOf(Phase.ACTION,Phase.ERROR)}){
                 ProjectTrackStore.set(this,board.copy(paused=true));v2Notice("Proje duraklatıldı. Sohbet hatasını veya gerekli onayı kontrol et.");continue
             }
             if(projectReviewEligible(board)&&members.all{it!=null&&it.s.phase==Phase.READY})parent.sendProjectReview(board)
@@ -3985,6 +3987,15 @@ class BrowserService:Service() {
                                         onNewTab={close();val start=AgentProject.fromChat(rootWindow.s.url)?: "https://chatgpt.com/";add(Session(start=start))},
                                         onChanged={windows.values.toList().forEach{it.syncPromptHook(true)}},
                                         onLaunch={count,link->close();launchProjectPlan(rootWindow.s.id,count,link)},
+                                        onTransfer={target->
+                                            val next=windows[target.id]
+                                            val reply=next?.completedReply
+                                            if(next==null||next.s.url!=target.url||next.s.phase!=Phase.READY||reply==null||reply.truncated||reply.userMessageId!=target.turn||AutomationSafetyStop.detected(reply.text)||SmartLoops.v2Blocks(target.id))false
+                                            else if(ProjectTrackStore.transfer(this@BrowserService,rootWindow.s.id,target)){
+                                                windows.values.filter{it.s.agentParent==rootWindow.s.id}.forEach{it.s.agentParent=target.id}
+                                                BrowserState.store(this@BrowserService);refreshDock();true
+                                            }else false
+                                        },
                                         canStart=!(SmartLoops.v2Blocks(rootWindow.s.id)||teams[rootWindow.s.id]?.let{!it.closed&&SmartLoops.agentEnabled}==true||SmartLoops.visibleRun(rootWindow.s)?.let{it.agentKey.isNotBlank()&&it.blocksNewStart(SystemClock.elapsedRealtime())}==true))
                                 }
                                 BrowserMenuSection.PAGE->{

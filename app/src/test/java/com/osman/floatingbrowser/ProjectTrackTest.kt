@@ -33,4 +33,12 @@ class ProjectTrackTest{
         assertFalse(projectReviewEligible(b.copy(review=ProjectReview.SENT)))
         assertFalse(projectReviewEligible(b.copy(members=b.members.map{it.copy(dispatch=ProjectDispatch.UNCERTAIN)})))
     }
+    @Test fun transferScopeAndSafetyStop(){
+        assertTrue(projectTransferRoute("https://chatgpt.com/c/old","https://chatgpt.com/c/new-chat"))
+        assertFalse(projectTransferRoute("https://chatgpt.com/c/old","https://chatgpt.com/c/new"))
+        assertFalse(projectTransferRoute("https://chatgpt.com/g/one/c/old","https://chatgpt.com/g/two/c/next"))
+        assertTrue(projectTransferRoute("https://chatgpt.com/g/one/c/old","https://chatgpt.com/g/one/c/next"))
+        assertFalse(projectTransferRoute("https://chatgpt.com/c/old","https://chat.openai.com/c/next"))
+        assertNull(NaturalLoopProposal.seconds("Bu içerik güvenlik nedeniyle gösterilemiyor.\n60 saniye sonra tekrar kontrol edelim."))
+    }
 }
