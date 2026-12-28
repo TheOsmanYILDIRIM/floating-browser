@@ -6,8 +6,6 @@ import java.io.File
 import java.net.URI
 import java.security.MessageDigest
 import java.util.ArrayDeque
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 // Only machine-generated codes are passed here, never chat text or draft values.
 internal fun diagnosticCode(value:String):String {
@@ -46,20 +44,16 @@ internal class GroupDiagnosticLog(private val maxEvents:Int=512,private val maxG
     }
     fun snapshot(root:String)=JSONArray(rings[root]?.toList()?:emptyList<JSONObject>())
 }
-internal fun writeDiagnosticZip(cache:File,report:JSONObject,at:Long):File{
+internal fun writeDiagnosticJson(cache:File,report:JSONObject,at:Long):File{
     val dir=File(cache,"diagnostic_exports")
     require(dir.mkdirs()||dir.isDirectory)
     val existing=dir.listFiles()?.filter{it.isFile&&it.name.startsWith("floating-diagnostics-")}.orEmpty().sortedByDescending{it.lastModified()}
     existing.drop(4).forEach{it.delete()}
     existing.filter{at-it.lastModified()>86400000L}.forEach{it.delete()}
-    val target=File(dir,"floating-diagnostics-"+at+".zip")
+    val target=File(dir,"floating-diagnostics-"+at+".json")
     val tmp=File(dir,target.name+".tmp")
     try{
-        ZipOutputStream(tmp.outputStream().buffered()).use{zip->
-            zip.putNextEntry(ZipEntry("diagnostics.json"))
-            zip.write(report.toString(2).toByteArray(Charsets.UTF_8))
-            zip.closeEntry()
-        }
+        tmp.writeText(report.toString(2),Charsets.UTF_8)
         check(tmp.renameTo(target))
         return target
     }finally{if(tmp.exists())tmp.delete()}

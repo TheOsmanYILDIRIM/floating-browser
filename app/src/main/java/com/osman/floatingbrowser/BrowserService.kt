@@ -115,20 +115,20 @@ class BrowserService:Service() {
         fun finish(){
             native.put("tabs",JSONArray(tabs.values.toList()))
             native.put("events",diagnosticLog.snapshot(parent.s.id))
-            // Compression and file IO do not run on the main thread.
+            // File IO does not run on the main thread.
             Thread{
-                val result=runCatching{writeDiagnosticZip(cacheDir,native,started)}
+                val result=runCatching{writeDiagnosticJson(cacheDir,native,started)}
                 Handler(Looper.getMainLooper()).post{
                     diagnosticExporting=false
                     if(shuttingDown)return@post
                     result.onSuccess{file->
                         runCatching{
                             val uri=androidx.core.content.FileProvider.getUriForFile(this,packageName+".uploads",file)
-                            val intent=Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM,uri)
+                            val intent=Intent(Intent.ACTION_SEND).setType("application/json").putExtra(Intent.EXTRA_STREAM,uri)
                                 .apply{clipData=ClipData.newRawUri("Floating Browser diagnostics",uri);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)}
-                            startActivity(Intent.createChooser(intent,tr("Tanılama paketini paylaş","Share diagnostic package")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        }.onFailure{Toast.makeText(this,tr("Paket hazır, paylaşım açılamadı","Package created; sharing unavailable"),Toast.LENGTH_LONG).show()}
-                    }.onFailure{Toast.makeText(this,tr("Tanılama paketi oluşturulamadı","Could not create diagnostic package"),Toast.LENGTH_LONG).show()}
+                            startActivity(Intent.createChooser(intent,tr("Tanılama dosyasını paylaş","Share diagnostic file")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure{Toast.makeText(this,tr("Dosya hazır, paylaşım açılamadı","File created; sharing unavailable"),Toast.LENGTH_LONG).show()}
+                    }.onFailure{Toast.makeText(this,tr("Tanılama dosyası oluşturulamadı","Could not create diagnostic file"),Toast.LENGTH_LONG).show()}
                 }
             }.start()
         }

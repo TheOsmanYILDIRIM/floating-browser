@@ -213,6 +213,33 @@ test("automated unanswered click expires without replay or clearing the draft",(
  f.editor.innerText="";assert.equal(f.prepare("Different request"),"PREPARED");
  assert.equal(f.counts().clicks,1);
 });
+test("quick multiline wake accepts exact paragraph text even when insertion reports false",()=>{
+ const f=sendFixture();f.setInsertMode("hook-paragraphs");
+ const msg="[FB_WAKE:"+"a".repeat(32)+":1] Kontrol et.\n\nA1: Bekliyor.\n\nA2: Bekliyor.";
+ assert.equal(f.prepare(msg),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit(),"WAIT");
+ // Simulate a visible new user turn with the actual plain-text content.
+ f.user.innerText=f.user.textContent=msg;
+ assert.equal(f.w.__floatingQuickStatus(),"SENT");
+ assert.deepEqual(f.counts(),{clicks:1,insertions:1});
+});
+test("quick multiline wake waits for exact delayed insertion without replay",()=>{
+ const f=sendFixture();f.setInsertMode("settles-later");
+ const msg="Kontrol et.\n\nA1: Bekliyor.";
+ assert.equal(f.prepare(msg),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit(),"WAIT_INSERT");
+ assert.equal(f.counts().clicks,0);f.advance(200);
+ assert.equal(f.w.__floatingQuickCommit(),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus(),"SENT");
+ assert.deepEqual(f.counts(),{clicks:1,insertions:1});
+});
+test("quick multiline wake refuses a changed paragraph draft",()=>{
+ const f=sendFixture();f.setInsertMode("paragraphs");
+ assert.equal(f.prepare("One\nTwo"),"PREPARED");
+ f.editor.innerText="Changed";f.editor.childNodes=[{nodeType:3,nodeValue:"Changed"}];
+ assert.equal(f.w.__floatingQuickCommit(),"STALE");
+ assert.equal(f.counts().clicks,0);
+});
 test("quick send does not overwrite draft or attachment",()=>{
  const f=sendFixture();f.editor.innerText="Kendi taslağım";assert.equal(f.prepare("Devam et"),"DRAFT_EXISTS");
  f.editor.innerText="";f.setAttachment(true);assert.equal(f.prepare("Devam et"),"DRAFT_EXISTS");assert.deepEqual(f.counts(),{clicks:0,insertions:0});

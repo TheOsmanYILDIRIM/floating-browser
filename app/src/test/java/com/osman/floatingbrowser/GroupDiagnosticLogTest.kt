@@ -4,7 +4,6 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.json.JSONObject
 import java.nio.file.Files
-import java.util.zip.ZipFile
 
 class GroupDiagnosticLogTest{
     @Test fun ringIsBoundedAndIsolated(){
@@ -19,19 +18,18 @@ class GroupDiagnosticLogTest{
         assertEquals(1,log.snapshot("root2").length())
         assertFalse(a.toString().contains("other"))
     }
-    @Test fun routesAndZipDoNotExposeRawUrl(){
+    @Test fun routesAndJsonDoNotExposeRawUrl(){
         val url="https://chatgpt.com/g/g-p-private/c/secret?token=private"
         val route=diagnosticRoute(url)
         assertTrue(route.startsWith("project_chat:"))
         assertFalse(route.contains("private")||route.contains("secret"))
         val dir=Files.createTempDirectory("diag-test").toFile()
         try{
-            val zip=writeDiagnosticZip(dir,JSONObject().put("route",route),1234)
-            ZipFile(zip).use{z->
-                val body=z.getInputStream(z.getEntry("diagnostics.json")).bufferedReader().use{it.readText()}
-                assertEquals(route,JSONObject(body).getString("route"))
-                assertFalse(body.contains(url))
-            }
+            val file=writeDiagnosticJson(dir,JSONObject().put("route",route),1234)
+            assertEquals("json",file.extension)
+            val body=file.readText(Charsets.UTF_8)
+            assertEquals(route,JSONObject(body).getString("route"))
+            assertFalse(body.contains(url))
         }finally{dir.deleteRecursively()}
     }
 }

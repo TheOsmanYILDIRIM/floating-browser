@@ -1048,10 +1048,11 @@
          inserted=document.execCommand("insertText",false,msg);
        }
      }catch(_){if(!manual||replacing)return "INSERT_FAILED";}
-     const matched=manual?nativeDraftMatches(e,msg):draft(e)===msg;
-     if(!manual&&(!inserted||!matched))return "INSERT_FAILED";
-     if(manual&&!matched&&!inserted&&!draft(e))return "INSERT_FAILED";
-     quick={url:expectedUrl,revision:expectedRevision,text:msg,state:"PREPARED",before:latestMessage(),manual,token,beforeUser,beforeUserId:userId(beforeUser),beforeUserText:userText(beforeUser),accepted:false,clickedAt:0,insertionPending:manual&&!matched};
+     const matched=nativeDraftMatches(e,msg);
+     // Multiline ProseMirror paragraphs and a false execCommand result can
+     // still contain the exact intended text. The commit rechecks it before clicking.
+     if(!matched&&!inserted&&!draft(e))return "INSERT_FAILED";
+     quick={url:expectedUrl,revision:expectedRevision,text:msg,state:"PREPARED",before:latestMessage(),manual,token,beforeUser,beforeUserId:userId(beforeUser),beforeUserText:userText(beforeUser),accepted:false,clickedAt:0,insertionPending:!matched};
      return "PREPARED";
    }
    window.__floatingQuickPrepare=(url,revision,text)=>prepareMessage(url,revision,text,false);
@@ -1141,9 +1142,9 @@
      const currentUser=quick.manual?latestUser():null;
      const unchanged=!quick.manual||(userId(currentUser)===quick.beforeUserId&&userText(currentUser)===quick.beforeUserText);
      if(!(quick.manual?manualReady(quick.url):sameReply(quick.url,quick.revision))||!unchanged||!e||composerHasAttachment(e)){quick.state="FAILED";return "STALE";}
-     const matched=quick.manual?nativeDraftMatches(e,quick.text):draft(e)===quick.text;
+     const matched=nativeDraftMatches(e,quick.text);
      if(!matched){
-       if(quick.manual&&quick.insertionPending)return "WAIT_INSERT";
+       if(quick.insertionPending)return "WAIT_INSERT";
        quick.state="FAILED";return "STALE";
      }
      quick.insertionPending=false;
@@ -1180,8 +1181,7 @@
      if(location.href!==quick.url){quick.state="UNCERTAIN";return quick.state;}
      const e=composer(),m=latestMessage();
      const body=messageBody(m);
-     const latestText=(body?.innerText||body?.textContent||"").trim();
-     if((m!==quick.before&&role(m)==="user"&&latestText===quick.text)||
+     if((m!==quick.before&&role(m)==="user"&&nativeDraftMatches(body||m,quick.text))||
        (observed().state==="BUSY"&&e&&!draft(e))){
        quick.state="SENT";return "SENT";
      }
