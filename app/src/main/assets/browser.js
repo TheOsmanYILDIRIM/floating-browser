@@ -842,7 +842,7 @@
    }
    // User-initiated web sends use the same scoped insertion-only hook as
    // native sends. Never intercept fetch/XHR, credentials, or internal APIs.
-   let promptHook=null,hookReplay=null,replayingHook=false;
+   let promptHook=null,hookReplay=null,replayingHook=false,lastHookDraft=null;
    const hookScope=()=>location.hostname+route(location.href);
    window.__floatingSetPromptHook=o=>{
      if(!o||o.scope!==hookScope()||typeof o.prefix!=="string"||typeof o.suffix!=="string"||o.prefix.length+o.suffix.length>16000)return false;
@@ -854,11 +854,15 @@
        agentKey=nextKey;agentScope=o.scope;agentCandidate="";
        agentBaselineUser=grantIdentity(latestUser());
      }
-     if(promptHook?.scope===o.scope&&promptHook.prefix===o.prefix&&promptHook.suffix===o.suffix)return true;
-     promptHook=o.prefix||o.suffix?{scope:o.scope,prefix:o.prefix,suffix:o.suffix}:null;
+     // User policy and capability are stable authority; role/status context
+     // may refresh during the verified click. Freeze the intent's snapshot.
+     const policy=typeof o.policy==="string"&&o.policy.length<=16001?o.policy:o.prefix+"\u0000"+o.suffix;
+     if(promptHook?.scope===o.scope&&promptHook.prefix===o.prefix&&promptHook.suffix===o.suffix&&promptHook.key===nextKey&&promptHook.policy===policy)return true;
+     promptHook=o.prefix||o.suffix?{scope:o.scope,prefix:o.prefix,suffix:o.suffix,key:nextKey,policy}:null;
      return true;
    };
    const currentHook=()=>promptHook?.scope===hookScope()?promptHook:null;
+   const sameHookAuthority=(a,b)=>!!a&&!!b&&a.scope===b.scope&&a.key===b.key&&a.policy===b.policy;
    const hookError=reason=>{try{post({kind:"prompt-hook-error",url:location.href,reason});}catch(_){}};
    const stopIntent=ev=>{ev.preventDefault();ev.stopImmediatePropagation?.();};
    function hookInsert(e,text,start){
@@ -909,7 +913,7 @@
      if(!expected||expected.length>32000)return null;
      const result={text:expected,raw,pre,suf,changed:!!(pre||suf)};
      if(!result.changed)return result;
-     // Preserve the original typing position when Enter means newline.
+     // Preserve editor selection during the actual send preparation.
      let saved=null,start=null,end=null;
      try{
        if(e.tagName==="TEXTAREA"||e.tagName==="INPUT"){start=e.selectionStart;end=e.selectionEnd;}
@@ -925,31 +929,36 @@
      return result;
    }
    function userHookIntent(ev,kind){
-     if(!ev.isTrusted||replayingHook)return;
+     if(!ev.isTrusted||replayingHook||kind==="key")return;
      if(quick?.state==="PREPARED"||quick?.state==="WAIT")return;
      const plan=currentHook();if(!plan)return;
      const e=composer();if(!e)return;
      const button=sendButton(e);if(!button)return;
      if(kind==="click"&&ev.target!==button&&!button.contains?.(ev.target))return;
      if(kind==="submit"&&(ev.target!==e.closest?.("form")||(ev.submitter&&ev.submitter!==button)))return;
-     if(kind==="key"&&(ev.key!=="Enter"||ev.shiftKey||ev.ctrlKey||ev.altKey||ev.metaKey||ev.isComposing||ev.keyCode===229||(ev.target!==e&&!e.contains?.(ev.target))))return;
      if(hookReplay){stopIntent(ev);return;}
+     // An earlier failed click may have left our verified wrapper in the
+     // draft. Reuse that one frozen wrapper, never append a second one.
+     const old=lastHookDraft;
+     if(old&&old.url===location.href){
+       const value=nativeText(String(e.value??editorPlainText(e)??e.innerText??e.textContent??""));
+       const left=hookBoundary(value,old.plan.prefix,true),right=hookBoundary(value,old.plan.suffix,false);
+       if((old.plan.prefix||old.plan.suffix)&&left>=0&&right>=0&&left+right<=value.length){
+         if(!sameHookAuthority(plan,old.plan)){stopIntent(ev);hookError("stale-hook-draft");return;}
+         return;
+       }
+     }
      const result=prepareHook(e,plan);
      if(!result){stopIntent(ev);hookError("size");return;}
-     // Do not turn a newline into a send. ChatGPT decides what Enter does.
-     // Its normal click/submit handlers will see an already prepared draft.
-     if(kind==="key"){
-       if(!hookDraftMatches(composer()||e,result)){stopIntent(ev);hookError("draft-mismatch");}
-       return;
-     }
      if(!result.changed)return;
+     lastHookDraft={url:location.href,plan,result};
      stopIntent(ev);
      const ticket={plan,url:location.href,result,attempts:0,matched:hookDraftMatches(composer()||e,result)};
      hookReplay=ticket;
      function replay(){
        if(hookReplay!==ticket)return;
        const fail=reason=>{hookReplay=null;hookError(reason);};
-       if(currentHook()!==ticket.plan||location.href!==ticket.url||
+       if(!sameHookAuthority(currentHook(),ticket.plan)||location.href!==ticket.url||
            ["BUSY","ACTION","ERROR"].includes(observed().state)||quick?.state==="PREPARED"||quick?.state==="WAIT"){
          fail("context-changed");return;
        }
@@ -972,7 +981,8 @@
    }
    document.addEventListener("click",ev=>userHookIntent(ev,"click"),true);
    document.addEventListener("submit",ev=>userHookIntent(ev,"submit"),true);
-   document.addEventListener("keydown",ev=>userHookIntent(ev,"key"),true);
+   // Enter can insert a newline on mobile. Only a trusted send click or
+   // form submit can prepare the hook; never modify a typing key event.
    function sameReply(expectedUrl,expectedRevision){
      return location.href===expectedUrl&&revision===expectedRevision&&last==="READY"&&
        !!completedSignature&&responseEvidence().signature===completedSignature&&observed().state==="IDLE";

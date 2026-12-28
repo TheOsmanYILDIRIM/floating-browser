@@ -559,10 +559,33 @@ test("web hook handles standard submit, Enter without forcing send, and retries 
  f.editor.innerText="Message";
  assert.equal(f.key({isComposing:true}),false);assert.equal(f.editor.innerText,"Message");
  assert.equal(f.key({shiftKey:true}),false);assert.equal(f.editor.innerText,"Message");
- assert.equal(f.key(),false);assert.equal(f.editor.innerText,"Before Message after");
+ assert.equal(f.key(),false);assert.equal(f.editor.innerText,"Message");
  assert.equal(f.counts().clicks,0);
- f.submit();
+ f.submit();f.advance(40);
  assert.equal(f.user.innerText,"Before Message after");assert.equal(f.counts().clicks,1);
+});
+test("dynamic agent context refresh freezes exactly one authorized hook per send intent",()=>{
+ const f=sendFixture("idle"),scope="chatgpt.com/c/1",agentKey="a".repeat(32);
+ const set=suffix=>f.w.__floatingSetPromptHook({scope,prefix:"Rule ",suffix,agentKey,policy:"static"});
+ set(" [A: WAITING]");f.editor.innerText="Message";f.click();
+ set(" [A: WORKING]");f.advance(40);
+ assert.equal(f.user.innerText,"Rule Message [A: WAITING]");assert.equal(f.counts().clicks,1);
+ const g=sendFixture("idle");
+ g.w.__floatingSetPromptHook({scope,prefix:"Rule ",suffix:" [A: WAITING]",agentKey,policy:"static"});
+ g.editor.innerText="Message";g.click();g.setButton(false);g.advance(3000);
+ assert.equal(g.counts().clicks,0);
+ g.w.__floatingSetPromptHook({scope,prefix:"Rule ",suffix:" [A: WORKING]",agentKey,policy:"static"});
+ g.setButton(true);g.click();g.advance(40);
+ assert.equal(g.user.innerText,"Rule Message [A: WAITING]");assert.equal(g.counts().clicks,1);
+});
+test("changing actual user hook policy cancels prepared send without duplicating old wrapper",()=>{
+ const f=sendFixture("idle"),scope="chatgpt.com/c/1";
+ f.w.__floatingSetPromptHook({scope,prefix:"Old ",suffix:"",policy:"old"});
+ f.editor.innerText="Message";f.click();
+ f.w.__floatingSetPromptHook({scope,prefix:"New ",suffix:"",policy:"new"});f.advance(40);
+ assert.equal(f.counts().clicks,0);f.click();f.advance(40);
+ assert.equal(f.counts().clicks,0);assert.equal(f.editor.innerText,"Old Message");
+ assert.deepEqual(f.errors,["context-changed","stale-hook-draft"]);
 });
 test("web hook cancels replay if chat or draft changes and never crosses route",()=>{
  const f=sendFixture("idle");

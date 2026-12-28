@@ -180,6 +180,14 @@ class SmartAgentsTest {
         assertTrue(teamRouteAllowsSend(t,"root",root+"?x=1",false))
         assertFalse(teamRouteAllowsSend(t,"root",root+"-other",false))
     }
+    @Test fun teamLoopOptInIsExplicitAndStrict(){
+        val default=AgentTeamProtocol.parseCompact("""FB OPEN [["Work","Verify"]]""",emptyList(),false)!!
+        val opted=AgentTeamProtocol.parseCompact("""FB OPEN [["Work","Verify",{"loop":true}]]""",emptyList(),false)!!
+        assertFalse(AgentTeamProtocol.plan(default)!!.single().allowLoop)
+        assertTrue(AgentTeamProtocol.plan(opted)!!.single().allowLoop)
+        assertNull(AgentTeamProtocol.parseCompact("""FB OPEN [["Work","Verify",{"loop":"true"}]]""",emptyList(),false))
+        assertFalse(AgentTeamProtocol.compactHook(null,listOf("Work" to "WAITING"),includeState=false).contains("WAITING"))
+    }
     @Test fun transientBlockCanAcceptOnlyBoundLateDoneAndDoesNotReleaseDependenciesEarly(){
         val root="https://chatgpt.com/g/g-p-test/c/root"
         val url="https://chatgpt.com/g/g-p-test/c/child"

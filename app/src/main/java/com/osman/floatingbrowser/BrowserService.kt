@@ -1036,7 +1036,7 @@ class BrowserService:Service() {
         private var agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
         private val consumedAgentTurns=mutableSetOf<String>()
         private fun agentCommandKey()=if(SmartLoops.agentEnabled)AgentLoopProtocol.commandKey(agentCapabilityKey,SmartLoops.visibleRun(s),SystemClock.elapsedRealtime()) else ""
-        private fun agentSuffix():String{
+        private fun agentSuffix(forDelivery:Boolean=false):String{
             if(!SmartLoops.agentEnabled)return ""
             val t=teams[s.id]?.takeIf{AgentProject.sameConversation(it.rootUrl,s.url)}
             val project=AgentProject.fromChat(s.url)
@@ -1044,9 +1044,9 @@ class BrowserService:Service() {
                 (t?.member(child.s.id)?.assignment?.role?:child.s.agentRole).ifBlank{"Alt ajan"} to (t?.member(child.s.id)?.state?.name?:"SAVED")
             }.take(3) else emptyList()
             val role=if(s.agentParent.isNotBlank())s.agentRole.ifBlank{"Alt ajan"} else null
-            val active=AgentLoopProtocol.compactActiveHook(SmartLoops.visibleRun(s),SystemClock.elapsedRealtime())
-            if(active!=null)return "\n\n"+active+(if(children.isEmpty())"" else "\nAlt sekmeler: "+children.joinToString(", "){agentRoleLabel(it.first)+" ("+it.second+")"})
-            return "\n\n[FB_CAP:"+agentCapabilityKey+"]\n"+AgentTeamProtocol.compactHook(role,children)
+            val active=if(forDelivery)null else AgentLoopProtocol.compactActiveHook(SmartLoops.visibleRun(s),SystemClock.elapsedRealtime())
+            if(active!=null)return "\n\n"+active+(if(children.isEmpty())"" else "\nAlt sekmeler: "+children.joinToString(", "){agentRoleLabel(it.first)}+" (güncel durum: FB LIST)")
+            return "\n\n[FB_CAP:"+agentCapabilityKey+"]\n"+AgentTeamProtocol.compactHook(role,children,includeState=false)
         }
         internal var historyBusy by mutableStateOf(false)
             private set
@@ -1506,7 +1506,9 @@ class BrowserService:Service() {
             val replaceAgentDraft=s.id!=rootId&&s.agentParent==rootId&&t.member(s.id)!=null
             val attemptId=java.util.UUID.randomUUID().toString()
             val header=if(identity==null)"[FB_TEAM_EVENT] Delivery: "+attemptId else null
-            val message=if(identity!=null)agentIdentityMessage(agentCapabilityKey,identity,attemptId) else header+"\n"+text.take(2400)+agentSuffix()
+            val cap="[FB_CAP:"+agentCapabilityKey+"]"
+            val context=agentSuffix(forDelivery=true).trimStart().removePrefix(cap).trimStart()
+            val message=if(identity!=null)agentIdentityMessage(agentCapabilityKey,identity,attemptId) else header+"\n"+cap+"\n"+text.take(2400)+"\n\n"+context
             if(header!=null){
                 lastTeamDeliveryHeader=header
                 pendingDelivery=AgentDeliveryTicket(url,t.project,agentCapabilityKey,header,SystemClock.elapsedRealtime()+120000L,reminder=reminder)
@@ -1762,6 +1764,7 @@ class BrowserService:Service() {
                         }
                         loopOwnsReply->"loop:continuation"
                         command==null->"no-start-command"
+                        liveTeam!=null&&!completedReplyFreshGrant&&worker?.assignment?.allowLoop!=true->"team:loop-opt-in-required"
                         consumedAgentTurns.size>=10000->"turn-limit"
                         (url+"|"+reply.userMessageId) in consumedAgentTurns->"already-consumed"
                         shortAuthorized&&teamFault().isBlank()&&SmartLoops.startFromReply(s,reply,grantKey)->{
@@ -1823,7 +1826,7 @@ class BrowserService:Service() {
             if(standaloneReceiptCount>=30||standaloneDelivery!=null||!safe()||!teamCanSend()||reply.userMessageId.isBlank())return false
             standaloneReceiptCount++
             val header="[FB_TEAM_EVENT] Delivery: "+java.util.UUID.randomUUID().toString()
-            val receipt=header+"\n"+message.take(2400)+(if(help)"\nÖnceki yetkili isteğe dön; yalnız gerekli tek komutu kullan. Tekrar HELP isteme.\n[FB_CAP:"+key+"]" else "\nRead-only application receipt. Report the result; no further control command without a new user grant.")
+            val receipt=header+"\n"+(if(help)"[FB_CAP:"+key+"]\n" else "")+message.take(2400)+(if(help)"\nÖnceki yetkili isteğe dön; yalnız gerekli tek komutu kullan. Tekrar HELP isteme." else "\nRead-only application receipt. Report the result; no further control command without a new user grant.")
             val ticket=AgentDeliveryTicket(reply.url,project,key,header,SystemClock.elapsedRealtime()+120000L,help)
             standaloneDelivery=ticket;standaloneSourceTurn=reply.userMessageId
             if(help){helpHeader=header;helpUrl=reply.url;helpKey=key}
@@ -1839,7 +1842,12 @@ class BrowserService:Service() {
         fun sendQuickReply(reply:CompletedReply,message:String,done:(String)->Unit,loopGuard:(()->Boolean)?=null){
             val eligible=if(loopGuard==null)matchesReply(reply) else attached&&s.phase==Phase.READY&&completedReply==reply&&web.url==reply.url&&loopGuard()
             if(!eligible||quickSending||message.isBlank()||message.length>4000){done(tr("Sohbet değişti veya başka gönderim sürüyor.","Chat changed or another message is being sent."));return}
-            sendPreparedMessage(reply.url,message,reply.revision,loopGuard,done=done)
+            // Popup send is a real user action; a loop wake is not.
+            val prepared=if(loopGuard==null)runCatching{PromptHooks.plan(reply.url,agentSuffix()).apply(message)}.getOrElse{
+                done(tr("Hook ile mesaj geçersiz.","Message with hook is invalid."));return
+            } else message
+            if(prepared.length>4000){done(tr("Hook ile mesaj çok uzun; normal yazma alanını kullan.","Message with hook too long; use the normal composer."));return}
+            sendPreparedMessage(reply.url,prepared,reply.revision,loopGuard,done=done)
         }
         private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,evidence:((Boolean)->Unit)?=null,replaceAgentDraft:Boolean=false,deliveryHeader:String?=null,receiptRevision:Int?=null,helpReceipt:Boolean=false,outboxId:String?=null,done:(String)->Unit){
             val v=web;val epoch=pageEpoch
@@ -1980,9 +1988,10 @@ class BrowserService:Service() {
             val url=v.url.orEmpty()
             val scope=PromptHooks.scope(url)?:return
             if(!attached||rendererUnresponsive)return
+            val userPlan=runCatching{PromptHooks.plan(url)}.getOrElse{return}
             val plan=runCatching{PromptHooks.plan(url,agentSuffix())}.getOrElse{return}
             val config=JSONObject().put("scope",scope).put("prefix",plan.prefix).put("suffix",plan.suffix)
-                .put("agentKey",agentCommandKey()).toString()
+                .put("policy",userPlan.prefix+"\u0000"+userPlan.suffix).put("agentKey",agentCommandKey()).toString()
             if(!force&&config==lastPromptConfig)return
             lastPromptConfig=config
             val epoch=pageEpoch

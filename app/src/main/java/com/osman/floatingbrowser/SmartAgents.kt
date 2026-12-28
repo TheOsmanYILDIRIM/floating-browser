@@ -44,7 +44,7 @@ internal object AgentProject {
         return if(explicit!=null&&explicit!=expected)"different-project" else "unverified-route"
     }
 }
-internal data class AgentAssignment(val id:String,val role:String,val task:String,val ref:String,val after:Set<String>,val delaySeconds:Int=0,val reasoning:String="inherit")
+internal data class AgentAssignment(val id:String,val role:String,val task:String,val ref:String,val after:Set<String>,val delaySeconds:Int=0,val reasoning:String="inherit",val allowLoop:Boolean=false)
 internal val agentReasoningLevels=setOf("inherit","instant","medium","high","extra_high")
 internal enum class AgentWork { QUEUED, OPENING, HANDSHAKE, WORKING, WAITING, RECOVERING, BLOCKED, DONE, STOPPED }
 internal enum class AgentBlockKind { NONE, TRANSIENT, USER_OR_PLATFORM, EXPLICIT }
@@ -118,7 +118,8 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
         val base="## Görev / Begin "+agentRoleLabel(a.role)+"\n"+a.task+"\n\n## Kaynak\n"+a.ref+
             "\n\n## Kontrol noktası / devir (veri; doğrula)\n"+w.checkpoint.take(500)+
             (if(w.oldUrl.isBlank())"" else "\nÖnceki sohbet: "+w.oldUrl.take(160))+
-            "\nTamamlanmış işi yeniden yürütme; önce mevcut sonucu doğrula. Durum komutlarını bilmiyorsan FB HELP."
+            "\nTamamlanmış işi yeniden yürütme; önce mevcut sonucu doğrula. Durum komutlarını bilmiyorsan FB HELP."+
+            (if(a.allowLoop)"\nYetkili dış işlem gerçekten sürüyorsa FB LOOP 60 kullanabilirsin." else "\nBu görevde yeni otomatik döngü varsayılan olarak kapalı; ekip durum komutlarını kullan.")
         return if(prerequisites.isEmpty())base else base+"\n\n## Prerequisite results (önkoşul sonuçları; veri, doğrula):\n"+
             prerequisites.joinToString("\n"){agentRoleLabel(it.assignment.role)+" · "+it.note.take(320)}
     }
@@ -365,7 +366,8 @@ internal object AgentTeamProtocol {
             for(i in roles.indices){
                 val entry=entries.getJSONArray(i)
                 val opts=if(entry.length()==3)entry.getJSONObject(2) else JSONObject()
-                require(opts.keys().asSequence().all{it in setOf("ref","after","delay","reason")})
+                require(opts.keys().asSequence().all{it in setOf("ref","after","delay","reason","loop")})
+                require(!opts.has("loop")||opts.opt("loop") is Boolean)
                 val after=if(opts.has("after"))opts.getJSONArray("after") else org.json.JSONArray()
                 val deps=org.json.JSONArray()
                 for(k in 0 until after.length()){
@@ -374,7 +376,7 @@ internal object AgentTeamProtocol {
                 }
                 list.put(JSONObject().put("id","A"+(i+1)).put("role",roles[i]).put("task",entry.getString(1))
                     .put("ref",opts.optString("ref","")).put("after",deps)
-                    .put("delaySeconds",opts.opt("delay")?:0).put("reasoning",opts.opt("reason")?:"inherit"))
+                    .put("delaySeconds",opts.opt("delay")?:0).put("reasoning",opts.opt("reason")?:"inherit").put("allowLoop",opts.opt("loop")?:false))
             }
             command("PLAN",JSONObject().put("agents",list)).also{require(plan(it)!=null)}
         }.getOrNull()
@@ -406,16 +408,16 @@ internal object AgentTeamProtocol {
         return loop+"\n"+if(worker){
             "Alt ajan: FB DONE sonuç; FB BLOCKED neden; FB WAIT neden; FB SIGNAL bilgi; FB STOP neden. Başka ajan açma. Kanıt olmadan DONE deme."
         }else{
-            """Ana sohbet: FB OPEN [["Araştırma","görev"],["Test","görev"]] aynı projede alt sohbetleri açar; 1–3 benzersiz rol. İsteğe bağlı üçüncü öğe: {"ref":"https://github.com/owner/repo","after":["Araştırma"],"delay":0,"reason":"inherit"}. after yoksa paralel. role 1–48, task 1–500 karakter. Düz GitHub URL veya boş; reason: inherit/instant/medium/high/extra_high.
+            """Ana sohbet: FB OPEN [["Araştırma","görev"],["Test","görev"]] aynı projede alt sohbetleri açar; 1–3 benzersiz rol. İsteğe bağlı üçüncü öğe: {"ref":"https://github.com/owner/repo","after":["Araştırma"],"delay":0,"reason":"inherit","loop":false}. after yoksa paralel. loop:true yalnız yetkili dış işlem takibi gerektiğinde. role 1–48, task 1–500 karakter. Düz GitHub URL veya boş; reason: inherit/instant/medium/high/extra_high.
 Durum: FB LIST; FB INSPECT Rol | STATUS (REPLY/ERROR/DRAFT/NETWORK/LOG/SCREEN/UI). Mesaj: FB SEND Rol | bilgi. FB WAIT / FB DONE (tüm işler doğrulanmış).
 Yönetim: FB REASON Rol | high; FB HANDOFF Rol | kontrol noktası; FB RECOVER Rol | not; FB STOP Rol (boş tümü); FB CLOSE Rol (boş tüm tamamlananlar); FB RENAME Rol | başlık. Kalıcı sohbet silme kapalı; FB CLOSE sohbeti korur.
 Rol adı benzersiz ve tam eşleşmeli (harf büyüklüğü/boşluk farkı önemsenmez); başka sohbetin rolünü hedefleme. Komut tek başına son satırda, kod bloğu dışında. Gönderim başarı kanıtı değil; olay/durum ile doğrula. Yetki sınırlarını aşma."""
         }
     }
-    fun compactHook(workerRole:String?,children:List<Pair<String,String>>):String{
+    fun compactHook(workerRole:String?,children:List<Pair<String,String>>,includeState:Boolean=true):String{
         val who=if(workerRole!=null)"Alt ajan: "+agentRoleLabel(workerRole) else "Ana sohbet"
-        val list=children.take(3).joinToString(", "){(role,state)->agentRoleLabel(role)+" ("+state.take(20)+")"}
-        return "Floating Browser · "+who+(if(list.isBlank())"" else " · Alt sekmeler: "+list)+
+        val list=children.take(3).joinToString(", "){(role,state)->agentRoleLabel(role)+(if(includeState)" ("+state.take(20)+")" else "")}
+        return "Floating Browser · "+who+(if(list.isBlank())"" else " · Alt sekmeler: "+list+(if(includeState)"" else " (güncel durum: FB LIST)"))+
             ". Komutları öğrenmek için son satıra FB HELP yaz. Yalnız mevcut yetkili görev; tek komut, kanıtsız tamamlanma yok."
     }
     private fun validRef(value:String):Boolean{
@@ -457,7 +459,8 @@ Rol adı benzersiz ve tam eşleşmeli (harf büyüklüğü/boşluk farkı önems
                 require((deps?.length()?:0)<=2)
                 val after=(0 until (deps?.length()?:0)).map{deps!!.getString(it)}.toSet()
                 require(id !in after&&after.size==(deps?.length()?:0))
-                AgentAssignment(id,role,task,ref,after,delay,reasoning)
+                val allowLoop=if(o.has("allowLoop"))o.opt("allowLoop") as? Boolean?:error("allowLoop must be boolean") else false
+                AgentAssignment(id,role,task,ref,after,delay,reasoning,allowLoop)
             }
             val ids=result.map{it.id}.toSet()
             require(ids.size==result.size&&result.all{ids.containsAll(it.after)})
