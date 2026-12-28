@@ -67,6 +67,8 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
                 if(m==head)s.replace(head.copy(state=V2Delivery.CANCELLED,issue="stale epoch or conversation")) to Unit else s to Unit}
             return
         }
+        // Opening intent is queued before the physical tab is bound; it is never a browser route.
+        if(V2Slots.isPending(head.target.conversation))return
         val probe=try{browser.probe(head.target)}catch(e:Exception){
             V2Probe(V2PageState.UI_CHANGED,"")
         }

@@ -63,7 +63,7 @@ class AutomationV2SenderTest {
         val f=Fixture();f.queue(text="Türkçe\n🚀")
         val before=f.store.read()
         assertEquals(before,V2Codec.decode(V2Codec.encode(before)))
-        assertThrows(IllegalArgumentException::class.java){V2Codec.decode(V2Codec.encode(before).replace("\"schema\":1","\"schema\":99"))}
+        assertThrows(IllegalArgumentException::class.java){V2Codec.decode(V2Codec.encode(before).replace("\"schema\":2","\"schema\":99"))}
     }
     @Test fun intentBeforeSubmitAndFifo(){
         val f=Fixture();val s=f.sender()
