@@ -53,7 +53,8 @@ internal data class V2Snapshot(
     val revision:Long=0,val owner:V2Owner=V2Owner.LEGACY,val enabled:Boolean=false,
     val halted:Boolean=false,val nextSequence:Long=1,val nextSendAt:Long=0,
     val groups:List<V2Group> = emptyList(),val messages:List<V2Message> = emptyList(),
-    val archive:List<V2ArchivedTask> = emptyList(),val processed:List<V2ProcessedTurn> = emptyList()
+    val archive:List<V2ArchivedTask> = emptyList(),val processed:List<V2ProcessedTurn> = emptyList(),
+    val loops:List<V2Loop> = emptyList()
 ) {
     fun slot(group:String,number:Int)=groups.firstOrNull{it.id==group}?.slots?.getOrNull(number)
     fun withSlot(group:String,slot:V2Slot)=copy(groups=groups.map{g->if(g.id==group)
@@ -69,11 +70,13 @@ internal data class V2Snapshot(
         val source=m.source?.let{slot(it.group,it.slot)}
         if(target.closeRequestedAt!=null)return false
         if(m.kind==V2Kind.ASSIGNMENT)return target.state==V2TaskState.OPENING
-        if(m.kind==V2Kind.LOOP)return target.state in setOf(V2TaskState.WORKING,V2TaskState.WAITING)
+        if(m.kind==V2Kind.LOOP)return target.state in setOf(V2TaskState.WORKING,V2TaskState.WAITING)&&
+            loops.any{it.address==m.target&&it.status==V2LoopStatus.RUNNING&&it.pendingId==m.id}
         if(target.state !in setOf(V2TaskState.OPENING,V2TaskState.WORKING,V2TaskState.WAITING))return false
         return m.kind==V2Kind.RESULT||source==null||source.closeRequestedAt==null&&
             source.state !in setOf(V2TaskState.STOPPED,V2TaskState.ERROR,V2TaskState.EMPTY)
     }
+    fun withLoop(loop:V2Loop)=copy(loops=loops.filterNot{it.address.sameLane(loop.address)}+loop)
     fun head(lane:V2Address)=messages.filter{it.target.sameLane(lane)&&it.blocksLane()}.minByOrNull{it.sequence}
     fun maySend()=owner==V2Owner.V2 && enabled && !halted
     fun replace(message:V2Message)=copy(messages=messages.map{if(it.id==message.id)message else it})
@@ -120,7 +123,10 @@ internal class V2Store(private val persistence:V2Persistence) {
     /** Adapter supplies a stable, completed assistant turn ordinal, not a text hash.
      * Reducers must be pure: effects are durable intents only, never browser calls.
      * A regenerated answer for the same turn cannot execute new commands. */
-    fun process(turn:V2AssistantTurn,reduce:(V2Snapshot,V2Address,V2Command)->Pair<V2Snapshot,V2CommandReceipt>):List<V2CommandReceipt> = edit{s->
+    fun process(turn:V2AssistantTurn,reduce:(V2Snapshot,V2Address,V2Command)->Pair<V2Snapshot,V2CommandReceipt>):List<V2CommandReceipt> =
+        process(turn,reduce,{s,_->s})
+    fun process(turn:V2AssistantTurn,reduce:(V2Snapshot,V2Address,V2Command)->Pair<V2Snapshot,V2CommandReceipt>,
+        completed:(V2Snapshot,V2AssistantTurn)->V2Snapshot):List<V2CommandReceipt> = edit{s->
         if(!s.maySend()||!turn.completed||!s.current(turn.key.source))return@edit s to emptyList()
         val prior=s.processed.firstOrNull{it.key==turn.key}
         if(prior!=null)return@edit s to prior.receipts
@@ -137,7 +143,9 @@ internal class V2Store(private val persistence:V2Persistence) {
                 receipt
             }
         }
-        next.copy(processed=next.processed+V2ProcessedTurn(turn.key,receipts)) to receipts
+        val finished=completed(next,turn)
+        require(finished.revision==s.revision)
+        finished.copy(processed=finished.processed+V2ProcessedTurn(turn.key,receipts)) to receipts
     }
 }
 
@@ -165,6 +173,10 @@ internal object V2Codec {
         .put("processed",array(s.processed.map{p->JSONObject().put("source",address(p.key.source))
             .put("number",p.key.number).put("receipts",array(p.receipts.map{v->JSONObject().put("line",v.line)
                 .put("accepted",v.accepted).put("detail",v.detail)}))}))
+        .put("loops",array(s.loops.map{v->JSONObject().put("address",address(v.address))
+            .put("seconds",v.seconds).put("startedAt",v.startedAt).put("dueAt",v.dueAt)
+            .put("count",v.count).put("status",v.status.name).put("pendingId",v.pendingId)
+            .put("pendingCounted",v.pendingCounted).put("issue",v.issue)}))
         .put("messages",array(s.messages.map{m->JSONObject().put("id",m.id).put("sequence",m.sequence)
             .put("target",address(m.target)).put("source",m.source?.let{address(it)}?:JSONObject.NULL)
             .put("kind",m.kind.name).put("payload",m.payload).put("state",m.state.name)
@@ -185,9 +197,13 @@ internal object V2Codec {
             o.getBoolean("halted"),o.getLong("nextSequence"),o.getLong("nextSendAt"),groups,messages,
             list(o.getJSONArray("archive")){a->V2ArchivedTask(a.getString("group"),slot(a.getJSONObject("slot")))},
             list(o.getJSONArray("processed")){p->V2ProcessedTurn(V2TurnKey(address(p.getJSONObject("source")),p.getLong("number")),
-                list(p.getJSONArray("receipts")){v->V2CommandReceipt(v.getInt("line"),v.getBoolean("accepted"),v.getString("detail"))})})
+                list(p.getJSONArray("receipts")){v->V2CommandReceipt(v.getInt("line"),v.getBoolean("accepted"),v.getString("detail"))})},
+            list(o.optJSONArray("loops")?:JSONArray()){v->V2Loop(address(v.getJSONObject("address")),v.getInt("seconds"),
+                v.getLong("startedAt"),v.getLong("dueAt"),v.getInt("count"),V2LoopStatus.valueOf(v.getString("status")),
+                v.getString("pendingId"),v.getBoolean("pendingCounted"),v.getString("issue"))})
         require(s.revision>=0&&s.nextSequence>0&&s.nextSendAt>=0)
         require(groups.map{it.id}.distinct().size==groups.size)
+        require(s.loops.map{it.address.group to it.address.slot}.distinct().size==s.loops.size)
         require(s.processed.map{it.key}.distinct().size==s.processed.size)
         require(s.archive.map{Triple(it.group,it.slot.number,it.slot.epoch)}.distinct().size==s.archive.size)
         require(messages.map{it.id}.distinct().size==messages.size&&messages.map{it.sequence}.distinct().size==messages.size)

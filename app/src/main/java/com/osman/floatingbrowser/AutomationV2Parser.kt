@@ -5,7 +5,7 @@ internal enum class V2Op { ASSIGN, MESSAGE, STOP_TASK, CLOSE, REPORT, DONE, WAIT
 internal data class V2Command(val line:Int,val op:V2Op,val target:Int?=null,val text:String="",
     val seconds:Int=0,val count:Int=10)
 internal data class V2ParsedLine(val number:Int,val command:V2Command?=null,val error:String="")
-internal data class V2AssistantTurn(val key:V2TurnKey,val completed:Boolean,val text:String)
+internal data class V2AssistantTurn(val key:V2TurnKey,val completed:Boolean,val text:String,val userTurnId:String="")
 
 /** Only completed assistant text passed by the trusted adapter is parsed.
  * One trailing envelope, plain commands only. Invalid lines do not poison other lines. */
