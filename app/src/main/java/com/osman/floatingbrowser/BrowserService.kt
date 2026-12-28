@@ -1861,7 +1861,8 @@ class BrowserService:Service() {
         internal fun v2SafeClose(expected:String):Boolean{
             val o=v2Observation?:return false
             return attached&&o.url==web.url&&System.currentTimeMillis()-o.observedAt in 0..V2WebPort.MAX_OBSERVATION_AGE&&
-                o.state==V2PageState.READY&&v2Surface().canWrite&&AgentProject.sameConversation(expected,o.url)
+                (o.state==V2PageState.READY||o.fault=="CONTEXT_LIMIT"&&o.draftClear)&&
+                v2Surface().canWrite&&AgentProject.sameConversation(expected,o.url)
         }
         private fun pollV2(){
             if(v2ObservationPending||!attached||rendererUnresponsive)return

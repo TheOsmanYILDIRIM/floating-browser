@@ -6,7 +6,8 @@ internal data class V2ObservedReply(val text:String,val userTurn:String,val trun
 internal data class V2ObservedPage(
     val url:String,val state:V2PageState,val fault:String,val hasUser:Boolean,
     val lastUserTurn:String,val previousUserTurn:String,val lastUserText:String,
-    val userTextTruncated:Boolean,val reply:V2ObservedReply?,val observedAt:Long
+    val userTextTruncated:Boolean,val reply:V2ObservedReply?,val observedAt:Long,
+    val draftClear:Boolean=false
 ) {
     companion object {
         fun decode(raw:String,now:Long):V2ObservedPage {
@@ -16,7 +17,7 @@ internal data class V2ObservedPage(
             }
             return V2ObservedPage(o.getString("url"),V2PageState.valueOf(o.getString("state")),
                 o.getString("fault"),o.getBoolean("hasUser"),o.getString("lastUserTurn"),
-                o.getString("previousUserTurn"),o.getString("lastUserText"),o.getBoolean("userTextTruncated"),reply,now)
+                o.getString("previousUserTurn"),o.getString("lastUserText"),o.getBoolean("userTextTruncated"),reply,now,o.optBoolean("draftClear"))
         }
     }
 }
@@ -133,7 +134,7 @@ internal object V2WindowBinding {
         if(records.any{it.userTurnId==reply.userTurn})return null
         if(s.messages.any{it.target==a&&it.state in setOf(V2Delivery.SENDING,V2Delivery.UNCERTAIN)})return null
         val knownPrevious=records.maxByOrNull{it.key.number}?.userTurnId?:v.baselineUser
-        if(o.previousUserTurn!=knownPrevious&&
+        if(o.previousUserTurn!=knownPrevious&&o.previousUserTurn!=v.baselineUser&&
             s.messages.none{it.target==a&&it.state==V2Delivery.CONFIRMED&&it.evidence==reply.userTurn})return null
         // A worker's first accepted turn must follow a confirmed assignment or
         // a later known user turn, not an unrelated historical answer.

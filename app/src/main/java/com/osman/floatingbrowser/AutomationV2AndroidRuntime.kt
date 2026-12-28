@@ -50,6 +50,8 @@ internal class V2AndroidRuntime(
         }
     }
     fun halt(){store.halt()}
+    fun retry(id:String)=sender.retry(id)
+    fun skip(id:String)=sender.skip(id)
     fun suffix(id:String,url:String):String {
         val a=address(id)?:return ""
         val s=snapshot()
@@ -74,7 +76,7 @@ internal class V2AndroidRuntime(
             try{action()}catch(e:Exception){warn("motor:"+label,"V2 "+label+": motor hatası; kayıt korundu.")}
         }
         run("Agents"){
-            if(snapshot().maySend()){driveWindows();core.tickAgents()}
+            if(snapshot().maySend()){driveHealth();driveWindows();core.tickAgents()}
         }
         run("Loop"){if(snapshot().maySend())core.tickLoops()}
         val lanes=snapshot().messages.filter{it.blocksLane()}.map{it.target}.distinctBy{it.group to it.slot}
@@ -98,6 +100,46 @@ internal class V2AndroidRuntime(
             for(m in snapshot().messages){
                 if(m.decisionRequired||m.state==V2Delivery.QUEUED&&m.issue.isNotBlank())
                     warn("message:"+m.id+":"+m.state+":"+m.issue,"V2 "+m.target.slot+": "+m.issue.ifBlank{m.state.name})
+            }
+            for(g in snapshot().groups)for(v in g.slots){
+                if(v.state==V2TaskState.ERROR)warn("sloterror:"+g.id+":"+v.number+":"+v.epoch+":"+v.note,
+                    "V2 A"+v.number+": "+v.note)
+            }
+        }
+    }
+    private fun driveHealth(){
+        val now=clock()
+        val s=snapshot()
+        for(g in s.groups)for(v in g.slots){
+            if(v.state !in setOf(V2TaskState.WORKING,V2TaskState.WAITING)||v.closeRequestedAt!=null)continue
+            val a=V2Slots.address(g.id,v)
+            val w=surface(v.windowId)
+            val o=w?.observation?.takeIf{it.url==w.url&&now-it.observedAt in 0..V2WebPort.MAX_OBSERVATION_AGE}
+            if(o==null||!AgentProject.sameConversation(a.conversation,o.url)){
+                warn("route:"+g.id+":"+v.number+":"+v.epoch,"V2 "+v.number+": sohbet erişilemiyor; kayıtlar korunuyor.")
+                continue
+            }
+            if(o.fault=="CONTEXT_LIMIT"){
+                if(v.number!=0&&o.draftClear&&w.canWrite){
+                    val transferred=store.edit{state->
+                        val (next,error)=V2Slots.handoff(state,a,now)
+                        next to error.isEmpty()
+                    }
+                    if(transferred){warn("handoff:"+g.id+":"+v.number+":"+v.epoch,"V2 A"+v.number+": sohbet sınırı; görev devrediliyor.");continue}
+                }
+                warn("context:"+g.id+":"+v.number+":"+v.epoch,"V2 "+v.number+": sohbet sınırı; kullanıcı kontrolü gerekiyor.")
+                continue
+            }
+            if(o.state in setOf(V2PageState.PLATFORM_BLOCKED,V2PageState.OFFLINE,V2PageState.UI_CHANGED))
+                warn("health:"+g.id+":"+v.number+":"+o.state,"V2 "+v.number+": "+o.state.name)
+            if(v.state==V2TaskState.WAITING)continue
+            val last=s.messages.lastOrNull{it.target==a&&it.state==V2Delivery.CONFIRMED}?:continue
+            if(s.processed.any{it.key.source==a&&it.userTurnId==last.evidence})continue
+            val age=now-last.attemptAt
+            if(age>=15*60_000L)warn("replywait:"+last.id,"V2 "+v.number+": yanıt 15 dakikayı geçti.")
+            if(age>=60*60_000L){
+                if(v.number!=0)store.edit{state->V2Slots.transition(state,a,V2TaskState.ERROR,"reply timeout; delivered message retained",now).first to Unit}
+                warn("replytimeout:"+last.id,"V2 "+v.number+": yanıt zaman aşımı; mesaj yeniden gönderilmedi.")
             }
         }
     }

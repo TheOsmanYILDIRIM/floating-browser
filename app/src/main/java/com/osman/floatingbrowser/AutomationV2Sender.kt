@@ -149,6 +149,13 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
         s.copy(messages=s.messages.map{m->if(m.state==V2Delivery.SENDING)
             uncertain(m,now,"interrupted send; verify history") else m}) to Unit
     }
+    /** Explicit retry only for a proven no-send outcome. Never replay uncertainty. */
+    fun retry(id:String)=store.edit{s->
+        val m=s.messages.firstOrNull{it.id==id}?:return@edit s to false
+        if(m.state!=V2Delivery.FAILED||!m.decisionRequired||m.uncertainUntil!=0L||!s.eligible(m))
+            return@edit s to false
+        s.replace(m.copy(state=V2Delivery.QUEUED,attempts=0,nextAt=clock(),decisionRequired=false,issue="")) to true
+    }
     /** Explicit user action; never claims an unresolved send was not delivered. */
     fun skip(id:String)=store.edit{s->
         val m=s.messages.firstOrNull{it.id==id}?:return@edit s to false

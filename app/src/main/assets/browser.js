@@ -1042,6 +1042,7 @@
      else if(draft(editor)||composerHasAttachment(editor))state="DRAFT";
      const reply=window.__floatingReadReply("");
      return {url:location.href,state,fault,hasUser:!!current,lastUserTurn:id,
+       draftClear:!!editor&&!draft(editor)&&!composerHasAttachment(editor)&&phase!=="BUSY"&&!busySeen,
        previousUserTurn:index>0?ordered[index-1][0]:"",
        lastUserText:text.slice(0,32000),userTextTruncated:text.length>32000,
        reply:reply&&id?{text:reply.text,truncated:reply.truncated,userTurn:id,revision:reply.revision}:null};

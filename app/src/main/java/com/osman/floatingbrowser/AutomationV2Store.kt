@@ -18,7 +18,7 @@ internal data class V2Slot(val number:Int,val epoch:Long=0,val conversation:Stri
     val state:V2TaskState=V2TaskState.EMPTY,val task:String="",val since:Long=0,
     val assignedAt:Long=0,val note:String="",val result:String="",val lastReply:String="",
     val closeRequestedAt:Long?=null,val windowId:String="",
-    val baselineUser:String="",val baselineSet:Boolean=false) {
+    val baselineUser:String="",val baselineSet:Boolean=false,val handoffs:Int=0) {
     init { require(number in 0..3 && epoch>=0) }
 }
 internal data class V2Group(val id:String,val project:String,val slots:List<V2Slot>) {
@@ -168,12 +168,12 @@ internal object V2Codec {
         .put("conversation",v.conversation).put("state",v.state.name).put("task",v.task).put("since",v.since)
         .put("assignedAt",v.assignedAt).put("note",v.note).put("result",v.result).put("lastReply",v.lastReply)
         .put("closeRequestedAt",v.closeRequestedAt?:JSONObject.NULL)
-        .put("windowId",v.windowId).put("baselineUser",v.baselineUser).put("baselineSet",v.baselineSet)
+        .put("windowId",v.windowId).put("baselineUser",v.baselineUser).put("baselineSet",v.baselineSet).put("handoffs",v.handoffs)
     private fun slot(v:JSONObject)=V2Slot(v.getInt("number"),v.getLong("epoch"),v.getString("conversation"),
         V2TaskState.valueOf(v.getString("state")),v.getString("task"),v.getLong("since"),
         v.getLong("assignedAt"),v.getString("note"),v.getString("result"),v.getString("lastReply"),
         if(v.isNull("closeRequestedAt"))null else v.getLong("closeRequestedAt"),
-        v.optString("windowId"),v.optString("baselineUser"),v.optBoolean("baselineSet"))
+        v.optString("windowId"),v.optString("baselineUser"),v.optBoolean("baselineSet"),v.optInt("handoffs"))
     fun encode(s:V2Snapshot):String=JSONObject().put("schema",2).put("revision",s.revision)
         .put("owner",s.owner.name).put("enabled",s.enabled).put("halted",s.halted)
         .put("nextSequence",s.nextSequence).put("nextSendAt",s.nextSendAt)

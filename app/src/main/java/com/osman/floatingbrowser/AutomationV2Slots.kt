@@ -40,6 +40,36 @@ internal object V2Slots {
             V2Kind.ASSIGNMENT,task,nextAt=now)
         return clean.copy(nextSequence=clean.nextSequence+1,messages=clean.messages+m) to ""
     }
+    /** A definite platform context limit permits one automatic handoff.
+     * Preserve the task and checkpoint; invalidate old route callbacks.
+     * Uncertain/failed decisions and queued results must settle first. */
+    fun handoff(s:V2Snapshot,a:V2Address,now:Long):Pair<V2Snapshot,String>{
+        val v=s.slot(a.group,a.slot)?:return s to "unknown slot"
+        if(a.slot==0||!s.current(a)||v.state !in setOf(V2TaskState.WORKING,V2TaskState.WAITING)||
+            v.closeRequestedAt!=null||v.handoffs>=1||unresolved(s,a.group,v))
+            return s to "handoff requires user review"
+        val root=s.slot(a.group,0)?:return s to "missing coordinator"
+        val epoch=v.epoch+1
+        val next=v.copy(epoch=epoch,conversation=pending(epoch,v.number),state=V2TaskState.OPENING,
+            since=now,note="context limit; handoff",windowId="",baselineUser="",baselineSet=false,handoffs=v.handoffs+1)
+        val checkpoint=v.lastReply.ifBlank{v.note}.takeLast(4000)
+        val text="Mevcut görevi yeni sohbetten sürdür. Önce sonucu doğrula, tamamlanan işi tekrarlama.\nGörev: "+
+            v.task+"\nÖnceki yanıt (doğrulanmamış kayıt):\n"+checkpoint
+        val clean=archive(s,a.group,v.copy(state=V2TaskState.STOPPED,note="context limit; transferred")).withSlot(a.group,next)
+        val newAddress=address(a.group,next)
+        // A queued message was never attempted; preserve its place after the new assignment.
+        val carry=clean.messages.filter{it.target==a&&it.state==V2Delivery.QUEUED&&it.kind==V2Kind.MESSAGE&&it.attempts==0}
+        var result=cancel(clean,a.group,v,true)
+        val assignment=V2Message("assignment:"+a.group+":"+v.number+":"+epoch,result.nextSequence,newAddress,
+            address(a.group,root),V2Kind.ASSIGNMENT,text,nextAt=now)
+        result=result.copy(nextSequence=result.nextSequence+1,messages=result.messages+assignment)
+        for(m in carry){
+            val seq=result.nextSequence
+            result=result.copy(nextSequence=seq+1,messages=result.messages+m.copy(id="handoff:"+seq,sequence=seq,
+                target=newAddress,nextAt=now,wireText="",issue=""))
+        }
+        return result to ""
+    }
     /** Binding is allowed only after the adapter verifies a newly opened same-project conversation. */
     fun bind(s:V2Snapshot,expected:V2Address,project:String,conversation:String,now:Long):Pair<V2Snapshot,String>{
         val g=s.groups.firstOrNull{it.id==expected.group}?:return s to "unknown group"
