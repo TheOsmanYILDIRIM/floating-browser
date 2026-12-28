@@ -160,7 +160,7 @@
      // Read-only recovery for a newly observed user turn, independent of the retired command hook.
      const pairedUser=latestUser(),pairedAssistant=latestMessage();
      const paired=pairedUser&&pairedAssistant&&role(pairedAssistant)==="assistant"&&!!(pairedUser.compareDocumentPosition?.(pairedAssistant)&4);
-     const naturalLast=replyText(pairedAssistant).trimEnd().split(/\r?\n/).at(-1)||"";
+     const naturalLast=v2ReplyText(pairedAssistant).trimEnd().split(/\r?\n/).at(-1)||"";
      const naturalReply=/^(?:[1-9][0-9]{0,3}) saniye sonra (?:tekrar kontrol edelim|bana tekrar yaz|tekrar yaz)\.$/.test(naturalLast)||/^(?:Görevimi tamamladım, sonuçları kaydettim\.|Görevimi tamamlayamadım, hatayı kaydettim\.|Devam etmek için kullanıcı onayı gerekiyor\.|Görevler hazır\. [1-3] ajanı başlat\.)$/.test(naturalLast);
      if(!agentKey&&!busySeen&&(state==="IDLE"||state==="UNKNOWN")&&paired&&naturalReply&&naturalUser&&naturalUser!==naturalBaseline&&o.signature&&o.signature!==naturalSignature&&o.terminal){
        const candidate=naturalUser+":"+o.signature;
@@ -257,7 +257,7 @@
        if(label)title=label;
      }
      try{window.__floatingChatTools?.cacheTick(mini,last||"UNKNOWN",limited);}catch(_){}
-     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:agentKey?responseEvidence().signature:"",fault:agentKey?agentFault():"",draftClear:agentKey?agentDraftClear():false,teamReady:!!agentKey&&agentScope===hookScope()&&!!composer()&&!composerHasAttachment(composer())&&observed().state==="IDLE"&&!busySeen&&!agentFault(),identity:identityEvidence(identity),delivery:deliveryEvidence(delivery)};
+     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:agentKey?responseEvidence().signature:"",fault:agentFault(),draftClear:manualRoute(location.href)&&agentDraftClear(),teamReady:!!agentKey&&agentScope===hookScope()&&!!composer()&&!composerHasAttachment(composer())&&observed().state==="IDLE"&&!busySeen&&!agentFault(),identity:identityEvidence(identity),delivery:deliveryEvidence(delivery)};
    };
    function mediaAttachments(e){
      const links=Array.from(e?.querySelectorAll?.('a[href]')||[]);
@@ -285,14 +285,13 @@
      scan();
      const e=latestMessage(),ev=responseEvidence();
      if(last!=="READY"||!completedSignature||ev.signature!==completedSignature||role(e)!=="assistant")return null;
-     const text=replyText(e);
+     const text=agentKey?replyText(e):v2ReplyText(e);
      if(!text)return null;
      const user=latestUser(),grant=agentEvidence(agentKey);
      const userMessageId=String(grantIdentity(user)||grant.id||"").slice(0,128);
      const freshLoopTurn=!!userMessageId&&userMessageId===naturalCompletedUser;
-     const lastUserLine=userText(user).split(/\r?\n/).at(-1)?.trim()||"";
-     const loopPermission=!freshLoopTurn?"":/^(?:Loop kullanabilirsin\.|Gerektikçe Loop kullan\.|Loop testi yapalım\.)$/i.test(lastUserLine)?"allow":/^(?:[1-9][0-9]{0,3}) saniye sonra (?:bana tekrar yaz|tekrar yaz|tekrar kontrol edelim)[.!]?$/i.test(lastUserLine)?"once":"";
-     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,freshLoopTurn,loopPermission,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200)};
+     const naturalWake=userText(user)==="Floating Browser zamanlayıcısı: İstenen süre doldu. Önceki yetkili işi kontrol et.";
+     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,freshLoopTurn,naturalWake,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200)};
    };
    window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
      scan();

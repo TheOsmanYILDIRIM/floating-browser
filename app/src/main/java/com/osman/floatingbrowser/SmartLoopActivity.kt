@@ -94,6 +94,7 @@ internal fun loopGlyph(status:LoopStatus)=when(status){
 }
 private fun runNote(note:String)=when(note){
     "Time limit"->tr("Süre doldu","Time limit reached")
+    "Timer expired without sending"->tr("Süre doldu, mesaj gönderilmedi","Timer expired without sending")
     "Agent waiting for setup"->tr("AI kurulum mesajı ve yanıtı bekleniyor","Waiting for AI setup message and reply")
     "Agent waiting for user reply"->tr("Aynı anahtarla yeni AI yanıtı bekleniyor","Waiting for a new AI reply with the same key")
     "Agent wake scheduled"->tr("AI uyanma planlandı","AI wake scheduled")
@@ -168,7 +169,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     Surface(color=Panel,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
         Column(Modifier.fillMaxWidth().padding(10.dp)){
             Text(tr("Bağımsız Smart Loop","Independent Smart Loop"),fontWeight=FontWeight.SemiBold,color=Accent)
-            Text(tr("Sohbette Loop yetkisi verdiğinde asistanın süre isteği tek bir zamanlayıcı başlatır. Yeni süre istenmezse takip kendiliğinden sona erer.","With chat authorization, an assistant timing request starts one timer. Without a new timing request, tracking ends automatically."),fontSize=12.sp,color=Muted)
+            Text(tr("Asistan süre istediğinde tek bir zamanlayıcı başlar. Yeni süre istenmezse takip sona erer. Başlayan zamanlayıcıyı durdurabilirsin.","An assistant timing request starts one timer. Without another timing request, tracking ends. You can stop an active timer."),fontSize=12.sp,color=Muted)
         }
     }
 }
@@ -183,8 +184,8 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
             if(run.note.isNotBlank())Text(runNote(run.note),fontSize=12.sp,color=Muted)
             if(run.waitingForUser())Text(tr("Gereken bilgiyi sohbette yanıtla. Otomatik devam algılanmazsa Sürdür’e dokun.","Answer in the chat. If automatic continuation is not detected, tap Resume."),fontSize=11.sp,color=Muted)
             Row(Modifier.horizontalScroll(rememberScrollState())){
-                if(run.status==LoopStatus.RUNNING)TextButton(onClick={SmartLoops.pause(id)}){Text(tr("Duraklat","Pause"))}
-                if(run.status==LoopStatus.PAUSED)TextButton(enabled=session!=null&&!run.pending,onClick={
+                if(run.status==LoopStatus.RUNNING&&run.expectedUserTurn.isEmpty())TextButton(onClick={SmartLoops.pause(id)}){Text(tr("Duraklat","Pause"))}
+                if(run.status==LoopStatus.PAUSED&&run.expectedUserTurn.isEmpty())TextButton(enabled=session!=null&&!run.pending,onClick={
                     if(session==null||!SmartLoops.resume(session))onNotice(tr("Süre doldu veya sohbet değişti.","Expired or chat changed."))
                     else if(run.waitingForUser())onNotice(tr("Aynı anahtarla devam ediliyor. Gereken bilgiyi sohbette yanıtla.","Continuing with the same key. Answer the request in the chat."))
                     else if(run.agentKey.isNotEmpty()){

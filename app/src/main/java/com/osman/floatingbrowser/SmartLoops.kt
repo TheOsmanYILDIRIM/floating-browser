@@ -197,14 +197,14 @@ internal fun loopDecision(input:LoopRun,now:Long,phase:Phase,reply:CompletedRepl
     }
     if(run.status!=LoopStatus.RUNNING)return LoopDecision(run)
     if(reply!=null&&AutomationSafetyStop.detected(reply.text))return LoopDecision(run.copy(status=LoopStatus.STOPPED,note="Platform safety notice; stopped"))
-    if(now>=run.deadline)return LoopDecision(run.copy(status=if(run.agentKey.isNotEmpty())LoopStatus.STOPPED else LoopStatus.DONE,note="Time limit"))
+    if(now>=run.deadline)return LoopDecision(run.copy(status=if(run.expectedUserTurn.isNotEmpty()||run.agentKey.isNotEmpty())LoopStatus.STOPPED else LoopStatus.DONE,note=if(run.expectedUserTurn.isNotEmpty())"Timer expired without sending" else "Time limit"))
     if(phase==Phase.ERROR||phase==Phase.ACTION)return LoopDecision(run.copy(status=LoopStatus.PAUSED,note=if(phase==Phase.ERROR)"Chat error" else "Approval required"))
     if(phase!=Phase.READY||reply==null||reply.url!=run.url||reply.revision<=run.sent)return LoopDecision(run)
     if(run.awaitingAgentCommand()){
         if(reply.revision<=maxOf(run.seen,run.sent)||reply.truncated||AgentLoopProtocol.parse(reply.text,run.agentKey,run.count)==null)return LoopDecision(run)
         run=run.copy(note="Agent setup received")
     }
-    if(run.expectedUserTurn.isNotEmpty()&&(reply.truncated||reply.userMessageId!=run.expectedUserTurn))return LoopDecision(run.copy(status=LoopStatus.PAUSED,note="Original reply changed; new approval required"))
+    if(run.expectedUserTurn.isNotEmpty()&&(reply.truncated||reply.userMessageId!=run.expectedUserTurn))return LoopDecision(run.copy(status=LoopStatus.PAUSED,note="Original reply changed; timer cancelled"))
     var next=run
     if(run.agentKey.isNotEmpty()){
         if(reply.revision!=run.seen){
@@ -246,7 +246,7 @@ internal fun loopSent(run:LoopRun,now:Long,error:String):LoopRun{
                 note=if(now>=run.deadline)"Time limit" else if(count>=run.spec.maxRuns)"Send limit reached" else "Agent send paused: "+error,
                 agentWaiting=false,waitStarted=null)
         }
-        return run.copy(pending=false,status=if(run.status==LoopStatus.STOPPED)LoopStatus.STOPPED else LoopStatus.PAUSED,note=error)
+        return run.copy(pending=false,status=if(run.status==LoopStatus.STOPPED||run.expectedUserTurn.isNotEmpty())LoopStatus.STOPPED else LoopStatus.PAUSED,note=error)
     }
     val count=run.count+1
     if(run.agentKey.isNotEmpty()&&(run.status==LoopStatus.STOPPED||run.note=="Paused by user"))return run.copy(count=count,pending=false,agentWaiting=false,waitStarted=null)
@@ -256,7 +256,7 @@ internal fun loopSent(run:LoopRun,now:Long,error:String):LoopRun{
     val finished=count>=run.spec.maxRuns||run.spec.trigger in setOf(LoopTrigger.once,LoopTrigger.at)||now>=run.deadline
     return run.copy(count=count,pending=false,due=now+run.spec.delay,waitStarted=now,
         status=if(run.status!=LoopStatus.RUNNING)run.status else if(finished)LoopStatus.DONE else LoopStatus.RUNNING,
-        note=if(finished)"Send limit reached" else "Send confirmed")
+        note=if(run.expectedUserTurn.isNotEmpty())"Send confirmed" else if(finished)"Send limit reached" else "Send confirmed")
 }
 internal data class LoopTemplate(val id:String,val spec:LoopSpec)
 internal object LoopLibraryVisibility {
@@ -354,14 +354,12 @@ internal object SmartLoops{
         agentRunChanged?.invoke(session.id)
         return AgentLoopProtocol.compactSetupPrompt(key,maxRuns,spec.maxDuration)
     }
-    private data class NaturalGrant(val url:String,val deadline:Long,val remaining:Int)
-    private val naturalGrants=mutableMapOf<String,NaturalGrant>()
+    // Built-in, one-shot timing. A real fresh reply can request a timer;
+    // successive timer replies share a bounded budget, not a permission prompt.
+    private data class NaturalChain(val url:String,val deadline:Long,val remaining:Int)
+    private val naturalChains=mutableMapOf<String,NaturalChain>()
     private val naturalSeen=mutableMapOf<String,MutableSet<String>>()
-    fun authorizeNatural(id:String,url:String,once:Boolean=false){
-        if(!NativeChatInput.allowed(url)||v2Blocks(id))return
-        naturalGrants[id]=NaturalGrant(url,SystemClock.elapsedRealtime()+7_200_000L,if(once)1 else 30)
-    }
-    fun observeNatural(session:Session,reply:CompletedReply,permission:String,fresh:Boolean):Boolean{
+    fun observeNatural(session:Session,reply:CompletedReply,fresh:Boolean,wake:Boolean):Boolean{
         val id=session.id;val now=SystemClock.elapsedRealtime()
         if(reply.url!=session.url||reply.userMessageId.isBlank())return false
         if(AutomationSafetyStop.detected(reply.text)){stop(id,"Platform safety notice; stopped");return false}
@@ -369,18 +367,22 @@ internal object SmartLoops{
         val seen=naturalSeen.getOrPut(id){linkedSetOf()}
         if(!seen.add(reply.url+"|"+reply.userMessageId))return false
         if(seen.size>256)seen.remove(seen.first())
-        if(permission=="allow"||permission=="once")authorizeNatural(id,reply.url,permission=="once")
-        val grant=naturalGrants[id]?:return false
-        if(grant.url!=reply.url||now>=grant.deadline||grant.remaining<=0){naturalGrants.remove(id);return false}
         val old=runs[id]
         if(old?.pending==true)return false
-        if(old!=null&&old.expectedUserTurn.isNotBlank()&&old.expectedUserTurn!=reply.userMessageId&&old.status==LoopStatus.RUNNING){
-            runs[id]=old.copy(status=LoopStatus.DONE,note="New conversation turn",waitStarted=null)
+        if(wake){
+            if(old==null||old.url!=reply.url||old.expectedUserTurn.isEmpty()||old.status!=LoopStatus.DONE||old.count!=1)return false
+        }else{
+            naturalChains.remove(id)
+            if(old!=null&&old.expectedUserTurn.isNotEmpty()&&old.expectedUserTurn!=reply.userMessageId&&!old.pending){
+                runs[id]=old.copy(status=LoopStatus.DONE,note="New conversation turn",waitStarted=null)
+            }
         }
-        val seconds=NaturalLoopProposal.seconds(reply.text)?:return false
-        if(now+seconds*1000L>=grant.deadline)return false
-        if(!startApprovedOnce(session,reply,seconds,grant.deadline))return false
-        naturalGrants[id]=grant.copy(remaining=grant.remaining-1)
+        val seconds=NaturalLoopProposal.seconds(reply.text)
+        if(seconds==null){naturalChains.remove(id);return false}
+        val chain=if(wake)naturalChains[id]?:return false else NaturalChain(reply.url,now+7_200_000L,30)
+        if(chain.url!=reply.url||chain.remaining<=0||now+seconds*1000L>=chain.deadline){naturalChains.remove(id);return false}
+        if(!startApprovedOnce(session,reply,seconds,chain.deadline))return false
+        naturalChains[id]=chain.copy(remaining=chain.remaining-1)
         return true
     }
     private fun startApprovedOnce(session:Session,reply:CompletedReply,seconds:Int,grantDeadline:Long):Boolean{
@@ -423,7 +425,7 @@ internal object SmartLoops{
             runs[id]=decision.run
             if(decision.run.status!=run.status||decision.run.count!=run.count||decision.run.pending!=run.pending)agentRunChanged?.invoke(id)
         }
-        if(decision.run.status==LoopStatus.PAUSED||decision.run.status==LoopStatus.STOPPED)naturalGrants.remove(id)
+        if(decision.run.status==LoopStatus.PAUSED||decision.run.status==LoopStatus.STOPPED)naturalChains.remove(id)
         if(!decision.send)return
         val token=run.token
         val guard={!v2Blocks(id)&&runs[id]?.let{it.token==token&&it.pending&&it.status==LoopStatus.RUNNING&&(it.agentKey.isEmpty()||agentEnabled)&&SystemClock.elapsedRealtime()<it.deadline}==true}
@@ -432,12 +434,12 @@ internal object SmartLoops{
             val current=runs[id]
             if(current!=null&&current.token==token){
                 runs[id]=loopSent(current,SystemClock.elapsedRealtime(),error)
-                if(error.isNotEmpty())naturalGrants.remove(id)
+                if(error.isNotEmpty())naturalChains.remove(id)
                 agentRunChanged?.invoke(id)
             }
         }
     }
-    fun pause(id:String){naturalGrants.remove(id);runs[id]?.takeIf{it.status==LoopStatus.RUNNING}?.let{
+    fun pause(id:String){naturalChains.remove(id);runs[id]?.takeIf{it.status==LoopStatus.RUNNING}?.let{
         runs[id]=it.copy(status=LoopStatus.PAUSED,note="Paused by user")
         agentRunChanged?.invoke(id)
     }}
@@ -460,12 +462,12 @@ internal object SmartLoops{
         agentRunChanged?.invoke(session.id)
         return true
     }
-    fun stop(id:String,reason:String="Stopped by user"){naturalGrants.remove(id);runs[id]?.let{
+    fun stop(id:String,reason:String="Stopped by user"){naturalChains.remove(id);runs[id]?.let{
         runs[id]=it.copy(status=LoopStatus.STOPPED,agentWaiting=false,waitStarted=null,note=reason)
         agentRunChanged?.invoke(id)
     }}
     fun interrupt(id:String){
-        naturalGrants.remove(id)
+        naturalChains.remove(id)
         runs[id]?.takeIf{it.status==LoopStatus.RUNNING||it.pending||it.waitingForUser()||it.recoverablePause()}?.let{
             // Retire the old route, not a user stop. A new verified task may start later.
             runs[id]=it.copy(token=UUID.randomUUID().toString(),status=if(it.agentKey.isNotEmpty())LoopStatus.STOPPED else LoopStatus.PAUSED,
@@ -473,5 +475,5 @@ internal object SmartLoops{
             agentRunChanged?.invoke(id)
         }
     }
-    fun stopAll(){naturalGrants.clear();naturalSeen.clear();runs.clear();agentDiagnostics.clear()}
+    fun stopAll(){naturalChains.clear();naturalSeen.clear();runs.clear();agentDiagnostics.clear()}
 }

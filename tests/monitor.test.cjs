@@ -1496,9 +1496,13 @@ test("V2 preserves Markdown soft breaks and quote/code boundaries",()=>{
 });
 
  test("Natural Loop fast response recovers only a fresh paired completed duration",()=>{
- const f=fixture();f.agentUser("Loop kullanabilirsin.",{"data-message-id":"natural-user"});f.agentResponse("20 saniye sonra tekrar kontrol edelim.");f.change("AGENT_REPLY");assert.equal(f.readReply(),null);f.advance(1800);f.tick();const r=f.readReply();assert.equal(r.freshLoopTurn,true);assert.equal(r.loopPermission,"allow");assert.equal(r.userMessageId,"natural-user");assert.equal(f.readReply().revision,r.revision);
+ const f=fixture();f.agentUser("Loop kullanabilirsin.",{"data-message-id":"natural-user"});f.agentResponse("20 saniye sonra tekrar kontrol edelim.");f.change("AGENT_REPLY");assert.equal(f.readReply(),null);f.advance(1800);f.tick();const r=f.readReply();assert.equal(r.freshLoopTurn,true);assert.equal(r.naturalWake,false);assert.equal(r.userMessageId,"natural-user");assert.equal(f.readReply().revision,r.revision);
  });
- test("Natural Loop has no grant from unrelated prose or legacy protocol",()=>{
- const f=fixture();f.agentUser("Sohbet",{"data-message-id":"ordinary"});f.agentResponse("20 saniye sonra tekrar kontrol edelim.");f.change("AGENT_REPLY");f.advance(1800);f.tick();assert.equal(f.readReply().loopPermission,"");
+ test("Natural Loop needs no chat permission and ignores legacy protocol",()=>{
+ const f=fixture();f.agentUser("Sohbet",{"data-message-id":"ordinary"});f.agentResponse("20 saniye sonra tekrar kontrol edelim.");f.change("AGENT_REPLY");f.advance(1800);f.tick();assert.equal(f.readReply().freshLoopTurn,true);assert.equal(f.readReply().naturalWake,false);
  const g=fixture();g.agentUser("Loop kullanabilirsin.",{"data-message-id":"old-envelope"});g.agentResponse("ISTEKLER\n[LOOP 20]\nISTEKLER SONU");g.change("AGENT_REPLY");g.advance(1800);g.tick();assert.equal(g.readReply(),null);
+ });
+
+ test("Independent timer sees empty composer without legacy key and sends once",()=>{
+ const f=sendFixture();assert.equal(f.w.__floatingSnapshot().draftClear,true);f.setAttachment(true);assert.equal(f.w.__floatingSnapshot().draftClear,false);f.setAttachment(false);const msg="Floating Browser zamanlayıcısı: İstenen süre doldu. Önceki yetkili işi kontrol et.";assert.equal(f.prepare(msg),"PREPARED");assert.equal(f.w.__floatingQuickCommit(),"WAIT");assert.equal(f.w.__floatingQuickStatus(),"SENT");assert.equal(f.counts().clicks,1);
  });

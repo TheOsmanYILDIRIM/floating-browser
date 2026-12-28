@@ -118,7 +118,6 @@ class BrowserService:Service() {
         }
         if(members.size<count){ProjectTrackStore.set(this,board.copy(link=link,paused=true,members=members));v2Notice("Sekme kapasitesi yetersiz. Açılan sekmelerde otomatik gönderim duraklatıldı.");return}
         ProjectTrackStore.set(this,board.copy(link=link,members=members))
-        SmartLoops.authorizeNatural(root,board.url)
         windows.values.forEach{it.syncPromptHook(true)}
         refreshDock()
     }
@@ -1931,10 +1930,20 @@ class BrowserService:Service() {
             if(!teamOnline||teamPageFault.isNotBlank()||rendererUnresponsive){
                 SmartLoops.pause(s.id);return
             }
-            if(nativeOpen||nativeDraft.text.isNotBlank()||nativeSending||quickSending||!teamDraftClear)return
+            if(nativeOpen||nativeDraft.text.isNotBlank()||nativeSending||quickSending||!teamDraftClear){
+                val running=SmartLoops.visibleRun(s)
+                if(running!=null&&running.status==LoopStatus.RUNNING&&running.expectedUserTurn.isNotEmpty()&&!running.pending&&SystemClock.elapsedRealtime()>=running.deadline){
+                    SmartLoops.stop(s.id,"Timer expired without sending");diagnostic(s.id,"loop","blocked_draft_or_busy")
+                    Toast.makeText(this@BrowserService,"Loop mesajı gönderilemedi: mesaj alanını kontrol et.",Toast.LENGTH_LONG).show()
+                }
+                return
+            }
             SmartLoops.tick(s.id,url,s.phase,reply){message,guard,done->
                 if(reply==null){done("No confirmed reply");return@tick}
-                sendQuickReply(reply,message,done,{
+                sendQuickReply(reply,message,{error->
+                    done(error)
+                    if(error.isNotEmpty())Toast.makeText(this@BrowserService,"Loop gönderimi doğrulanamadı. "+error,Toast.LENGTH_LONG).show()
+                },{
                     guard()&&teamOnline&&teamPageFault.isBlank()&&!rendererUnresponsive&&
                     !nativeOpen&&nativeDraft.text.isBlank()&&!nativeSending&&s.phase==Phase.READY&&
                     !AutomationSafetyStop.detected(reply.text)
@@ -1988,8 +1997,7 @@ class BrowserService:Service() {
                 }
                 completedReply=reply
                 val natural=runCatching{JSONObject(raw?:"null")}.getOrNull()
-                val permission=natural?.optString("loopPermission").orEmpty()
-                val started=SmartLoops.observeNatural(s,reply,permission,natural?.optBoolean("freshLoopTurn")==true)
+                val started=SmartLoops.observeNatural(s,reply,natural?.optBoolean("freshLoopTurn")==true,natural?.optBoolean("naturalWake")==true)
                 if(started)Toast.makeText(this@BrowserService,"Loop: "+NaturalLoopProposal.seconds(reply.text)+" saniye",Toast.LENGTH_SHORT).show()
                 ProjectTrackStore.observe(this@BrowserService,s.id,reply.url,reply.userMessageId,reply.text,reply.truncated)
                 verifiedRelayLoopText=null
@@ -2255,7 +2263,6 @@ class BrowserService:Service() {
             diagnostic(s.id,"project_assignment","started")
             sendPreparedMessage(expected,ProjectMessages.automaticAgent(board.link,m.alias,board.round),null,::authorized){error->
                 ProjectTrackStore.finishAssignment(this@BrowserService,board.root,board.round,m.alias,web.url.orEmpty(),error.isEmpty())
-                if(error.isEmpty()&&NativeChatInput.destination(expected,web.url.orEmpty()))SmartLoops.authorizeNatural(s.id,web.url.orEmpty())
                 diagnostic(s.id,"project_assignment",if(error.isEmpty())"confirmed" else "uncertain")
                 if(error.isNotEmpty())v2Notice(m.alias+" görevi doğrulanamadı; otomatik tekrar yapılmadı.")
             }
