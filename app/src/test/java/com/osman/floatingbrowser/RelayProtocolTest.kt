@@ -14,6 +14,17 @@ class RelayProtocolTest {
         val send=RelayProtocol.parse(frame("A1'e şunu yapıştır: Bir","A2'ye şunu yapıştır: İki"),false)!!
         assertEquals(listOf("A1","A2"),send.commands.map{AgentTeamProtocol.target(it)})
     }
+    @Test fun preservesAgentLaunchOptions(){
+        val batch=RelayProtocol.parse(frame("A1'e yeni sohbet aç ve şunu yapıştır: Bir","A2'ye yeni sohbet aç, takip et ve şunu yapıştır: İki","A1'in görev başlığını belirle: Araştırmacı","A1'in kaynağını belirle: https://github.com/owner/repo","A2'nin önce bitmesini beklediği ajanlar: A1","A2'nin başlamasını geciktir: 30 saniye","A2'nin başlangıç düşünme düzeyini ayarla: high"),false)!!
+        val plan=AgentTeamProtocol.plan(batch.commands.single())!!
+        assertEquals("Araştırmacı",plan[0].role)
+        assertEquals("https://github.com/owner/repo",plan[0].ref)
+        assertEquals(setOf("A1"),plan[1].after)
+        assertEquals(30,plan[1].delaySeconds)
+        assertEquals("high",plan[1].reasoning)
+        assertTrue(plan[1].allowLoop)
+        assertNull(RelayProtocol.parse(frame("A1'e yeni sohbet aç ve şunu yapıştır: Bir","A1'in önce bitmesini beklediği ajanlar: A1"),false))
+    }
     @Test fun rejectsNormalTextOldCommandsQuotesAndMalformedBatches(){
         assertNull(RelayProtocol.parse("A1'e şunu yapıştır: örnek",false))
         assertNull(RelayProtocol.parse("FB LOOP 60",false))

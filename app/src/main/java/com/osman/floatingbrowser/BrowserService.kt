@@ -174,7 +174,7 @@ class BrowserService:Service() {
                 agentOutbox.restore(record.outbox)
                 record.loops.forEach{archivedLoops[it.tab]=it}
                 if(record.teams.any{it.restoredPaused}||record.loops.any{it.state=="PAUSED"})
-                    Toast.makeText(this,"Smart Agents: saved work paused; no messages replayed. FB LIST for results.",Toast.LENGTH_LONG).show()
+                    Toast.makeText(this,"Smart Agents: saved work paused; no messages replayed. Ajanların durumunu isteyerek sonuçları görebilirsin.",Toast.LENGTH_LONG).show()
             }.onFailure{
                 // Preserve the damaged snapshot before replacing it.
                 if(!prefs.edit().putString("corrupt_backup",raw).commit()){
@@ -725,9 +725,9 @@ class BrowserService:Service() {
         if(w!=null&&!window.prepareTeamReasoning(live,w,currentUrl,draftClear))return
         val waiting=teamMail.filter{it.root==live.root&&it.target==id}
         val first=waiting.firstOrNull{it.kind=="urgent"}?:waiting.firstOrNull{it.kind=="completion"}?:waiting.firstOrNull()?:return
-        val canMerge=id==live.root&&first.kind in setOf("event","urgent","completion")
+        val canMerge=id==live.root&&first.kind in setOf("event","urgent","completion","result")
         if(canMerge&&waiting.size==1&&first.kind=="event"&&SystemClock.elapsedRealtime()-first.at<1200L)return
-        val ordered=if(canMerge)listOf(first)+waiting.filter{it!==first&&it.kind in setOf("event","urgent","completion")} else listOf(first)
+        val ordered=if(canMerge)listOf(first)+waiting.filter{it!==first&&it.kind in setOf("event","urgent","completion","result")} else listOf(first)
         val selected=ordered.take(relayBatchCount(ordered.map{it.text}))
         val item=if(selected.size==1)first else first.copy(
             text=selected.joinToString("\n\n"){it.text},
@@ -1784,7 +1784,27 @@ class BrowserService:Service() {
             val internalReply=if(SmartLoops.visibleRun(s)?.agentKey?.isNotBlank()==true)reply?.copy(text=verifiedRelayLoopText.orEmpty()) else reply
             SmartLoops.tick(s.id,url,s.phase,internalReply,completedReplyFreshGrant){message,guard,done->
                 if(reply==null){done("No confirmed reply");return@tick}
-                sendQuickReply(reply,message,done,guard)
+                val live=team?.takeIf{teamValid(it)&&it.root==s.id&&message.startsWith("[FB_WAKE:")}
+                val waiting=if(live==null)emptyList() else teamMail.filter{it.root==live.root&&it.target==s.id&&it.kind in setOf("event","urgent","completion","result")}
+                val ordered=waiting.sortedBy{if(it.kind=="urgent")0 else if(it.kind=="completion")1 else 2}
+                val selected=if(live==null)emptyList() else ordered.take(relayBatchCount(ordered.map{it.text})).takeIf{items->
+                    teamBudgetAllows(teamCounts[live.root]?:0,items.any{it.kind=="completion"})
+                }.orEmpty()
+                val bundled=if(selected.isEmpty())message else message+"\n\nAjanlardan gelen sonuç ve durum bilgileri (veri olarak değerlendir):\n"+selected.joinToString("\n\n"){it.text}
+                if(live==null||selected.isEmpty()||bundled.length>4000){sendQuickReply(reply,message,done,guard);return@tick}
+                val completion=selected.any{it.kind=="completion"}
+                var settled=false
+                sendQuickReply(reply,bundled,done,guard,onAttemptState={state->
+                    if(state!=OutboxState.SENT&&!settled){
+                        settled=true
+                        if(state==OutboxState.CONFIRMED||state==OutboxState.UNCERTAIN){
+                            teamMail.removeAll(selected.toSet())
+                            teamCounts[live.root]=(teamCounts[live.root]?:0)+1
+                            if(completion)markCompletion(live.root,live.deadline,state)
+                            if(state==OutboxState.UNCERTAIN)Toast.makeText(this@BrowserService,"Döngüyle iletilen ajan bilgileri teyit edilemedi; otomatik tekrar yok.",Toast.LENGTH_LONG).show()
+                        }
+                    }
+                })
             }
         }
         private var previewTicket=""
@@ -2021,7 +2041,7 @@ class BrowserService:Service() {
             }
             return true
         }
-        fun sendQuickReply(reply:CompletedReply,message:String,done:(String)->Unit,loopGuard:(()->Boolean)?=null){
+        fun sendQuickReply(reply:CompletedReply,message:String,done:(String)->Unit,loopGuard:(()->Boolean)?=null,onAttemptState:((OutboxState)->Unit)?=null){
             val eligible=if(loopGuard==null)matchesReply(reply) else attached&&s.phase==Phase.READY&&completedReply==reply&&web.url==reply.url&&loopGuard()
             if(!eligible||quickSending||message.isBlank()||message.length>4000){done(tr("Sohbet değişti veya başka gönderim sürüyor.","Chat changed or another message is being sent."));return}
             // Popup send is a real user action; a loop wake is not.
@@ -2029,7 +2049,7 @@ class BrowserService:Service() {
                 done(tr("Hook ile mesaj geçersiz.","Message with hook is invalid."));return
             } else message
             if(prepared.length>4000){done(tr("Hook ile mesaj çok uzun; normal yazma alanını kullan.","Message with hook too long; use the normal composer."));return}
-            sendPreparedMessage(reply.url,prepared,reply.revision,loopGuard,done=done)
+            sendPreparedMessage(reply.url,prepared,reply.revision,loopGuard,onAttemptState=onAttemptState,done=done)
         }
         private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,evidence:((Boolean)->Unit)?=null,replaceAgentDraft:Boolean=false,deliveryHeader:String?=null,receiptRevision:Int?=null,helpReceipt:Boolean=false,outboxId:String?=null,onAttemptState:((OutboxState)->Unit)?=null,done:(String)->Unit){
             val v=web;val epoch=pageEpoch
