@@ -20,7 +20,7 @@ internal object V2Slots {
             m.copy(state=V2Delivery.CANCELLED,issue="task ended")else m
     })
     private fun archive(s:V2Snapshot,group:String,v:V2Slot):V2Snapshot{
-        if(v.epoch==0L||v.task.isBlank()||s.archive.any{it.group==group&&it.slot.number==v.number&&it.slot.epoch==v.epoch})return s
+        if(v.epoch==0L||v.task.isBlank()||s.archive.any{it.group==group&&it.slot.number==v.number&&it.slot.epoch==v.epoch&&it.slot.conversation==v.conversation})return s
         return s.copy(archive=s.archive+V2ArchivedTask(group,v))
     }
     fun assign(s:V2Snapshot,group:String,number:Int,task:String,now:Long):Pair<V2Snapshot,String>{
@@ -29,8 +29,8 @@ internal object V2Slots {
         if(v.state !in setOf(V2TaskState.EMPTY,V2TaskState.DONE,V2TaskState.STOPPED,V2TaskState.ERROR))
             return s to "active task; stop first"
         if(v.closeRequestedAt!=null||unresolved(s,group,v))return s to "unresolved delivery or close"
-        val recent=s.archive.count{it.group==group&&it.slot.number==number&&now-it.slot.assignedAt in 0 until ASSIGN_WINDOW}+
-            if(v.state!=V2TaskState.EMPTY&&v.epoch>0&&now-v.assignedAt in 0 until ASSIGN_WINDOW)1 else 0
+        val recent=(s.archive.filter{it.group==group&&it.slot.number==number&&now-it.slot.assignedAt in 0 until ASSIGN_WINDOW}
+            .map{it.slot.epoch}+listOfNotNull(v.epoch.takeIf{v.state!=V2TaskState.EMPTY&&it>0&&now-v.assignedAt in 0 until ASSIGN_WINDOW})).distinct().size
         if(recent>=ASSIGN_LIMIT)return s to "assignment budget; user decision required"
         val epoch=v.epoch+1
         val next=V2Slot(number,epoch,pending(epoch,number),V2TaskState.OPENING,task,now,now)
@@ -49,8 +49,8 @@ internal object V2Slots {
             v.closeRequestedAt!=null||v.handoffs>=1||unresolved(s,a.group,v))
             return s to "handoff requires user review"
         val root=s.slot(a.group,0)?:return s to "missing coordinator"
-        val epoch=v.epoch+1
-        val next=v.copy(epoch=epoch,conversation=pending(epoch,v.number),state=V2TaskState.OPENING,
+        val epoch=v.epoch
+        val next=v.copy(conversation=pending(epoch,v.number)+":handoff:"+(v.handoffs+1),state=V2TaskState.OPENING,
             since=now,note="context limit; handoff",windowId="",baselineUser="",baselineSet=false,handoffs=v.handoffs+1)
         val checkpoint=v.lastReply.ifBlank{v.note}.takeLast(4000)
         val text="Mevcut görevi yeni sohbetten sürdür. Önce sonucu doğrula, tamamlanan işi tekrarlama.\nGörev: "+
@@ -60,13 +60,20 @@ internal object V2Slots {
         // A queued message was never attempted; preserve its place after the new assignment.
         val carry=clean.messages.filter{it.target==a&&it.state==V2Delivery.QUEUED&&it.kind==V2Kind.MESSAGE&&it.attempts==0}
         var result=cancel(clean,a.group,v,true)
-        val assignment=V2Message("assignment:"+a.group+":"+v.number+":"+epoch,result.nextSequence,newAddress,
+        val assignment=V2Message("handoff-assignment:"+result.nextSequence,result.nextSequence,newAddress,
             address(a.group,root),V2Kind.ASSIGNMENT,text,nextAt=now)
         result=result.copy(nextSequence=result.nextSequence+1,messages=result.messages+assignment)
         for(m in carry){
             val seq=result.nextSequence
             result=result.copy(nextSequence=seq+1,messages=result.messages+m.copy(id="handoff:"+seq,sequence=seq,
                 target=newAddress,nextAt=now,wireText="",issue=""))
+        }
+        val loop=s.loops.firstOrNull{it.address==a}
+        if(loop!=null){
+            val wake=s.messages.firstOrNull{it.id==loop.pendingId}
+            val count=(loop.count+if(!loop.pendingCounted&&wake?.state==V2Delivery.CONFIRMED)1 else 0).coerceAtMost(V2Loops.MAX_TURNS)
+            result=result.withLoop(loop.copy(address=newAddress,count=count,pendingId="",pendingCounted=false,
+                dueAt=now+loop.seconds*1000L))
         }
         return result to ""
     }
@@ -81,7 +88,8 @@ internal object V2Slots {
         if(now-v.since>=OPEN_TIMEOUT)return s to "opening timeout"
         val new=v.copy(conversation=conversation)
         val target=address(g.id,new)
-        return s.withSlot(g.id,new).copy(messages=s.messages.map{m->
+        return s.withSlot(g.id,new).copy(loops=s.loops.map{if(it.address==expected)it.copy(address=target)else it},
+            messages=s.messages.map{m->
             if(m.target==expected&&m.state==V2Delivery.QUEUED)m.copy(target=target)else m
         }) to ""
     }
@@ -100,7 +108,8 @@ internal object V2Slots {
         val v=g.slots[a.slot]
         val bound=v.copy(conversation=e.conversation)
         val address=address(g.id,bound)
-        return s.withSlot(g.id,bound).copy(messages=s.messages.map{item->
+        return s.withSlot(g.id,bound).copy(loops=s.loops.map{if(it.address==a)it.copy(address=address)else it},
+            messages=s.messages.map{item->
             if(item.target==a&&(item.id==m.id||item.state==V2Delivery.QUEUED))item.copy(target=address)else item
         })
     }

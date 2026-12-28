@@ -37,7 +37,8 @@ internal class V2AndroidRuntime(
             observation.hasUser&&observation.lastUserTurn.isEmpty()||
             clock()-observation.observedAt !in 0..V2WebPort.MAX_OBSERVATION_AGE)return false
         return store.edit{s->
-            val existing=s.groups.firstOrNull{it.slots[0].windowId==id}
+            val existing=s.groups.firstOrNull{it.slots[0].windowId==id||
+                AgentProject.sameConversation(it.slots[0].conversation,url)&&surface(it.slots[0].windowId)==null}
             if(existing!=null&&!AgentProject.sameConversation(existing.slots[0].conversation,url))
                 return@edit s to false
             if(s.groups.any{it.slots.drop(1).any{v->v.windowId==id}})return@edit s to false
@@ -60,7 +61,7 @@ internal class V2AndroidRuntime(
     }
     fun removed(id:String){
         val a=address(id)?:return
-        if(a.slot==0){halt();notice("V2: orkestratör kapandı; otomasyon durduruldu.");return}
+        if(a.slot==0){notice("V2: orkestratör kapandı; sonuçlar saklanıyor. Diğer ajanlar sürebilir.");return}
         store.edit{s->
             val requested=V2Slots.requestClose(s,a,clock()).first
             val v=requested.slot(a.group,a.slot)?:return@edit requested to Unit
@@ -185,6 +186,7 @@ internal class V2AndroidRuntime(
             if(v.state!=V2TaskState.OPENING||!V2Slots.isPending(v.conversation))continue
             val m=s.messages.firstOrNull{it.target==a&&it.kind==V2Kind.ASSIGNMENT}?:continue
             if(m.state!=V2Delivery.QUEUED||m.attempts!=0)continue
+            if(surface(g.slots[0].windowId)==null)continue
             val old=s.archive.filter{it.group==g.id&&it.slot.number==v.number}.map{it.slot}
                 .filter{it.windowId.isNotBlank()&&it.windowId!=v.windowId&&surface(it.windowId)!=null}
             if(old.any{!close(it.windowId,it.conversation)})continue

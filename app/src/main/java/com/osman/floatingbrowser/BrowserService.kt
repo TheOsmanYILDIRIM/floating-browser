@@ -89,13 +89,16 @@ class BrowserService:Service() {
     private val v2Tick=object:Runnable{
         override fun run(){
             if(shuttingDown)return
-            runCatching{v2Runtime?.tick()}.onFailure{
+            runCatching{
+                v2Runtime?.let{it.tick();v2StatusRevision=it.snapshot().revision}
+            }.onFailure{
                 SmartLoops.setV2Owner(true)
                 diagnostic("v2","journal","failed")
             }
             v2Handler.postDelayed(this,1000L)
         }
     }
+    private var v2StatusRevision by mutableStateOf(0L)
     private fun v2Notice(text:String){
         diagnostic("v2","notice","attention")
         Toast.makeText(this,text.take(180),Toast.LENGTH_LONG).show()
@@ -2587,6 +2590,7 @@ class BrowserService:Service() {
         private var menuOpen by mutableStateOf(false)
         private var menuAddressRequest by mutableStateOf(false)
         private var menuSection by mutableStateOf(BrowserMenuSection.MAIN)
+        private var v2SkipConfirm by mutableStateOf("")
         private var pickerOpen=false
         private var fileCallback:ValueCallback<Array<Uri>>?=null
         private var deliveringBatch:UploadBatch?=null
@@ -3852,6 +3856,7 @@ class BrowserService:Service() {
                 BrowserMenuSection.PAGE->tr("Sayfa","Page")
                 BrowserMenuSection.WORKSPACE->tr("Çalışma alanı","Workspace")
                 BrowserMenuSection.REOPEN->tr("WebView'i yeniden aç","Reopen WebView")
+                BrowserMenuSection.V2->"Smart Agents / Loop V2"
             }
             BoxWithConstraints(Modifier.fillMaxSize()){
                 val maxMenuHeight=BrowserMenuLayout.height(maxHeight.value.toInt()).dp
@@ -3891,7 +3896,7 @@ class BrowserService:Service() {
                                 }
                                 BrowserMenuSection.CHAT->{
                                     if(AgentProject.fromChat(s.url)!=null)MenuRow("Smart Agents / Loop V2",
-                                        onClick={close();toggleV2(this@BrowserWindow)},detail=tr("Deneysel motor · etkinleştir / durdur","Experimental engine · enable / stop"))
+                                        onClick={v2SkipConfirm="";menuSection=BrowserMenuSection.V2},detail=tr("Deneysel motor · durum ve kontrol","Experimental engine · status and control"),arrow=true)
                                     MenuRow(tr("Prompt ve Hook araçları","Prompt and hook tools"),onClick={openPromptHooks()},arrow=true,detail=PromptHooks.displayName(s.url))
                                     MenuRow("Compact",onClick={close();openChatCompact()},detail=tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),arrow=true)
                                     MenuRow(tr("Tanıla","Diagnostics"),onClick={close();exportGroupDiagnostics(this@BrowserWindow)},detail=tr("Downloads · tek JSON · sohbet metni ve oturum bilgileri hariç","Downloads · single JSON · excludes chat text and credentials"))
@@ -3915,6 +3920,49 @@ class BrowserService:Service() {
                                     HorizontalDivider(color=Ink)
                                     MenuRow(tr("Pencereyi kapat","Close window"),color=Color(0xFFFFA0A7),onClick={close();remove(this@BrowserWindow)})
                                     MenuRow(tr("Uygulamayı kapat","Exit app"),detail=tr("Oturumları kaydet ve çık","Save sessions and exit"),color=Color(0xFFFFA0A7),onClick={close();saveAndCloseApplication()})
+                                }
+                                BrowserMenuSection.V2->{
+                                    val revision=v2StatusRevision
+                                    val runtime=v2Runtime
+                                    val snapshot=remember(revision){runCatching{runtime?.snapshot()}.getOrNull()}
+                                    val group=snapshot?.groups?.firstOrNull{g->g.slots.any{it.windowId==s.id}}
+                                        ?:snapshot?.groups?.firstOrNull{g->AgentProject.sameConversation(g.slots[0].conversation,s.url)}
+                                    MenuRow(if(snapshot?.maySend()==true)"V2 durdur" else "V2 etkinleştir / sürdür",
+                                        onClick={close();toggleV2(this@BrowserWindow)},
+                                        detail=if(snapshot?.maySend()==true)"Otomasyon etkin" else "Kayıtlar korunur")
+                                    if(group!=null&&snapshot!=null){
+                                        for(v in group.slots){
+                                            val label=if(v.number==0)"0 · Orkestratör" else "A"+v.number
+                                            val loop=snapshot.loops.firstOrNull{it.address.group==group.id&&it.address.slot==v.number}
+                                            val status=when(v.state){
+                                                V2TaskState.EMPTY->"BOŞ";V2TaskState.OPENING->"AÇILIYOR";V2TaskState.WORKING->"ÇALIŞIYOR"
+                                                V2TaskState.WAITING->"BEKLİYOR";V2TaskState.DONE->"TAMAMLANDI"
+                                                V2TaskState.STOPPED->"DURDU";V2TaskState.ERROR->"HATA"
+                                            }
+                                            MenuRow(label+" · "+status,enabled=v.windowId.isNotBlank()&&windows.containsKey(v.windowId),
+                                                onClick={close();selectWindow(v.windowId)},
+                                                detail=listOf(v.task,v.note,loop?.let{"Loop "+it.status.name+" · "+it.count+"/30"}.orEmpty()).filter{it.isNotBlank()}.joinToString(" · ").take(500))
+                                        }
+                                        for(m in snapshot.messages.filter{it.target.group==group.id&&it.blocksLane()}.take(24)){
+                                            val unknown=m.state==V2Delivery.UNCERTAIN||m.uncertainUntil!=0L
+                                            Text("Slot "+m.target.slot+" · "+m.state.name+" · "+m.issue.take(100),fontSize=12.sp,color=Muted)
+                                            if(m.state==V2Delivery.FAILED&&m.decisionRequired){
+                                                if(!unknown)MenuRow("Kesin gönderilmedi · yeniden dene",onClick={
+                                                    if(runtime?.retry(m.id)!=true)v2Notice("Yeniden deneme mümkün değil.")
+                                                    v2StatusRevision=runtime?.snapshot()?.revision?:revision
+                                                })
+                                                MenuRow(if(v2SkipConfirm==m.id)"Onayla: gönderimi tekrar etmeden geç" else
+                                                    if(unknown)"Belirsiz gönderim · kararı onayla" else "Gönderimi atla",
+                                                    color=Color(0xFFFFA0A7),onClick={
+                                                        if(v2SkipConfirm!=m.id)v2SkipConfirm=m.id
+                                                        else{
+                                                            if(runtime?.skip(m.id)!=true)v2Notice("Kayıt değişti; tekrar kontrol et.")
+                                                            v2SkipConfirm="";v2StatusRevision=runtime?.snapshot()?.revision?:revision
+                                                        }
+                                                    },detail=if(unknown)"Teslim edilmiş olabilir. Otomatik tekrar yok." else "Mesaj kaydı saklanır.")
+                                            }
+                                        }
+                                    }else Text("Hazır bir proje sohbetinde etkinleştir.",fontSize=12.sp,color=Muted)
                                 }
                                 BrowserMenuSection.REOPEN->{
                                     Text(tr("Adres ve hesap korunur. Gönderilmemiş taslaklar, üretim ve indirme kesilebilir.","URL and sign-in are retained. Unsent drafts, generation and downloads may be interrupted."),fontSize=12.sp,color=Muted,modifier=Modifier.padding(6.dp))
@@ -4059,7 +4107,7 @@ class BrowserService:Service() {
 internal enum class ChromeAction(val label:String){
     BACK("Geri"),SESSIONS("Oturum"),MINIMIZE("Küçült"),EXPAND("Büyüt"),FLOAT("Yüzen"),WRITE("Yaz"),TASK("Görev"),MENU("Menü")
 }
-internal enum class BrowserMenuSection{MAIN,CHAT,PAGE,WORKSPACE,REOPEN}
+internal enum class BrowserMenuSection{MAIN,CHAT,PAGE,WORKSPACE,REOPEN,V2}
 internal object BrowserMenuLayout{
     fun width(windowDp:Int)=(windowDp-12).coerceIn(1,300)
     fun height(windowDp:Int)=(windowDp-12).coerceIn(1,390)

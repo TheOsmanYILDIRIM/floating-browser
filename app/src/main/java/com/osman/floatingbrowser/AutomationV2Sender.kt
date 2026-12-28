@@ -152,9 +152,13 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
     /** Explicit retry only for a proven no-send outcome. Never replay uncertainty. */
     fun retry(id:String)=store.edit{s->
         val m=s.messages.firstOrNull{it.id==id}?:return@edit s to false
-        if(m.state!=V2Delivery.FAILED||!m.decisionRequired||m.uncertainUntil!=0L||!s.eligible(m))
+        if(m.state!=V2Delivery.FAILED||!m.decisionRequired||m.uncertainUntil!=0L||!s.current(m))
             return@edit s to false
-        s.replace(m.copy(state=V2Delivery.QUEUED,attempts=0,nextAt=clock(),decisionRequired=false,issue="")) to true
+        val v=s.slot(m.target.group,m.target.slot)?:return@edit s to false
+        val next=if(m.kind==V2Kind.ASSIGNMENT&&v.state==V2TaskState.ERROR&&v.closeRequestedAt==null)
+            s.withSlot(m.target.group,v.copy(state=V2TaskState.OPENING,since=clock(),note="explicit retry")) else s
+        if(!next.eligible(m))return@edit s to false
+        next.replace(m.copy(state=V2Delivery.QUEUED,attempts=0,nextAt=clock(),decisionRequired=false,issue="",wireText="")) to true
     }
     /** Explicit user action; never claims an unresolved send was not delivered. */
     fun skip(id:String)=store.edit{s->

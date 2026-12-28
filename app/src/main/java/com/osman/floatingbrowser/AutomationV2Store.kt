@@ -227,7 +227,7 @@ internal object V2Codec {
         require(s.reads.map{it.id}.distinct().size==s.reads.size)
         require(s.loops.map{it.address.group to it.address.slot}.distinct().size==s.loops.size)
         require(s.processed.map{it.key}.distinct().size==s.processed.size)
-        require(s.archive.map{Triple(it.group,it.slot.number,it.slot.epoch)}.distinct().size==s.archive.size)
+        require(s.archive.map{listOf(it.group,it.slot.number.toString(),it.slot.epoch.toString(),it.slot.conversation)}.distinct().size==s.archive.size)
         require(messages.map{it.id}.distinct().size==messages.size&&messages.map{it.sequence}.distinct().size==messages.size)
         require(messages.all{it.sequence in 1 until s.nextSequence&&it.attempts in 0..3&&it.payload.isNotBlank()&&it.payload.length<=32000&&it.wireText.length<=32000})
         return s
