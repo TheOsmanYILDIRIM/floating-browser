@@ -104,6 +104,7 @@ class BrowserService:Service() {
         Toast.makeText(this,text.take(180),Toast.LENGTH_LONG).show()
     }
     private fun initV2(){
+        SmartLoops.v2WindowOccupied=null
         try{
             val store=V2Store(V2SqlitePersistence(this))
             val runtime=V2AndroidRuntime(store,System::currentTimeMillis,
@@ -125,6 +126,7 @@ class BrowserService:Service() {
             SmartLoops.setV2Owner(store.read().owner==V2Owner.V2)
             runtime.recover()
             v2Runtime=runtime
+            SmartLoops.v2WindowOccupied={id->runtime.address(id)!=null}
         }catch(e:Exception){
             SmartLoops.setV2Owner(true)
             v2Notice("V2 kayıt deposu okunamadı; otomasyon güvenli biçimde engellendi.")
@@ -132,6 +134,7 @@ class BrowserService:Service() {
         v2Handler.post(v2Tick)
     }
     private fun toggleV2(w:BrowserWindow){
+        if(ProjectTrackStore.rootFor(w.s.id)!=null||SmartLoops.runs[w.s.id]?.let{it.pending||it.status==LoopStatus.RUNNING}==true){v2Notice("Önce mevcut proje veya Loop çalışmasını durdur.");return}
         val runtime=v2Runtime?:run{v2Notice("V2 kayıt deposu erişilemiyor.");return}
         try{
             val s=runtime.snapshot()
@@ -1070,7 +1073,7 @@ class BrowserService:Service() {
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
-    override fun onDestroy(){persistAgentRuntime();shuttingDown=true;v2Handler.removeCallbacks(v2Tick);runCatching{v2Runtime?.halt()};PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;SmartLoops.agentRunChanged=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){persistAgentRuntime();shuttingDown=true;v2Handler.removeCallbacks(v2Tick);runCatching{v2Runtime?.halt()};PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;SmartLoops.agentRunChanged=null;SmartLoops.v2WindowOccupied=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -1243,8 +1246,9 @@ class BrowserService:Service() {
         private fun resetDockRead(){dockReplyRevision=0;dockReadRevision=0;dockSeenTerminal=""}
         private var agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
         private val commandLedger=AgentCommandLedger()
-        private fun agentCommandKey()=if(SmartLoops.agentEnabled)AgentLoopProtocol.commandKey(agentCapabilityKey,SmartLoops.visibleRun(s),SystemClock.elapsedRealtime()) else ""
+        private fun agentCommandKey()=if(SmartLoops.agentEnabled&&ProjectTrackStore.rootFor(s.id)==null)AgentLoopProtocol.commandKey(agentCapabilityKey,SmartLoops.visibleRun(s),SystemClock.elapsedRealtime()) else ""
         private fun agentSuffix(forDelivery:Boolean=false):String{
+            if(ProjectTrackStore.rootFor(s.id)!=null)return ""
             if(SmartLoops.v2OwnsAutomation)return runCatching{v2Runtime?.suffix(s.id,web.url.orEmpty()).orEmpty()}.getOrDefault("")
             if(!SmartLoops.agentEnabled)return ""
             val t=teams[s.id]?.takeIf{AgentProject.sameConversation(it.rootUrl,s.url)}
@@ -1901,7 +1905,7 @@ class BrowserService:Service() {
             if(replyPopupId==s.id)closeReplyPopup()
         }
         private fun tickLoop(revision:Int,url:String){
-            if(SmartLoops.v2OwnsAutomation)return
+            if(SmartLoops.v2Blocks(s.id))return
             val team=teamOf(s.id)
             if(team!=null&&!team.closed&&(!teamValid(team)||!teamRouteAllowsSend(team,s.id,url,false)))return
             val reply=completedReply?.takeIf{it.revision==revision&&it.url==url}
@@ -2745,7 +2749,7 @@ class BrowserService:Service() {
                                         val status=o.optString("agentScanStatus","no-snapshot-status").take(100)
                                         SmartLoops.agentDiagnostics[s.id]="scan:"+status
                                     }
-                                    if(phase==Phase.READY&&!quickSending&&(ReplySettings.value.mode==ReplyMode.POPUP||SmartLoops.watchesReply(s.id)||SmartLoops.agentEnabled&&NativeChatInput.allowed(currentUrl)||ProjectTrackStore.watches(s.id,currentUrl)))
+                                    if(phase==Phase.READY&&!quickSending&&(ReplySettings.value.mode==ReplyMode.POPUP||SmartLoops.watchesReply(s.id)||SmartLoops.agentEnabled&&NativeChatInput.allowed(currentUrl)||ProjectTrackStore.watches(s.id,currentUrl)||NativeChatInput.allowed(currentUrl)))
                                         readCompletedReply(revision,currentUrl)
                                     if(!quickSending){
                                         tickLoop(revision,currentUrl)
@@ -3859,6 +3863,7 @@ class BrowserService:Service() {
             val section=menuSection
             val chat=chatHost(Uri.parse(web.url?:s.url).host)
             val loop=SmartLoops.visibleRun(s)
+            val proposal=completedReply?.takeIf{!it.truncated&&it.url==s.url&&s.phase==Phase.READY&&it.userMessageId.isNotBlank()&&it.userMessageId!=loop?.expectedUserTurn}?.let{NaturalLoopProposal.seconds(it.text)}
             val close={showManager(false)}
             val title=when(section){
                 BrowserMenuSection.MAIN->tr("Menü","Menu")
@@ -3907,6 +3912,11 @@ class BrowserService:Service() {
                                 }
                                 BrowserMenuSection.CHAT->{
                                     MenuRow(tr("Proje takibi","Project tracking"),onClick={menuSection=BrowserMenuSection.PROJECT},arrow=true)
+                                    if(proposal!=null)MenuRow("$proposal sn · Tek seferlik Loop başlat",enabled=!SmartLoops.v2Blocks(s.id)&&!SmartLoops.blocksManual(s.id),onClick={
+                                        val r=completedReply
+                                        if(r!=null&&s.phase==Phase.READY&&web.url==r.url&&SmartLoops.startApprovedOnce(s,r)){close();Toast.makeText(this@BrowserService,"Zamanlayıcı başlatıldı.",Toast.LENGTH_SHORT).show()}
+                                        else Toast.makeText(this@BrowserService,"Loop başlatılamadı; sohbet ve mevcut çalışmayı kontrol et.",Toast.LENGTH_SHORT).show()
+                                    },detail="Onaylarsan zamanlayıcı bir otomatik bildirim gönderir.")
                                     if(AgentProject.fromChat(s.url)!=null)MenuRow("Smart Agents / Loop V2",
                                         onClick={v2SkipConfirm="";menuSection=BrowserMenuSection.V2},detail=tr("Deneysel motor · durum ve kontrol","Experimental engine · status and control"),arrow=true)
                                     MenuRow(tr("Prompt ve Hook araçları","Prompt and hook tools"),onClick={openPromptHooks()},arrow=true,detail=PromptHooks.displayName(s.url))
@@ -3922,7 +3932,9 @@ class BrowserService:Service() {
                                         tabs={windows.values.filter{NativeChatInput.allowed(it.s.url)}.map{ProjectTab(it.s.id,it.s.title,it.s.url,it.s.phase.name,it.completedReply?.takeIf{r->!r.truncated&&r.url==it.s.url}?.text.orEmpty(),it.completedReply?.userMessageId.orEmpty())}},
                                         onOpen={id->close();selectWindow(id)},onDiagnostics={close();exportGroupDiagnostics(rootWindow)},onContext={close();openChatCompact()},
                                         onPrepare={id,expected,text->close();selectWindow(id);windows[id]?.prepareProjectDraft(expected,text)},
-                                        onNewTab={close();val start=AgentProject.fromChat(rootWindow.s.url)?: "https://chatgpt.com/";add(Session(start=start))})
+                                        onNewTab={close();val start=AgentProject.fromChat(rootWindow.s.url)?: "https://chatgpt.com/";add(Session(start=start))},
+                                        onChanged={windows.values.toList().forEach{it.syncPromptHook(true)}},
+                                        canStart=!(v2Runtime?.address(rootWindow.s.id)!=null||teams[rootWindow.s.id]?.closed==false||SmartLoops.visibleRun(rootWindow.s)?.let{it.agentKey.isNotBlank()&&it.blocksNewStart(SystemClock.elapsedRealtime())}==true))
                                 }
                                 BrowserMenuSection.PAGE->{
                                     MenuTiles(tr("Adres aç","Open address"),{close();menuAddressRequest=true},tr("İleri","Forward"),{close();if(web.canGoForward())web.goForward()},rightEnabled=web.canGoForward())

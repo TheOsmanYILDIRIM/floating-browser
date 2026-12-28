@@ -81,6 +81,8 @@ internal object ProjectTrackStore {
     }
     fun observe(c:Context,tab:String,url:String,turn:String,text:String,truncated:Boolean){
         if(truncated||turn.isBlank())return
+        val own=boards[tab]?.takeIf{it.url==url&&!it.paused&&it.mode!=ProjectMode.MANUAL}
+        if(own!=null&&own.link.isBlank())ProjectMessages.find(text)?.let{set(c,own.copy(link=it))}
         val mark=ProjectMessages.reported(text)?:return
         for(b in boards.values.toList()){
             if(b.paused||b.mode==ProjectMode.MANUAL)continue

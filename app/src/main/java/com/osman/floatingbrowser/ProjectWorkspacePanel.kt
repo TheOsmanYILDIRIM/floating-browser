@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 @Composable
-internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,tabs:()->List<ProjectTab>,onOpen:(String)->Unit,onDiagnostics:()->Unit,onContext:()->Unit,onPrepare:(String,String,String)->Unit,onNewTab:()->Unit){
+internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,tabs:()->List<ProjectTab>,onOpen:(String)->Unit,onDiagnostics:()->Unit,onContext:()->Unit,onPrepare:(String,String,String)->Unit,onNewTab:()->Unit,onChanged:()->Unit,canStart:Boolean){
     val board=ProjectTrackStore.boards[root]
     var live by remember(root){mutableStateOf(tabs())}
     var link by remember(root,board?.link){mutableStateOf(board?.link.orEmpty())}
@@ -28,14 +28,15 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
         (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Floating Browser",text))
         Toast.makeText(context,"Mesaj hazır; sohbetten sen gönder.",Toast.LENGTH_SHORT).show()
     }
-    fun save(b:ProjectBoard)=ProjectTrackStore.set(context,b)
+    fun save(b:ProjectBoard){ProjectTrackStore.set(context,b);onChanged()}
     Column(Modifier.fillMaxWidth().padding(6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         if(board==null){
             Text("Normal sohbeti proje olarak takip et. Önce hedefi birlikte planla.",color=Color.White,fontSize=13.sp)
-            OutlinedButton(onClick={save(ProjectBoard(root,rootUrl));onPrepare(root,rootUrl,ProjectMessages.setup())}){Text("Proje başlat · rehberi hazırla")}
+            if(!canStart)Text("Önce eski otomasyonun çalışmasını durdur.",color=Color(0xFFFFC477))
+            OutlinedButton(enabled=canStart,onClick={save(ProjectBoard(root,rootUrl));onPrepare(root,rootUrl,ProjectMessages.setup())}){Text("Proje başlat · rehberi hazırla")}
         }else if(board.url!=rootUrl){
             Text("Ana sohbet değişti. Eski proje korunuyor; yeni sohbete manuel aktarım gerekir.",color=Color(0xFFFFC477))
-            TextButton(onClick={if(removeConfirm){ProjectTrackStore.remove(context,root);removeConfirm=false}else removeConfirm=true}){Text(if(removeConfirm)"Eski takibi kaldırmayı onayla" else "Takibi kaldır")}
+            TextButton(onClick={if(removeConfirm){ProjectTrackStore.remove(context,root);onChanged();removeConfirm=false}else removeConfirm=true}){Text(if(removeConfirm)"Eski takibi kaldırmayı onayla" else "Takibi kaldır")}
         }else{
             val suggested=ProjectMessages.find(live.firstOrNull{it.id==root}?.reply.orEmpty())
             Text("Proje · Tur "+board.round,color=Color.White,fontSize=15.sp)
@@ -94,7 +95,7 @@ internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,ta
             if(projectAllReported(board))Text("Bütün ajanlar sonuç bildirdi. GitHub doğrulaması bekleniyor.",color=Color(0xFF72E4CE))
             if(ProjectMessages.valid(board.link))OutlinedButton(onClick={onPrepare(root,rootUrl,ProjectMessages.review(board.link))}){Text("Orkestratöre değerlendirme hazırla")}
             TextButton(onClick={save(board.copy(round=board.round+1,notified=false,members=board.members.map{m->m.copy(mark=ProjectMark.WAITING,lastTurn=live.firstOrNull{it.id==m.tab&&it.url==m.url}?.turn.orEmpty())}))}){Text("Yeni tur başlat")}
-            TextButton(onClick={if(removeConfirm){ProjectTrackStore.remove(context,root);removeConfirm=false}else removeConfirm=true}){Text(if(removeConfirm)"Takibi kaldırmayı onayla" else "Projeyi takipten çıkar")}
+            TextButton(onClick={if(removeConfirm){ProjectTrackStore.remove(context,root);onChanged();removeConfirm=false}else removeConfirm=true}){Text(if(removeConfirm)"Takibi kaldırmayı onayla" else "Projeyi takipten çıkar")}
         }
         TextButton(onClick=onDiagnostics){Text("Mevcut teşhis kaydını dışa aktar")}
         TextButton(onClick=onContext){Text("Sohbet bağlamını taşı")}

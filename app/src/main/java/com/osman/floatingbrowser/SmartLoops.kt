@@ -77,7 +77,7 @@ internal fun dockLoopVisible(status:LoopStatus,token:String,seen:String)=
 internal data class LoopRun(val token:String,val spec:LoopSpec,val url:String,val deadline:Long,val due:Long,
     val status:LoopStatus=LoopStatus.RUNNING,val count:Int=0,val seen:Int=-1,val sent:Int=-1,
     val pending:Boolean=false,val note:String="",val agentKey:String="",val agentWaiting:Boolean=false,val waitStarted:Long?=null,
-    val agentUserId:String="",val agentUserAnswered:Boolean=false)
+    val agentUserId:String="",val agentUserAnswered:Boolean=false,val expectedUserTurn:String="")
 
 internal fun LoopRun.waitingForUser()=agentKey.isNotEmpty()&&status==LoopStatus.PAUSED&&note=="Agent needs user"
 internal fun LoopRun.protocolPaused()=agentKey.isNotEmpty()&&status==LoopStatus.PAUSED&&note in setOf("Agent command missing or invalid","Agent reply truncated")&&!pending
@@ -203,6 +203,7 @@ internal fun loopDecision(input:LoopRun,now:Long,phase:Phase,reply:CompletedRepl
         if(reply.revision<=maxOf(run.seen,run.sent)||reply.truncated||AgentLoopProtocol.parse(reply.text,run.agentKey,run.count)==null)return LoopDecision(run)
         run=run.copy(note="Agent setup received")
     }
+    if(run.expectedUserTurn.isNotEmpty()&&(reply.truncated||reply.userMessageId!=run.expectedUserTurn))return LoopDecision(run.copy(status=LoopStatus.PAUSED,note="Original reply changed; new approval required"))
     var next=run
     if(run.agentKey.isNotEmpty()){
         if(reply.revision!=run.seen){
@@ -272,6 +273,8 @@ internal object SmartLoops{
         private set
     val agentEnabled get()=legacyAgentEnabled&&!v2OwnsAutomation
     fun setV2Owner(value:Boolean){v2OwnsAutomation=value}
+    var v2WindowOccupied:((String)->Boolean)?=null
+    fun v2Blocks(id:String)=v2OwnsAutomation&&(v2WindowOccupied?.invoke(id)!=false)
     var agentSettingChanged:(()->Unit)?=null
     var agentRunChanged:((String)->Unit)?=null
     private var loaded=false
@@ -347,8 +350,17 @@ internal object SmartLoops{
         agentRunChanged?.invoke(session.id)
         return AgentLoopProtocol.compactSetupPrompt(key,maxRuns,spec.maxDuration)
     }
+    fun startApprovedOnce(session:Session,reply:CompletedReply):Boolean{
+        val seconds=NaturalLoopProposal.seconds(reply.text)?:return false
+        if(v2Blocks(session.id)||reply.truncated||reply.url!=session.url||reply.userMessageId.isBlank()||recentChatKey(session.url)==null||runs[session.id]?.let{it.pending||it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)||it.expectedUserTurn==reply.userMessageId}==true)return false
+        val now=SystemClock.elapsedRealtime();val delay=seconds*1000L
+        val spec=LoopSpec("Zamanlı kontrol",NaturalLoopProposal.MESSAGE,LoopTrigger.once,delay,"",delay+60000L,1)
+        runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,session.url,now+spec.maxDuration,now+delay,seen=reply.revision,waitStarted=now,expectedUserTurn=reply.userMessageId)
+        agentRunChanged?.invoke(session.id)
+        return true
+    }
     fun start(session:Session,spec:LoopSpec):Boolean{
-        if(v2OwnsAutomation)return false
+        if(v2Blocks(session.id))return false
         if(recentChatKey(session.url)==null||runs[session.id]?.let{it.pending||it.status==LoopStatus.RUNNING}==true)return false
         val now=SystemClock.elapsedRealtime()
         val wait=if(spec.trigger==LoopTrigger.at){
@@ -363,7 +375,7 @@ internal object SmartLoops{
         return true
     }
     fun tick(id:String,url:String,phase:Phase,reply:CompletedReply?,freshUserGrant:Boolean=false,send:(String,()->Boolean,(String)->Unit)->Unit){
-        if(v2OwnsAutomation)return
+        if(v2Blocks(id))return
         val run=runs[id]?:return
         if(run.agentKey.isNotEmpty()&&!agentEnabled)return
         if(run.obsolete(SystemClock.elapsedRealtime())){
@@ -380,7 +392,7 @@ internal object SmartLoops{
         }
         if(!decision.send)return
         val token=run.token
-        val guard={!v2OwnsAutomation&&runs[id]?.let{it.token==token&&it.pending&&it.status==LoopStatus.RUNNING&&(it.agentKey.isEmpty()||agentEnabled)&&SystemClock.elapsedRealtime()<it.deadline}==true}
+        val guard={!v2Blocks(id)&&runs[id]?.let{it.token==token&&it.pending&&it.status==LoopStatus.RUNNING&&(it.agentKey.isEmpty()||agentEnabled)&&SystemClock.elapsedRealtime()<it.deadline}==true}
         val message=if(run.agentKey.isNotEmpty())AgentLoopProtocol.wakeMessage(run.agentKey,run.count+1) else run.spec.message
         send(message,guard){error->
             val current=runs[id]
@@ -401,10 +413,10 @@ internal object SmartLoops{
         return AgentLoopProtocol.compactSetupPrompt(run.agentKey,run.spec.maxRuns-run.count,remaining)
     }
     fun resume(session:Session):Boolean{
-        if(v2OwnsAutomation)return false
+        if(v2Blocks(session.id))return false
         val r=runs[session.id]?:return false
         val now=SystemClock.elapsedRealtime()
-        if(r.status!=LoopStatus.PAUSED||r.pending||r.url!=session.url||now>=r.deadline)return false
+        if(r.status!=LoopStatus.PAUSED||r.pending||r.url!=session.url||now>=r.deadline||r.expectedUserTurn.isNotEmpty())return false
         if(r.agentKey.isNotEmpty()&&(!agentEnabled||r.note=="Page changed; verify chat before restarting"))return false
         if(r.agentKey.isNotEmpty()&&r.count>=r.spec.maxRuns&&!r.waitingForUser())return false
         runs[session.id]=if(r.waitingForUser())resumeAfterAgentUser(r,now)
