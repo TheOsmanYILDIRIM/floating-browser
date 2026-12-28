@@ -1791,7 +1791,10 @@ class BrowserService:Service() {
                 if(live==null||selected.isEmpty()||bundled.length>4000){
                     val outgoing=withInventory.takeIf{it.length<=4000}?:message
                     sendQuickReply(reply,outgoing,{error->
-                        if(inventory!=null&&outgoing!=message&&retainedWakeInventory==inventory)retainedWakeInventory=null
+                        if(inventory!=null&&outgoing!=message&&retainedWakeInventory==inventory){
+                            if(error.isEmpty())retainedWakeInventory=null
+                            else retainedWakeInventory="" to inventory.second // retained locally, never replay automatically
+                        }
                         done(error)
                     },guard);return@tick
                 }
@@ -1802,7 +1805,7 @@ class BrowserService:Service() {
                         settled=true
                         if(state==OutboxState.CONFIRMED||state==OutboxState.UNCERTAIN){
                             teamMail.removeAll(selected.toSet())
-                            if(inventory!=null&&retainedWakeInventory==inventory)retainedWakeInventory=null
+                            if(inventory!=null&&retainedWakeInventory==inventory)retainedWakeInventory=if(state==OutboxState.CONFIRMED)null else "" to inventory.second
                             teamCounts[live.root]=(teamCounts[live.root]?:0)+1
                             if(completion)markCompletion(live.root,live.deadline,state)
                             if(state==OutboxState.UNCERTAIN)Toast.makeText(this@BrowserService,"Döngüyle iletilen ajan bilgileri teyit edilemedi; otomatik tekrar yok.",Toast.LENGTH_LONG).show()
@@ -1903,8 +1906,8 @@ class BrowserService:Service() {
                     val deliveredGrant=grant&&observedHeader.isNotBlank()&&observedHeader==lastTeamDeliveryHeader&&pendingDelivery==null&&liveTeam!=null
                     val wakeStep=runCatching{JSONObject(raw?:"null").optInt("wakeStep",-1)}.getOrDefault(-1)
                     val wakeProof=loopTeamWakeProof(loop,SystemClock.elapsedRealtime(),grantKey,reply,wakeStep)
-                    val retainedInventory=liveTeam==null&&s.agentParent.isBlank()&&teamCommands.size==1&&
-                        AgentTeamProtocol.inventory(teamCommands.single())&&coordinatorScope(this,reply)!=null&&wakeProof
+                    val retainedInventory=liveTeam==null&&s.agentParent.isBlank()&&coordinatorScope(this,reply)!=null&&
+                        RelayProtocol.retainedInventoryBatch(batch,completedReplyFreshGrant,wakeProof,!loopOwnsReply&&command!=null)
                     val loopTeamGrant=liveTeam!=null&&teamCommands.isNotEmpty()&&teamCommands.all{it.op !in setOf("PLAN","DELETE","READY","HELP")&&liveTeam.allows(s.id,url,it)}&&loopTeamWakeProof(loop,SystemClock.elapsedRealtime(),grantKey,reply,wakeStep)
                     val shortAuthorized=completedReplyFreshGrant||helpGrant||deliveredGrant||loopTeamGrant
                     val verifiedWorker=worker!=null&&teamStatusRepairAllowed(worker,lastTeamDeliveryHeader,observedHeader,url,grant,!commandLedger.canTry(turnKey,revision),pendingDelivery!=null)&&
@@ -1928,14 +1931,24 @@ class BrowserService:Service() {
                                 (loop.status==LoopStatus.PAUSED&&!loop.protocolPaused()&&!completedReplyFreshGrant||
                                  !shortAuthorized&&!retainedInventory||teamCommand.op=="PLAN"&&!completedReplyFreshGrant))"team:loop-user-or-proof-required"
                             else{
-                                if(retainedInventory&&loop!=null){
+                                if(retainedInventory){
                                     val project=coordinatorScope(this,reply)!!
-                                    val value=cleanTeamText(coordinatorInventory(this,project))
+                                    val rejected=teamCommands.filterNot{AgentTeamProtocol.inventory(it)}.joinToString("\n"){c->
+                                        "Command "+c.op+" rejected: NO_ACTIVE_TEAM"
+                                    }
+                                    val value=cleanTeamText(listOf(rejected,coordinatorInventory(this,project)).filter{it.isNotBlank()}.joinToString("\n"))
                                     commandLedger.accept(turnKey)
-                                    if(batch?.loop?.startsWith("WAKE:")==true){
+                                    if(!loopOwnsReply&&command!=null){
+                                        // Fresh INSPECT + WAKE: never prepare a separate receipt first.
+                                        val started=teamFault().isBlank()&&!quickSending&&standaloneDelivery==null&&
+                                            SmartLoops.startFromReply(s,reply.copy(text=relayLoopText.orEmpty()),grantKey)
+                                        val run=SmartLoops.visibleRun(s)
+                                        if(started&&run!=null)retainedWakeInventory=run.token to value
+                                        else coordinatorReceipt(this,reply,"Tekrar yazma isteği başlatılamadı.\n"+value)
+                                    }else if(loop!=null&&batch?.loop?.startsWith("WAKE:")==true){
                                         retainedWakeInventory=loop.token to value
-                                    }else{
-                                        // Consume the loop directive first. No saved team is resumed.
+                                    }else if(loop!=null){
+                                        // Explicit stop/done is applied before a standalone receipt.
                                         if(batch?.loop==null)SmartLoops.stop(s.id,"Inventory requested")
                                         else tickLoop(revision,url)
                                         if(!sendStandaloneTeamReceipt(reply,value,wakeRun=loop,wakeStep=wakeStep))
@@ -1973,7 +1986,8 @@ class BrowserService:Service() {
                                     }
                                     if(accepted>0&&batch?.loop==null&&loopOwnsReply)SmartLoops.stop(s.id,"Team request accepted")
                                     if(command!=null&&!loopOwnsReply&&teamFault().isBlank()&&(s.agentParent.isBlank()||completedReplyFreshGrant||worker?.assignment?.allowLoop==true)){
-                                        if(!SmartLoops.startFromReply(s,reply.copy(text=relayLoopText.orEmpty()),grantKey))coordinatorReceipt(this,reply,"Tekrar yazma isteği başlatılamadı.")
+                                        if(quickSending||standaloneDelivery!=null||!SmartLoops.startFromReply(s,reply.copy(text=relayLoopText.orEmpty()),grantKey))
+                                            Toast.makeText(this@BrowserService,"Tekrar yazma isteği başlatılamadı; önceki gönderim sürüyor olabilir.",Toast.LENGTH_LONG).show()
                                     }
                                     if(accepted>0)"team:"+teamCommand.op else "team:rejected"
                                 }

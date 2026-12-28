@@ -122,6 +122,12 @@ internal object RelayProtocol {
         require(!(worker&&loop!=null&&commands.any{it.op in setOf("DONE","STOP","BLOCKED")}))
         Batch(commands,loop)
     }.getOrNull()
+    // A passive-team status query with a loop must use the loop's sole
+    // send path, not a standalone receipt racing the loop start.
+    fun retainedInventoryBatch(batch:Batch?,fresh:Boolean,wake:Boolean,starting:Boolean):Boolean =
+        batch!=null&&batch.commands.any{AgentTeamProtocol.inventory(it)}&&
+            batch.commands.none{it.op in setOf("PLAN","HELP","READY","DELETE")}&&
+            (wake||fresh&&starting&&batch.loop?.startsWith("WAKE:")==true)
     fun canonical(batch:Batch?,key:String,step:Int?):String?{
         val action=batch?.loop?:return null
         if(!key.matches(Regex("[a-f0-9]{32}")))return null
