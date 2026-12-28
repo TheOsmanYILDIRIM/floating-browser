@@ -1,9 +1,9 @@
 package com.osman.floatingbrowser
 
-/** A proposal is only displayed in the UI. It cannot start a timer itself. */
+/** One natural scheduling request per fresh, authorized completed answer. */
 internal object NaturalLoopProposal {
     const val MESSAGE="Floating Browser zamanlayıcısı: İstenen süre doldu. Önceki yetkili işi kontrol et."
-    private val sentence=Regex("^([1-9][0-9]{0,3}) saniye sonra tekrar kontrol edelim\\.$")
+    private val sentence=Regex("^([1-9][0-9]{0,3}) saniye sonra (?:tekrar kontrol edelim|bana tekrar yaz|tekrar yaz)\\.$")
     fun seconds(text:String):Int? {
         if(text.length>32000||AutomationSafetyStop.detected(text))return null
         val lines=text.trimEnd().lines()

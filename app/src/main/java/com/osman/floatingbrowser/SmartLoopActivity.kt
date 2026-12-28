@@ -168,7 +168,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     Surface(color=Panel,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
         Column(Modifier.fillMaxWidth().padding(10.dp)){
             Text(tr("Bağımsız Smart Loop","Independent Smart Loop"),fontWeight=FontWeight.SemiBold,color=Accent)
-            Text(tr("Normal sohbetlerde süre önerisi geldiğinde Sohbet araçları menüsünden tek seferlik takibi onayla. Kayıtlı Loop şablonları da kullanılabilir.","Approve a one-time timer from Chat tools after a timing proposal. Saved Loop templates remain available."),fontSize=12.sp,color=Muted)
+            Text(tr("Sohbette Loop yetkisi verdiğinde asistanın süre isteği tek bir zamanlayıcı başlatır. Yeni süre istenmezse takip kendiliğinden sona erer.","With chat authorization, an assistant timing request starts one timer. Without a new timing request, tracking ends automatically."),fontSize=12.sp,color=Muted)
         }
     }
 }

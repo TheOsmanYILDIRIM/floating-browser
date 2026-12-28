@@ -100,7 +100,7 @@
    }
    function publish(state){if(last!==state){last=state;window.__floatingChatTools?.onPhase(state);post({kind:"phase",value:state,url:location.href});}}
    function cancelReady(){if(readyTimer)clearTimeout(readyTimer);readyTimer=0;readySignature="";}
-   let agentScanStatus="waiting";
+   let agentScanStatus="waiting",naturalBaseline=null,naturalSignature="",naturalCandidate="",naturalSince=0,naturalCompletedUser="";
    function scan(){
      if(url!==location.href){
        const changed=route(url)!==route(location.href);
@@ -113,9 +113,11 @@
          agentScope=hookScope();
        }
        url=location.href;
-       if(changed&&!sameTurn){busySeen=false;responseSeen=false;baseline="";completedSignature="";last="";agentCandidate="";cancelReady();}
+       if(changed&&!sameTurn){busySeen=false;responseSeen=false;baseline="";completedSignature="";last="";agentCandidate="";naturalBaseline=null;naturalSignature="";naturalCandidate="";naturalCompletedUser="";cancelReady();}
      }
      const o=observed(),state=o.state;
+     const naturalUser=grantIdentity(latestUser());
+     if(naturalBaseline===null){naturalBaseline=naturalUser;naturalSignature=o.signature;}
      if(agentKey)agentScanStatus=state.toLowerCase()+":"+(!o.signature?"no-assistant":o.terminal?"terminal":"no-terminal");
      // Remember a real busy transition even if native polling misses the stop button.
      // A cleared composer and a new busy state after our one click are the same
@@ -147,7 +149,7 @@
            const valid=next.state==="IDLE"||(next.state==="UNKNOWN"&&responseSeen&&!!next.signature);
            if(route(url)===route(location.href)&&busySeen&&valid&&next.signature===o.signature&&next.state===state){
              completedSignature=responseSeen&&next.signature!==baseline?next.signature:"";
-             if(completedSignature)revision++;
+             if(completedSignature){revision++;naturalCompletedUser=naturalUser&&naturalUser!==naturalBaseline?naturalUser:"";naturalBaseline=naturalUser;naturalSignature=completedSignature;}
              busySeen=false;responseSeen=false;baseline=next.signature;publish("READY");
            }else scan();
          },state==="IDLE"||o.terminal?1800:4500);
@@ -155,6 +157,16 @@
        return;
      }
      cancelReady();
+     // Read-only recovery for a newly observed user turn, independent of the retired command hook.
+     const pairedUser=latestUser(),pairedAssistant=latestMessage();
+     const paired=pairedUser&&pairedAssistant&&role(pairedAssistant)==="assistant"&&!!(pairedUser.compareDocumentPosition?.(pairedAssistant)&4);
+     if(!busySeen&&(state==="IDLE"||state==="UNKNOWN")&&paired&&naturalUser&&naturalUser!==naturalBaseline&&o.signature&&o.signature!==naturalSignature&&o.terminal){
+       const candidate=naturalUser+":"+o.signature;
+       if(naturalCandidate!==candidate){naturalCandidate=candidate;naturalSince=Date.now();}
+       else if(Date.now()-naturalSince>=1800){completedSignature=o.signature;baseline=o.signature;naturalSignature=o.signature;naturalCompletedUser=naturalUser;naturalBaseline=naturalUser;revision++;naturalCandidate="";publish("READY");return;}
+       return;
+     }
+     naturalCandidate="";
      // A very short reply can finish between polling/mutation callbacks.
      // Recover ONLY a capability-bearing user turn, with terminal controls,
      // a stable assistant signature and no busy/action/error state.
@@ -274,8 +286,11 @@
      const text=replyText(e);
      if(!text)return null;
      const user=latestUser(),grant=agentEvidence(agentKey);
-     const userMessageId=String(user?.getAttribute?.("data-message-id")||grant.id||"").slice(0,128);
-     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200)};
+     const userMessageId=String(grantIdentity(user)||grant.id||"").slice(0,128);
+     const freshLoopTurn=!!userMessageId&&userMessageId===naturalCompletedUser;
+     const lastUserLine=userText(user).split(/\r?\n/).at(-1)?.trim()||"";
+     const loopPermission=!freshLoopTurn?"":/^(?:Loop kullanabilirsin\.|Gerektikçe Loop kullan\.|Loop testi yapalım\.)$/i.test(lastUserLine)?"allow":/^(?:[1-9][0-9]{0,3}) saniye sonra (?:bana tekrar yaz|tekrar yaz|tekrar kontrol edelim)[.!]?$/i.test(lastUserLine)?"once":"";
+     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,freshLoopTurn,loopPermission,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200)};
    };
    window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
      scan();

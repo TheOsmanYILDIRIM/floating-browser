@@ -324,7 +324,7 @@ internal object SmartLoops{
     }
     fun delete(c:Context,id:String)=persist(c,templates.filterNot{it.id==id})
     fun active(id:String)=runs[id]?.status==LoopStatus.RUNNING
-    fun blocksManual(id:String)=runs[id]?.let{it.status==LoopStatus.RUNNING&&!it.awaitingAgentCommand()}==true
+    fun blocksManual(id:String)=runs[id]?.let{it.pending||it.status==LoopStatus.RUNNING&&it.expectedUserTurn.isEmpty()&&!it.awaitingAgentCommand()}==true
     fun watchesReply(id:String)=runs[id]?.let{it.status==LoopStatus.RUNNING||it.waitingForUser()||it.recoverablePause()}==true
     fun userAnswered(id:String,url:String,token:String){
         runs[id]?.takeIf{it.token==token&&it.url==url&&it.waitingForUser()}?.let{runs[id]=it.copy(agentUserAnswered=true)}
@@ -354,12 +354,41 @@ internal object SmartLoops{
         agentRunChanged?.invoke(session.id)
         return AgentLoopProtocol.compactSetupPrompt(key,maxRuns,spec.maxDuration)
     }
-    fun startApprovedOnce(session:Session,reply:CompletedReply,seconds:Int=NaturalLoopProposal.seconds(reply.text)?:0):Boolean{
+    private data class NaturalGrant(val url:String,val deadline:Long,val remaining:Int)
+    private val naturalGrants=mutableMapOf<String,NaturalGrant>()
+    private val naturalSeen=mutableMapOf<String,MutableSet<String>>()
+    fun authorizeNatural(id:String,url:String,once:Boolean=false){
+        if(!NativeChatInput.allowed(url)||v2Blocks(id))return
+        naturalGrants[id]=NaturalGrant(url,SystemClock.elapsedRealtime()+7_200_000L,if(once)1 else 30)
+    }
+    fun observeNatural(session:Session,reply:CompletedReply,permission:String,fresh:Boolean):Boolean{
+        val id=session.id;val now=SystemClock.elapsedRealtime()
+        if(reply.url!=session.url||reply.userMessageId.isBlank())return false
+        if(AutomationSafetyStop.detected(reply.text)){stop(id,"Platform safety notice; stopped");return false}
+        if(!fresh||reply.truncated||v2Blocks(id))return false
+        val seen=naturalSeen.getOrPut(id){linkedSetOf()}
+        if(!seen.add(reply.url+"|"+reply.userMessageId))return false
+        if(seen.size>256)seen.remove(seen.first())
+        if(permission=="allow"||permission=="once")authorizeNatural(id,reply.url,permission=="once")
+        val grant=naturalGrants[id]?:return false
+        if(grant.url!=reply.url||now>=grant.deadline||grant.remaining<=0){naturalGrants.remove(id);return false}
+        val old=runs[id]
+        if(old?.pending==true)return false
+        if(old!=null&&old.expectedUserTurn.isNotBlank()&&old.expectedUserTurn!=reply.userMessageId&&old.status==LoopStatus.RUNNING){
+            runs[id]=old.copy(status=LoopStatus.DONE,note="New conversation turn",waitStarted=null)
+        }
+        val seconds=NaturalLoopProposal.seconds(reply.text)?:return false
+        if(now+seconds*1000L>=grant.deadline)return false
+        if(!startApprovedOnce(session,reply,seconds,grant.deadline))return false
+        naturalGrants[id]=grant.copy(remaining=grant.remaining-1)
+        return true
+    }
+    private fun startApprovedOnce(session:Session,reply:CompletedReply,seconds:Int,grantDeadline:Long):Boolean{
         if(seconds !in 10..3600||AutomationSafetyStop.detected(reply.text))return false
         if(v2Blocks(session.id)||reply.truncated||reply.url!=session.url||reply.userMessageId.isBlank()||recentChatKey(session.url)==null||runs[session.id]?.let{it.pending||it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)||it.expectedUserTurn==reply.userMessageId}==true)return false
         val now=SystemClock.elapsedRealtime();val delay=seconds*1000L
         val spec=LoopSpec("Zamanlı kontrol",NaturalLoopProposal.MESSAGE,LoopTrigger.once,delay,"",delay+60000L,1)
-        runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,session.url,now+spec.maxDuration,now+delay,seen=reply.revision,waitStarted=now,expectedUserTurn=reply.userMessageId)
+        runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,session.url,minOf(now+spec.maxDuration,grantDeadline),now+delay,seen=reply.revision,waitStarted=now,expectedUserTurn=reply.userMessageId)
         agentRunChanged?.invoke(session.id)
         return true
     }
@@ -394,6 +423,7 @@ internal object SmartLoops{
             runs[id]=decision.run
             if(decision.run.status!=run.status||decision.run.count!=run.count||decision.run.pending!=run.pending)agentRunChanged?.invoke(id)
         }
+        if(decision.run.status==LoopStatus.PAUSED||decision.run.status==LoopStatus.STOPPED)naturalGrants.remove(id)
         if(!decision.send)return
         val token=run.token
         val guard={!v2Blocks(id)&&runs[id]?.let{it.token==token&&it.pending&&it.status==LoopStatus.RUNNING&&(it.agentKey.isEmpty()||agentEnabled)&&SystemClock.elapsedRealtime()<it.deadline}==true}
@@ -402,11 +432,12 @@ internal object SmartLoops{
             val current=runs[id]
             if(current!=null&&current.token==token){
                 runs[id]=loopSent(current,SystemClock.elapsedRealtime(),error)
+                if(error.isNotEmpty())naturalGrants.remove(id)
                 agentRunChanged?.invoke(id)
             }
         }
     }
-    fun pause(id:String){runs[id]?.takeIf{it.status==LoopStatus.RUNNING}?.let{
+    fun pause(id:String){naturalGrants.remove(id);runs[id]?.takeIf{it.status==LoopStatus.RUNNING}?.let{
         runs[id]=it.copy(status=LoopStatus.PAUSED,note="Paused by user")
         agentRunChanged?.invoke(id)
     }}
@@ -429,11 +460,12 @@ internal object SmartLoops{
         agentRunChanged?.invoke(session.id)
         return true
     }
-    fun stop(id:String,reason:String="Stopped by user"){runs[id]?.let{
+    fun stop(id:String,reason:String="Stopped by user"){naturalGrants.remove(id);runs[id]?.let{
         runs[id]=it.copy(status=LoopStatus.STOPPED,agentWaiting=false,waitStarted=null,note=reason)
         agentRunChanged?.invoke(id)
     }}
     fun interrupt(id:String){
+        naturalGrants.remove(id)
         runs[id]?.takeIf{it.status==LoopStatus.RUNNING||it.pending||it.waitingForUser()||it.recoverablePause()}?.let{
             // Retire the old route, not a user stop. A new verified task may start later.
             runs[id]=it.copy(token=UUID.randomUUID().toString(),status=if(it.agentKey.isNotEmpty())LoopStatus.STOPPED else LoopStatus.PAUSED,
@@ -441,5 +473,5 @@ internal object SmartLoops{
             agentRunChanged?.invoke(id)
         }
     }
-    fun stopAll(){runs.clear();agentDiagnostics.clear()}
+    fun stopAll(){naturalGrants.clear();naturalSeen.clear();runs.clear();agentDiagnostics.clear()}
 }

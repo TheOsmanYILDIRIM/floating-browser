@@ -1,2 +1,3 @@
 # Bağımsız Loop
-Mevcut Smart Loop ayrı bir özelliktir. Yalnızca yetkili görevlerde kullanılır. Güvenlik uyarısında, zorunlu onayda veya belirsiz gönderimde durulur.
+
+Kullanıcı mevcut iş için Loop yetkisini sohbetten verir (örneğin “Loop kullanabilirsin.”). Kullanıcı tarafından başlatılan proje ajanlarının görevleri de sınırlı takip yetkisi içerir. Her tamamlanmış yanıtta yalnız gerektiğinde son satırda süre iste: `60 saniye sonra tekrar kontrol edelim.` Süre 10–3600 saniye olabilir. Floating Browser bir kez, zamanlayıcı kaynaklı olduğunu belirten bir bildirim gönderir. Yeni süre istenmezse yeni zamanlayıcı kurulmaz. Başlatma, kapatma, durdurma veya istek blokları yoktur. Gerçek onayı, güvenlik uyarısını ve platform sınırlarını aşma. Takip yetkisi sohbetle sınırlıdır ve en fazla 30 gönderim / 2 saattir. Uygulama kapanınca veya kullanıcı durdurunca otomatik takip sona erer.
