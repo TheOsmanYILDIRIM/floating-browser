@@ -16,7 +16,8 @@ internal data class V2Address(val group:String,val slot:Int,val epoch:Long,val c
 }
 internal data class V2Slot(val number:Int,val epoch:Long=0,val conversation:String="",
     val state:V2TaskState=V2TaskState.EMPTY,val task:String="",val since:Long=0,
-    val assignedAt:Long=0,val note:String="",val result:String="",val lastReply:String="") {
+    val assignedAt:Long=0,val note:String="",val result:String="",val lastReply:String="",
+    val closeRequestedAt:Long?=null) {
     init { require(number in 0..3 && epoch>=0) }
 }
 internal data class V2Group(val id:String,val project:String,val slots:List<V2Slot>) {
@@ -60,6 +61,19 @@ internal data class V2Snapshot(
     fun current(address:V2Address):Boolean=groups.firstOrNull{it.id==address.group}?.slots?.get(address.slot)
         ?.let{it.epoch==address.epoch && it.conversation==address.conversation && it.state!=V2TaskState.EMPTY}==true
     fun current(message:V2Message)=current(message.target) && (message.source==null || current(message.source))
+    // Task and delivery states are different. A stopped task cannot receive a
+    // new send, but its already recorded result may still be delivered.
+    fun eligible(m:V2Message):Boolean {
+        if(!current(m))return false
+        val target=slot(m.target.group,m.target.slot)?:return false
+        val source=m.source?.let{slot(it.group,it.slot)}
+        if(target.closeRequestedAt!=null)return false
+        if(m.kind==V2Kind.ASSIGNMENT)return target.state==V2TaskState.OPENING
+        if(m.kind==V2Kind.LOOP)return target.state in setOf(V2TaskState.WORKING,V2TaskState.WAITING)
+        if(target.state !in setOf(V2TaskState.OPENING,V2TaskState.WORKING,V2TaskState.WAITING))return false
+        return m.kind==V2Kind.RESULT||source==null||source.closeRequestedAt==null&&
+            source.state !in setOf(V2TaskState.STOPPED,V2TaskState.ERROR,V2TaskState.EMPTY)
+    }
     fun head(lane:V2Address)=messages.filter{it.target.sameLane(lane)&&it.blocksLane()}.minByOrNull{it.sequence}
     fun maySend()=owner==V2Owner.V2 && enabled && !halted
     fun replace(message:V2Message)=copy(messages=messages.map{if(it.id==message.id)message else it})
@@ -137,9 +151,11 @@ internal object V2Codec {
     private fun slot(v:V2Slot)=JSONObject().put("number",v.number).put("epoch",v.epoch)
         .put("conversation",v.conversation).put("state",v.state.name).put("task",v.task).put("since",v.since)
         .put("assignedAt",v.assignedAt).put("note",v.note).put("result",v.result).put("lastReply",v.lastReply)
+        .put("closeRequestedAt",v.closeRequestedAt?:JSONObject.NULL)
     private fun slot(v:JSONObject)=V2Slot(v.getInt("number"),v.getLong("epoch"),v.getString("conversation"),
         V2TaskState.valueOf(v.getString("state")),v.getString("task"),v.getLong("since"),
-        v.getLong("assignedAt"),v.getString("note"),v.getString("result"),v.getString("lastReply"))
+        v.getLong("assignedAt"),v.getString("note"),v.getString("result"),v.getString("lastReply"),
+        if(v.isNull("closeRequestedAt"))null else v.getLong("closeRequestedAt"))
     fun encode(s:V2Snapshot):String=JSONObject().put("schema",2).put("revision",s.revision)
         .put("owner",s.owner.name).put("enabled",s.enabled).put("halted",s.halted)
         .put("nextSequence",s.nextSequence).put("nextSendAt",s.nextSendAt)

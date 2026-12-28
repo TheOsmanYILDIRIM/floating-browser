@@ -62,9 +62,9 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
             else->return
         }
         if(!start.maySend()||now<head.nextAt||now<start.nextSendAt)return
-        if(!start.current(head)){
+        if(!start.eligible(head)){
             store.edit{s->val m=s.head(lane)
-                if(m==head)s.replace(head.copy(state=V2Delivery.CANCELLED,issue="stale epoch or conversation")) to Unit else s to Unit}
+                if(m==head)s.replace(head.copy(state=V2Delivery.CANCELLED,issue="stale or inactive task/route")) to Unit else s to Unit}
             return
         }
         // Opening intent is queued before the physical tab is bound; it is never a browser route.
@@ -79,7 +79,7 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
         }
         val reserved=store.edit<V2Attempt?>{s->
             val m=s.head(lane)
-            if(m!=head||!s.maySend()||!s.current(head)||now<s.nextSendAt||now<head.nextAt||
+            if(m!=head||!s.maySend()||!s.eligible(head)||now<s.nextSendAt||now<head.nextAt||
                 s.messages.any{it.target.sameLane(lane)&&it.state==V2Delivery.SENDING})return@edit s to null
             val next=head.copy(state=V2Delivery.SENDING,attempts=head.attempts+1,attemptAt=now,
                 baseline=probe.lastUserTurn,issue="",decisionRequired=false)
@@ -95,7 +95,7 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
     fun canSubmit(a:V2Attempt):Boolean {
         val s=store.read()
         val m=s.messages.firstOrNull{it.id==a.id}?:return false
-        return s.maySend()&&s.current(m)&&m.state==V2Delivery.SENDING&&m.attempts==a.number&&
+        return s.maySend()&&s.eligible(m)&&m.state==V2Delivery.SENDING&&m.attempts==a.number&&
             clock()-m.attemptAt<ATTEMPT_TIMEOUT
     }
     fun finish(a:V2Attempt,outcome:V2SendOutcome) {
@@ -109,7 +109,7 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
                     else uncertain(m,now,"receipt mismatch")
                 is V2SendOutcome.Uncertain->uncertain(m,now,outcome.reason.take(160))
                 is V2SendOutcome.NotSent->when{
-                    !s.current(m)->m.copy(state=V2Delivery.CANCELLED,issue="stale target; no send")
+                    !s.eligible(m)->m.copy(state=V2Delivery.CANCELLED,issue="stale target; no send")
                     m.attempts<MAX_ATTEMPTS->m.copy(state=V2Delivery.QUEUED,nextAt=now+if(m.attempts==1)2000 else 5000,issue=outcome.reason.take(160))
                     else->m.copy(state=V2Delivery.FAILED,issue=outcome.reason.take(160),decisionRequired=true)
                 }

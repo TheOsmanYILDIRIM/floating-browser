@@ -10,12 +10,13 @@ internal object V2Slots {
     fun address(group:String,slot:V2Slot)=V2Address(group,slot.number,slot.epoch,slot.conversation)
     private fun related(m:V2Message,group:String,slot:Int,epoch:Long)=
         listOfNotNull(m.source,m.target).any{it.group==group&&it.slot==slot&&it.epoch==epoch}
-    private fun unresolved(s:V2Snapshot,group:String,v:V2Slot)=s.messages.any{
+    fun unresolved(s:V2Snapshot,group:String,v:V2Slot)=s.messages.any{
         related(it,group,v.number,v.epoch)&&
-            (it.state in setOf(V2Delivery.SENDING,V2Delivery.UNCERTAIN)||it.state==V2Delivery.FAILED&&it.decisionRequired)
+            (it.state in setOf(V2Delivery.SENDING,V2Delivery.UNCERTAIN)||it.state==V2Delivery.FAILED&&it.decisionRequired||
+                it.kind==V2Kind.RESULT&&it.state==V2Delivery.QUEUED)
     }
     private fun cancel(s:V2Snapshot,group:String,v:V2Slot,includeLoop:Boolean)=s.copy(messages=s.messages.map{m->
-        if(related(m,group,v.number,v.epoch)&&m.state==V2Delivery.QUEUED&&(includeLoop||m.kind!=V2Kind.LOOP))
+        if(related(m,group,v.number,v.epoch)&&m.state==V2Delivery.QUEUED&&m.kind!=V2Kind.RESULT&&(includeLoop||m.kind!=V2Kind.LOOP))
             m.copy(state=V2Delivery.CANCELLED,issue="task ended")else m
     })
     private fun archive(s:V2Snapshot,group:String,v:V2Slot):V2Snapshot{
@@ -27,7 +28,7 @@ internal object V2Slots {
         if(number==0||task.isBlank()||task.length>4000||now<0)return s to "invalid assignment"
         if(v.state !in setOf(V2TaskState.EMPTY,V2TaskState.DONE,V2TaskState.STOPPED,V2TaskState.ERROR))
             return s to "active task; stop first"
-        if(unresolved(s,group,v))return s to "unresolved delivery"
+        if(v.closeRequestedAt!=null||unresolved(s,group,v))return s to "unresolved delivery or close"
         val recent=s.archive.count{it.group==group&&it.slot.number==number&&now-it.slot.assignedAt in 0 until ASSIGN_WINDOW}+
             if(v.state!=V2TaskState.EMPTY&&v.epoch>0&&now-v.assignedAt in 0 until ASSIGN_WINDOW)1 else 0
         if(recent>=ASSIGN_LIMIT)return s to "assignment budget; user decision required"
@@ -61,10 +62,15 @@ internal object V2Slots {
             V2TaskState.OPENING->setOf(V2TaskState.WORKING,V2TaskState.ERROR,V2TaskState.STOPPED)
             V2TaskState.WORKING->setOf(V2TaskState.WAITING,V2TaskState.DONE,V2TaskState.ERROR,V2TaskState.STOPPED)
             V2TaskState.WAITING->setOf(V2TaskState.WORKING,V2TaskState.DONE,V2TaskState.ERROR,V2TaskState.STOPPED)
-            V2TaskState.ERROR->setOf(V2TaskState.STOPPED)
+            V2TaskState.ERROR->setOf(V2TaskState.STOPPED,V2TaskState.WORKING)
+            V2TaskState.STOPPED->setOf(V2TaskState.WORKING)
             else->emptySet()
         }
-        if(to !in allowed)return s to "invalid transition"
+        if(to !in allowed||v.closeRequestedAt!=null)return s to "invalid transition"
+        if(to==V2TaskState.WORKING&&v.state in setOf(V2TaskState.ERROR,V2TaskState.STOPPED)&&
+            (isPending(v.conversation)||unresolved(s,expected.group,v)||
+                s.messages.none{it.target==expected&&it.kind==V2Kind.ASSIGNMENT&&it.state==V2Delivery.CONFIRMED}))
+            return s to "resume needs confirmed conversation"
         if(to==V2TaskState.WORKING&&v.state==V2TaskState.OPENING&&
             s.messages.none{it.target==expected&&it.kind==V2Kind.ASSIGNMENT&&it.state==V2Delivery.CONFIRMED})
             return s to "assignment not confirmed"
@@ -73,6 +79,20 @@ internal object V2Slots {
         val clean=if(to==V2TaskState.STOPPED||to==V2TaskState.ERROR)cancel(s,expected.group,v,false)else s
         return clean.withSlot(expected.group,v.copy(state=to,since=now,note=note.take(4000))) to ""
     }
+    fun requestClose(s:V2Snapshot,expected:V2Address,now:Long):Pair<V2Snapshot,String>{
+        val v=s.slot(expected.group,expected.slot)?:return s to "unknown slot"
+        if(expected.slot==0||!s.current(expected))return s to "stale slot"
+        if(v.closeRequestedAt!=null)return s to ""
+        val stopped=if(v.state==V2TaskState.DONE||v.state==V2TaskState.ERROR)v else
+            v.copy(state=V2TaskState.STOPPED,since=now)
+        val clean=cancel(s,expected.group,v,true)
+        return clean.withSlot(expected.group,stopped.copy(closeRequestedAt=now)) to ""
+    }
+    fun canClose(s:V2Snapshot,expected:V2Address):Boolean =
+        s.current(expected)&&s.slot(expected.group,expected.slot)?.let{v->
+            v.number!=0&&v.closeRequestedAt!=null&&!unresolved(s,expected.group,v)
+        }==true
+
     /** Call only once the browser confirms closure; old task stays in archive. */
     fun release(s:V2Snapshot,expected:V2Address,now:Long):Pair<V2Snapshot,String>{
         val v=s.slot(expected.group,expected.slot)?:return s to "unknown slot"
