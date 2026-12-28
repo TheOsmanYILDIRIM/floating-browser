@@ -297,10 +297,11 @@ internal object AgentDotLayout{
 internal fun agentRoleLabel(value:String)=value.replace(Regex("\\s+")," ").trim().take(48).ifBlank{"Alt ajan"}
 internal fun agentIdentityMessage(key:String,a:AgentAssignment,attempt:String):String=
     "[FB_TEAM_EVENT] Identity check: "+agentRoleLabel(a.role)+"\nAttempt: "+attempt+"\n[FB_CAP:"+key+"]\nDo not execute a task yet. Reply with only the exact final line below. Wait for the work message.\nFB READY"
-internal data class AgentIdentityTicket(val source:String,val project:String,val key:String,val message:String,val deadline:Long){
+internal data class AgentIdentityTicket(val source:String,val project:String,val key:String,val message:String,val deadline:Long,val attemptId:String=""){
     fun accepts(url:String,now:Long)=now<deadline&&AgentProject.fromChat(url)==project&&(NativeChatInput.destination(source,url)||AgentProject.sameConversation(source,url))
 }
 internal data class AgentDeliveryTicket(val source:String,val project:String,val key:String,val header:String,val deadline:Long,val help:Boolean=false,val reminder:Boolean=false){
+    val attemptId get()=header.substringAfterLast(' ')
     fun accepts(url:String,now:Long)=now<deadline&&(if(help)source==url&&NativeChatInput.allowed(url) else AgentProject.sameConversation(source,url)&&AgentProject.fromChat(url)==project)
 }
 internal fun compactControlLine(text:String):String?{

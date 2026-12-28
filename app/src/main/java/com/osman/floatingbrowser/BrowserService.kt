@@ -145,6 +145,7 @@ class BrowserService:Service() {
     private data class TeamMail(val root:String,val target:String,val text:String,val retries:Int=0,val kind:String="event")
     private val teamMail=mutableStateListOf<TeamMail>()
     private val teamCounts=mutableMapOf<String,Int>()
+    private val agentOutbox=AgentOutbox()
     private val teamLoopNotices=mutableSetOf<String>()
     private fun nativeTeamOnline():Boolean?=runCatching{
         val cm=getSystemService(android.net.ConnectivityManager::class.java)?:return@runCatching null
@@ -457,7 +458,7 @@ class BrowserService:Service() {
                 }
                 "RECOVER","HANDOFF"->{
                     val w=target?:return false
-                    return recoverWorker(t,w,c.op=="HANDOFF",note)
+                    return recoverWorker(t,w,c.op=="HANDOFF",note,explicitRecovery=true)
                 }
                 else->return false
             }
@@ -496,13 +497,13 @@ class BrowserService:Service() {
         }
         return true
     }
-    private fun recoverWorker(t:AgentTeam,w:AgentWorker,handoff:Boolean,note:String):Boolean{
+    private fun recoverWorker(t:AgentTeam,w:AgentWorker,handoff:Boolean,note:String,explicitRecovery:Boolean=false):Boolean{
         val child=w.window?.let{windows[it]}?:return false
-        if(w.state.terminal()||w.attempts>=2||!child.teamCanRecover()||!teamValid(t))return false
+        if(w.state.terminal()||w.attempts>=2||!child.teamCanRecover(explicitRecovery)||!teamValid(t))return false
         val oldUrl=child.s.url
         updateWorker(t.root,w.copy(state=AgentWork.RECOVERING,since=SystemClock.elapsedRealtime(),attempts=w.attempts+1,
             oldUrl=if(handoff)oldUrl else "",boundUrl="",checkpoint=note.ifBlank{w.checkpoint},note=if(handoff)"New conversation" else "Reloading"))
-        child.recoverTeam(if(handoff)t.project else oldUrl){error->
+        child.recoverTeam(if(handoff)t.project else oldUrl,explicitRecovery){error->
             val live=teams[t.root]?.takeIf{teamValid(it)&&it.deadline==t.deadline}?:return@recoverTeam
             val current=live.member(child.s.id)?:return@recoverTeam
             if(error.isNotEmpty()){workerState(t.root,current,AgentWork.BLOCKED,error);report(live,current,error)}
@@ -1016,8 +1017,8 @@ class BrowserService:Service() {
             (s.phase!=Phase.READY||teamObservedRevision<=0||completedReply?.revision==teamObservedRevision)&&
             SmartLoops.visibleRun(s)?.let{it.pending||it.status==LoopStatus.RUNNING||it.status==LoopStatus.PAUSED&&!it.protocolPaused()}!=true&&
             !Picker.active&&MediaPermissionFlow.current==null&&NativeChatInput.allowed(web.url.orEmpty())&&teamOnline&&teamPageFault.isBlank()
-        internal fun teamCanRecover()=attached&&!quickSending&&!nativeSending&&nativeDraft.text.isBlank()&&s.phase!=Phase.ACTION&&(s.phase!=Phase.BUSY||rendererUnresponsive&&teamDraftClear)&&
-            !Picker.active&&MediaPermissionFlow.current==null&&teamOnline&&!teamSendUncertain&&!identityInFlight&&!deliveryInFlight&&pendingIdentity==null&&pendingDelivery==null&&teamPageFault !in setOf("USAGE_LIMIT","APPROVAL")&&
+        internal fun teamCanRecover(explicitRecovery:Boolean=false)=attached&&!quickSending&&!nativeSending&&!nativeOpen&&nativeDraft.text.isBlank()&&s.phase!=Phase.ACTION&&(s.phase!=Phase.BUSY||rendererUnresponsive&&teamDraftClear)&&
+            !Picker.active&&MediaPermissionFlow.current==null&&teamOnline&&(!teamSendUncertain||explicitRecovery)&&!identityInFlight&&!deliveryInFlight&&pendingIdentity==null&&pendingDelivery==null&&standaloneDelivery==null&&teamPageFault !in setOf("USAGE_LIMIT","APPROVAL")&&
             SmartLoops.visibleRun(s)?.waitingForUser()!=true
         internal fun teamFault():String=when{
             rendererUnresponsive->"Renderer unresponsive"
@@ -1033,7 +1034,27 @@ class BrowserService:Service() {
                 (state in setOf(AgentWork.OPENING,AgentWork.RECOVERING,AgentWork.HANDSHAKE)||pendingDelivery!=null))
         private var teamOnline by mutableStateOf(true)
         private var teamPageFault=""
-        private var teamSendUncertain by mutableStateOf(false)
+        private var uncertainAttemptId by mutableStateOf<String?>(null)
+        private var uncertainAttempt:OutboxAttempt?=null
+        private val teamSendUncertain get()=uncertainAttemptId!=null
+        private fun sendAttemptEvidence(id:String,uncertain:Boolean){
+            if(uncertain){
+                val record=agentOutbox.find(id)?:return
+                if(uncertainAttemptId==null||uncertainAttemptId==id){
+                    uncertainAttemptId=id;uncertainAttempt=record
+                }
+            }else if(uncertainAttemptId==id){uncertainAttemptId=null;uncertainAttempt=null}
+        }
+        private fun confirmAttempt(id:String){
+            agentOutbox.transition(id,OutboxState.CONFIRMED)
+            sendAttemptEvidence(id,false)
+        }
+        private fun releaseAttempt(reason:String){
+            if(uncertainAttemptId==null)return
+            // Keep the immutable UNCERTAIN audit record; only release its send lock.
+            diagnostic(s.id,"uncertainty_released",reason)
+            uncertainAttemptId=null;uncertainAttempt=null
+        }
         private var teamSendDiagnostic by mutableStateOf("")
         private val agentTabGate=AgentTabGate()
         private var pendingIdentity by mutableStateOf<AgentIdentityTicket?>(null)
@@ -1275,7 +1296,13 @@ class BrowserService:Service() {
         private fun deliveryPollArgument(url:String):String{
             if(pendingDelivery==null){
                 val receipt=standaloneDelivery?:return "null"
-                if(quickSending||receipt.key!=agentCapabilityKey||!receipt.accepts(url,SystemClock.elapsedRealtime()))return "null"
+                if(quickSending)return "null"
+                if(SystemClock.elapsedRealtime()>=receipt.deadline||receipt.key!=agentCapabilityKey){
+                    standaloneDelivery=null;standaloneSourceTurn=""
+                    diagnostic(s.id,"delivery_proof","receipt_expired_no_retry")
+                    return "null"
+                }
+                if(!receipt.accepts(url,SystemClock.elapsedRealtime()))return "null"
                 return JSONObject().put("source",receipt.source).put("key",receipt.key).put("header",receipt.header).put("help",receipt.help).toString()
             }
             val ticket=pendingDelivery?:return "null"
@@ -1303,7 +1330,7 @@ class BrowserService:Service() {
                 val receipt=standaloneDelivery?:return
                 if(!quickSending&&receipt.key==agentCapabilityKey&&receipt.accepts(url,SystemClock.elapsedRealtime())&&
                     teamOnline&&teamPageFault.isBlank()&&s.phase !in setOf(Phase.ACTION,Phase.ERROR)&&o.optString("delivery").isNotBlank()){
-                    standaloneDelivery=null;standaloneSourceTurn="";teamSendUncertain=false
+                    standaloneDelivery=null;standaloneSourceTurn="";confirmAttempt(receipt.attemptId)
                     teamSendDiagnostic="standalone receipt: confirmed"
                 }
                 return
@@ -1314,7 +1341,7 @@ class BrowserService:Service() {
                 !ticket.accepts(url,SystemClock.elapsedRealtime())||!teamOnline||teamPageFault.isNotBlank()||
                 s.phase in setOf(Phase.ACTION,Phase.ERROR)||(s.id!=team.root&&team.member(s.id)?.state !in setOf(AgentWork.WORKING,AgentWork.WAITING)))return
             if(o.optString("delivery").isBlank())return
-            pendingDelivery=null;teamSendUncertain=false
+            pendingDelivery=null;confirmAttempt(ticket.attemptId)
             teamSendDiagnostic="delivery: confirmed"
             SmartLoops.agentDiagnostics[s.id]="team:delivery-confirmed"
             diagnostic(s.id,"delivery_proof","confirmed")
@@ -1360,7 +1387,7 @@ class BrowserService:Service() {
             val reply=CompletedReply(url,0,text,false,emptyList(),id)
             if(handleTeam(this,reply,command)){
                 consumedAgentTurns.add(turn)
-                pendingIdentity=null;teamSendUncertain=false
+                pendingIdentity=null;confirmAttempt(ticket.attemptId)
                 teamSendDiagnostic="identity: confirmed"
                 SmartLoops.agentDiagnostics[s.id]="team:READY"
             }
@@ -1435,15 +1462,16 @@ class BrowserService:Service() {
             if(t==null||!teamValid(t)||teamOf(s.id)?.root!=rootId||!teamRouteAllowsSend(t,s.id,url,identity!=null)||!agentTabReady(t,url)||!teamCanSend()){done("Agent tab not ready");return}
             agentTabGate.reset()
             val replaceAgentDraft=s.id!=rootId&&s.agentParent==rootId&&t.member(s.id)!=null
-            val header=if(identity==null)"[FB_TEAM_EVENT] Delivery: "+java.util.UUID.randomUUID().toString() else null
-            val message=if(identity!=null)agentIdentityMessage(agentCapabilityKey,identity,java.util.UUID.randomUUID().toString()) else header+"\n"+text.take(2400)+agentSuffix()
+            val attemptId=java.util.UUID.randomUUID().toString()
+            val header=if(identity==null)"[FB_TEAM_EVENT] Delivery: "+attemptId else null
+            val message=if(identity!=null)agentIdentityMessage(agentCapabilityKey,identity,attemptId) else header+"\n"+text.take(2400)+agentSuffix()
             if(header!=null){
                 lastTeamDeliveryHeader=header
                 pendingDelivery=AgentDeliveryTicket(url,t.project,agentCapabilityKey,header,SystemClock.elapsedRealtime()+120000L,reminder=reminder)
                 deliveryInFlight=true
             }
             if(identity!=null){
-                pendingIdentity=AgentIdentityTicket(url,t.project,agentCapabilityKey,message,SystemClock.elapsedRealtime()+120000L)
+                pendingIdentity=AgentIdentityTicket(url,t.project,agentCapabilityKey,message,SystemClock.elapsedRealtime()+120000L,attemptId)
                 identityInFlight=true
             }
             sendPreparedMessage(url,message,null,{
@@ -1451,7 +1479,7 @@ class BrowserService:Service() {
                 current!=null&&teamValid(current)&&current.deadline==t.deadline&&
                     teamRouteAllowsSend(current,s.id,web.url.orEmpty(),identity!=null)&&web.url==url&&teamOnline&&!rendererUnresponsive&&teamPageFault.isBlank()&&s.phase !in setOf(Phase.ACTION,Phase.ERROR)&&
                     current.member(s.id)?.state!=AgentWork.BLOCKED&&!Picker.active&&MediaPermissionFlow.current==null
-            },evidence={teamSendUncertain=it},replaceAgentDraft=replaceAgentDraft,deliveryHeader=header){error->
+            },evidence={sendAttemptEvidence(attemptId,it)},replaceAgentDraft=replaceAgentDraft,deliveryHeader=header,outboxId=attemptId){error->
                 if(header!=null){
                     deliveryInFlight=false
                     if(error.isEmpty()||!teamSendUncertain)pendingDelivery=null
@@ -1488,13 +1516,14 @@ class BrowserService:Service() {
             }
             return true
         }
-        internal fun recoverTeam(url:String,done:(String)->Unit){
+        internal fun recoverTeam(url:String,explicitRecovery:Boolean=false,done:(String)->Unit){
             val t=teamOf(s.id)
-            if(t==null||!teamCanRecover()||!AgentProject.same(t.project,url)){done("Recovery not safe");return}
+            if(t==null||!teamCanRecover(explicitRecovery)||!AgentProject.same(t.project,url)){done("Recovery not safe");return}
             val old=web;val epoch=pageEpoch;val oldUrl=old.url
-            fun valid()=attached&&web===old&&pageEpoch==epoch&&old.url==oldUrl&&teamCanRecover()&&teamOf(s.id)?.let{teamValid(it)&&it.deadline==t.deadline}==true
+            fun valid()=attached&&web===old&&pageEpoch==epoch&&old.url==oldUrl&&teamCanRecover(explicitRecovery)&&teamOf(s.id)?.let{teamValid(it)&&it.deadline==t.deadline}==true
             fun reload(){
                 if(!valid()){done("Recovery cancelled");return}
+                if(explicitRecovery)releaseAttempt("explicit_recovery")
                 SmartLoops.stop(s.id,"Agent route ended");lastTeamDeliveryHeader=""
                 // Replace obsolete assignment/status prompts, preserve ordinary queued events.
                 teamMail.removeAll{it.root==t.root&&it.target==s.id&&it.kind in setOf("assignment","repair")}
@@ -1609,8 +1638,13 @@ class BrowserService:Service() {
                 if(receipt!=null&&completedReplyFreshGrant&&receipt.key==agentCapabilityKey&&
                     AgentProject.sameConversation(receipt.source,url)&&reply.userMessageId.isNotBlank()&&
                     reply.userMessageId!=standaloneSourceTurn&&!quickSending&&pendingDelivery==null&&pendingIdentity==null){
-                    standaloneDelivery=null;standaloneSourceTurn="";teamSendUncertain=false
+                    standaloneDelivery=null;standaloneSourceTurn=""
+                    if(uncertainAttemptId==receipt.attemptId)releaseAttempt("fresh_user_turn")
                     teamSendDiagnostic="old receipt released by a new user grant"
+                }
+                if(!quickSending&&!identityInFlight&&!deliveryInFlight&&pendingDelivery==null&&pendingIdentity==null&&standaloneDelivery==null&&
+                    releaseUncertainOnFreshTurn(uncertainAttempt,url,reply.userMessageId,completedReplyFreshGrant)){
+                    releaseAttempt("fresh_user_turn")
                 }
                 if(SmartLoops.agentEnabled&&grantKey==agentCapabilityKey){
                     val loop=SmartLoops.visibleRun(s)
@@ -1750,7 +1784,7 @@ class BrowserService:Service() {
             val ticket=AgentDeliveryTicket(reply.url,project,key,header,SystemClock.elapsedRealtime()+120000L,help)
             standaloneDelivery=ticket;standaloneSourceTurn=reply.userMessageId
             if(help){helpHeader=header;helpUrl=reply.url;helpKey=key}
-            sendPreparedMessage(reply.url,receipt,null,{safe()&&standaloneDelivery===ticket},evidence={teamSendUncertain=it},deliveryHeader=header,receiptRevision=reply.revision,helpReceipt=help){error->
+            sendPreparedMessage(reply.url,receipt,null,{safe()&&standaloneDelivery===ticket},evidence={sendAttemptEvidence(ticket.attemptId,it)},deliveryHeader=header,receiptRevision=reply.revision,helpReceipt=help,outboxId=ticket.attemptId){error->
                 if(help&&error.isNotEmpty()&&!teamSendUncertain)helpHeader=""
                 if(standaloneDelivery===ticket&&(error.isEmpty()||!teamSendUncertain)){
                     standaloneDelivery=null;standaloneSourceTurn=""
@@ -1764,9 +1798,12 @@ class BrowserService:Service() {
             if(!eligible||quickSending||message.isBlank()||message.length>4000){done(tr("Sohbet değişti veya başka gönderim sürüyor.","Chat changed or another message is being sent."));return}
             sendPreparedMessage(reply.url,message,reply.revision,loopGuard,done=done)
         }
-        private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,evidence:((Boolean)->Unit)?=null,replaceAgentDraft:Boolean=false,deliveryHeader:String?=null,receiptRevision:Int?=null,helpReceipt:Boolean=false,done:(String)->Unit){
+        private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,evidence:((Boolean)->Unit)?=null,replaceAgentDraft:Boolean=false,deliveryHeader:String?=null,receiptRevision:Int?=null,helpReceipt:Boolean=false,outboxId:String?=null,done:(String)->Unit){
             val v=web;val epoch=pageEpoch
-            val agentSend=deliveryHeader!=null||replaceAgentDraft||SmartLoops.active(s.id)
+            val agentSend=deliveryHeader!=null||replaceAgentDraft||SmartLoops.active(s.id)||outboxId!=null
+            val attempt=outboxId?:if(agentSend)java.util.UUID.randomUUID().toString() else null
+            if(attempt!=null)agentOutbox.begin(OutboxAttempt(attempt,teamOf(s.id)?.root?:s.id,s.id,url,
+                if(outboxId!=null)"team" else "loop",completedReply?.userMessageId.orEmpty(),System.currentTimeMillis()))
             if(agentSend)agentSendFailed=false
             teamSendDiagnostic="prepare: starting"
             diagnostic(s.id,"send_stage","prepare")
@@ -1799,6 +1836,7 @@ class BrowserService:Service() {
                 }
                 if(agentSend&&v===web&&pageEpoch==epoch)agentSendFailed=error.isNotEmpty()
                 diagnostic(s.id,"send_finish",if(error.isEmpty())"confirmed" else if(clicked)"uncertain" else "not_confirmed")
+                if(attempt!=null)agentOutbox.transition(attempt,if(error.isEmpty())OutboxState.CONFIRMED else if(clicked)OutboxState.UNCERTAIN else OutboxState.DROPPED)
                 evidence?.invoke(error.isNotEmpty()&&clicked)
                 done(error)
             }
@@ -1830,6 +1868,7 @@ class BrowserService:Service() {
                     if(v.url!=url){finish(tr("Sohbet değişti.","Chat changed."));return}
                     // The JS commit checks the exact URL immediately before clicking.
                     clicked=true
+                    if(attempt!=null)agentOutbox.transition(attempt,OutboxState.SENT)
                     teamSendDiagnostic="commit: sending"
                     evaluate("window.__floatingQuickCommit("+arg+")"){state->
                         teamSendDiagnostic="commit: "+state.take(40)
@@ -1884,7 +1923,7 @@ class BrowserService:Service() {
             val waitingAgent=SmartLoops.visibleRun(s)?.takeIf{it.waitingForUser()}?.token
             nativeSending=true;nativeNotice=""
             (overlayContext.getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken,0)
-            sendPreparedMessage(url,message,null,{attached&&nativeSending&&!SmartLoops.blocksManual(s.id)},evidence={teamSendUncertain=it}){error->
+            sendPreparedMessage(url,message,null,{attached&&nativeSending&&!SmartLoops.blocksManual(s.id)}){error->
                 nativeSending=false
                 if(error.isEmpty()){
                     if(waitingAgent!=null)SmartLoops.userAnswered(s.id,url,waitingAgent)
