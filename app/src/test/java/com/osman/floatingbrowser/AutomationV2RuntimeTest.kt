@@ -73,13 +73,18 @@ class AutomationV2RuntimeTest {
         val results=disk.state.messages.filter{it.kind==V2Kind.RESULT}
         assertEquals(2,results.size)
         assertTrue("result delivery states: "+results.map{it.state to it.issue},results.all{it.state==V2Delivery.CONFIRMED})
-        assertEquals("both exact result messages must reach root in sequence",
-            results.sortedBy{it.sequence}.map{it.sentText()},root.texts.filter{it.contains("tamamlandı")})
-        assertTrue(root.texts.any{it.contains("Otomatik takip")})
+        val wake="Otomatik takip zamanı geldi. Mevcut işi kontrol et; tamamlandıysa yeni iş başlatma."
+        val expectedResults=listOf("A1 tamamlandı:\none","A2 tamamlandı:\ntwo")
+        assertEquals(expectedResults,results.sortedBy{it.sequence}.map{it.sentText()})
+        assertEquals("exact physical FIFO sends, including first wake",expectedResults+listOf(wake),root.texts)
         assertEquals(1,disk.state.loops.single().count)
         advance(12000)
         assertEquals(2,disk.state.loops.single().count)
-        assertEquals(2,root.texts.count{it.contains("Otomatik takip")})
+        assertEquals("exact physical FIFO sends, including second wake",expectedResults+listOf(wake,wake),root.texts)
+        val rootRecords=disk.state.messages.filter{it.target.slot==0}.sortedBy{it.sequence}
+        assertEquals(listOf(V2Kind.RESULT,V2Kind.RESULT,V2Kind.LOOP,V2Kind.LOOP),rootRecords.map{it.kind})
+        assertTrue(rootRecords.all{it.state==V2Delivery.CONFIRMED})
+        assertEquals(root.texts,rootRecords.map{it.sentText()})
         assertEquals(1,t1.sends);assertEquals(1,t2.sends)
     }
 }
