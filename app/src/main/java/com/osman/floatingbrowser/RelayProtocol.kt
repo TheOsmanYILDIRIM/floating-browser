@@ -1,0 +1,116 @@
+package com.osman.floatingbrowser
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Strict natural-language envelope. Text outside it is never an instruction. */
+internal object RelayProtocol {
+    const val BEGIN="Senden şunları istiyorum:"
+    const val END="İsteklerim bu kadar."
+    const val HELP="Kullanabileceğim istekleri bana göster."
+    const val LOOP="60 saniye sonra bana tekrar yaz."
+    data class Batch(val commands:List<AgentTeamProtocol.Command>,val loop:String?)
+    private val address=Regex("^(A[123])['’](?:e|ye) (.+)$")
+    private val owner=Regex("^(A[123])['’](?:in|nin|ün) (.+)$")
+    private val seconds=Regex("^([1-9][0-9]{0,3}) saniye sonra bana tekrar yaz\\.$")
+    private val wait=Regex("^(A[123](?: ve A[123]|, A[123]){0,2}) bitince (?:cevabını|cevaplarını) bana ilet\\.$")
+    private fun cmd(op:String,id:String?=null,field:String?=null,value:String=""):AgentTeamProtocol.Command{
+        val data=JSONObject()
+        if(id!=null)data.put("id",id)
+        if(field!=null)data.put(field,value)
+        return AgentTeamProtocol.Command(op,data)
+    }
+    fun parse(text:String,worker:Boolean):Batch?=runCatching{
+        val lines=text.trimEnd().lines()
+        require(lines.lastOrNull()==END&&lines.count{it==BEGIN}==1&&lines.count{it==END}==1)
+        val start=lines.indexOf(BEGIN)
+        require(lines.take(start).count{it.trimStart().startsWith("```")||it.trimStart().startsWith("~~~")}%2==0)
+        val body=lines.subList(start+1,lines.lastIndex)
+        require(body.size in 1..12&&body.sumOf{it.length}<=3500&&body.distinct().size==body.size)
+        val commands=mutableListOf<AgentTeamProtocol.Command>()
+        val plans=JSONArray()
+        var loop:String?=null
+        for(line in body){
+            require(line==line.trim()&&line.isNotBlank()&&line.none{it.isISOControl()})
+            val timing=seconds.matchEntire(line)?.groupValues?.get(1)?.toInt()
+            val action=when{
+                timing!=null->{require(timing in 10..3600);"WAKE:"+timing}
+                line=="Döngüyü tamamla."->"DONE"
+                line=="Döngüyü durdur."->"STOP"
+                line=="Yanıtımı bekle."->"NEED_USER"
+                else->null
+            }
+            if(action!=null){require(loop==null);loop=action;continue}
+            if(line==HELP){require(body.size==1);commands.add(cmd("HELP"));continue}
+            if(worker){
+                val prefixes=mapOf("Sonucumu ana sohbete ilet: " to "DONE","Ana sohbete beklediğimi söyle: " to "WAIT","Ana sohbete ilerleyemediğimi söyle: " to "BLOCKED","Ana sohbete şu bilgiyi ilet: " to "SIGNAL","Ana sohbete durduğumu söyle: " to "STOP")
+                val prefix=prefixes.keys.singleOrNull{line.startsWith(it)}?:error("worker request")
+                val note=line.removePrefix(prefix)
+                require(note.length in 1..500&&commands.isEmpty())
+                commands.add(cmd(prefixes.getValue(prefix),field="note",value=note));continue
+            }
+            val to=address.matchEntire(line)
+            if(to!=null){
+                val (id,request)=to.destructured
+                val open=listOf("yeni sohbet aç ve şunu yapıştır: ","yeni sohbet aç, takip et ve şunu yapıştır: ").firstOrNull{request.startsWith(it)}
+                if(open!=null){
+                    val task=request.removePrefix(open);require(task.length in 1..500&&commands.isEmpty())
+                    plans.put(JSONObject().put("id",id).put("role",id).put("task",task).put("ref","").put("allowLoop",open.contains("takip et")))
+                    continue
+                }
+                val actions=mapOf("şunu yapıştır: " to "WAKE","yeni sohbette devam ettir: " to "HANDOFF","yeniden bağlan: " to "RECOVER")
+                val prefix=actions.keys.singleOrNull{request.startsWith(it)}?:error("address")
+                val note=request.removePrefix(prefix);require(note.length in 1..500)
+                commands.add(cmd(actions.getValue(prefix),id,"note",note));continue
+            }
+            val own=owner.matchEntire(line)
+            if(own!=null){
+                val (id,request)=own.destructured
+                val kinds=mapOf("durumunu bana ilet." to "STATUS","son cevabını bana ilet." to "REPLY","hata kayıtlarını bana ilet." to "ERROR","gönderim kayıtlarını bana ilet." to "LOG","ekranını bana göster." to "SCREEN","taslağını bana ilet." to "DRAFT","bağlantı durumunu bana ilet." to "NETWORK","arayüz durumunu bana ilet." to "UI")
+                val kind=kinds[request]
+                val c=when{
+                    kind!=null->cmd("INSPECT",id,"kind",kind)
+                    request=="sekmesini kapat."->cmd("CLOSE",id)
+                    request=="görevini durdur."->cmd("STOP",id)
+                    request.startsWith("başlığını değiştir: ")->cmd("RENAME",id,"title",request.removePrefix("başlığını değiştir: ")).also{require(AgentTeamProtocol.title(it)!=null)}
+                    request.startsWith("düşünme düzeyini ayarla: ")->cmd("REASON",id,"level",request.removePrefix("düşünme düzeyini ayarla: ")).also{require(AgentTeamProtocol.reasoning(it)!=null)}
+                    else->error("owner")
+                }
+                commands.add(c);continue
+            }
+            val group=wait.matchEntire(line)
+            if(group!=null){
+                val ids=Regex("A[123]").findAll(group.groupValues[1]).map{it.value}.toList()
+                require(ids.distinct().size==ids.size)
+                commands.add(AgentTeamProtocol.Command("WAIT",JSONObject().put("ids",JSONArray(ids))));continue
+            }
+            commands.add(when(line){
+                "Ajanların durumunu bildir."->cmd("INSPECT",field="kind",value="TABS")
+                "Tüm cevapları bana ilet."->cmd("WAIT")
+                "Tamamlanan sekmeleri kapat."->cmd("CLOSE")
+                "Tüm görevleri durdur."->cmd("STOP")
+                "Bütün görevler tamamlandı."->cmd("DONE")
+                else->error("request")
+            })
+        }
+        if(plans.length()>0){
+            val c=AgentTeamProtocol.Command("PLAN",JSONObject().put("agents",plans))
+            require(AgentTeamProtocol.plan(c)!=null)
+            commands.add(0,c)
+        }
+        require(commands.isNotEmpty()||loop!=null)
+        require(!(worker&&loop!=null&&commands.any{it.op in setOf("DONE","STOP","BLOCKED")}))
+        Batch(commands,loop)
+    }.getOrNull()
+    fun canonical(batch:Batch?,key:String,step:Int?):String?{
+        val action=batch?.loop?:return null
+        if(!key.matches(Regex("[a-f0-9]{32}")))return null
+        if(step==null&&!action.startsWith("WAKE:"))return null
+        return if(step==null)"[FB_START:"+key+":"+action+"]" else "[FB_AGENT:"+key+":"+step+":"+action+"]"
+    }
+    fun envelope()="Yalnız gerçek bir istek olduğunda yanıtın sonunda, kod bloğu dışında ayrı satırlarda "+BEGIN+" ile başla, her satıra bir istek yaz ve "+END+" ile bitir. En fazla 12 istek; normal sohbeti bu bölümün dışında tut. Yetki sınırlarını aşma."
+    fun loopHelp()=LOOP+" (10–3600 saniye) / Döngüyü tamamla. / Döngüyü durdur. / Yanıtımı bekle. Yalnız mevcut yetkili iş. Gerçek onayı atlama."
+    fun workerHelp()="Sonucumu ana sohbete ilet: … / Ana sohbete beklediğimi söyle: … / Ana sohbete ilerleyemediğimi söyle: … / Ana sohbete şu bilgiyi ilet: … / Ana sohbete durduğumu söyle: … . Başka ajan veya alt sekme açma yetkin yok."
+    fun rootHelp()="A1'e yeni sohbet aç ve şunu yapıştır: … / A2'ye yeni sohbet aç, takip et ve şunu yapıştır: … / A1'e şunu yapıştır: … / A1 ve A2 bitince cevaplarını bana ilet. / Ajanların durumunu bildir. / A1'in hata kayıtlarını bana ilet. / Tamamlanan sekmeleri kapat."
+    fun fullHelp(worker:Boolean,project:Boolean)=envelope()+"\n"+loopHelp()+if(!project)"" else if(worker)"\n"+workerHelp() else "\n"+rootHelp()+"\nA1'in durumunu bana ilet. / A1'in son cevabını bana ilet. / A1'in gönderim kayıtlarını bana ilet. / A1'in ekranını bana göster. / A1'in taslağını bana ilet. / A1'in bağlantı durumunu bana ilet. / A1'in arayüz durumunu bana ilet. / A1'in görevini durdur. / A1'in sekmesini kapat. / A1'e yeni sohbette devam ettir: … / A1'e yeniden bağlan: … / A1'in başlığını değiştir: … / A1'in düşünme düzeyini ayarla: high / Tüm cevapları bana ilet. / Tüm görevleri durdur. / Bütün görevler tamamlandı. Açılış isteklerini önce yaz. Kalıcı silme yok. Gönderim başarı kanıtı değildir."
+}

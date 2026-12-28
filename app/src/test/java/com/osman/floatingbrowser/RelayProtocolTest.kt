@@ -1,0 +1,28 @@
+package com.osman.floatingbrowser
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class RelayProtocolTest {
+    private fun frame(vararg requests:String)=listOf(RelayProtocol.BEGIN,*requests,RelayProtocol.END).joinToString("\n")
+    @Test fun batchesPlanMessagesWaitAndLoop(){
+        val batch=RelayProtocol.parse(frame("A1'e yeni sohbet aç ve şunu yapıştır: Bir","A2'ye yeni sohbet aç ve şunu yapıştır: İki","A1 ve A2 bitince cevaplarını bana ilet.","60 saniye sonra bana tekrar yaz."),false)!!
+        assertEquals(listOf("PLAN","WAIT"),batch.commands.map{it.op})
+        assertEquals(2,AgentTeamProtocol.plan(batch.commands.first())!!.size)
+        assertEquals("WAKE:60",batch.loop)
+        assertEquals("[FB_START:"+"a".repeat(32)+":WAKE:60]",RelayProtocol.canonical(batch,"a".repeat(32),null))
+        val send=RelayProtocol.parse(frame("A1'e şunu yapıştır: Bir","A2'ye şunu yapıştır: İki"),false)!!
+        assertEquals(listOf("A1","A2"),send.commands.map{AgentTeamProtocol.target(it)})
+    }
+    @Test fun rejectsNormalTextOldCommandsQuotesAndMalformedBatches(){
+        assertNull(RelayProtocol.parse("A1'e şunu yapıştır: örnek",false))
+        assertNull(RelayProtocol.parse("FB LOOP 60",false))
+        assertNull(RelayProtocol.parse(frame("FB LOOP 60"),false))
+        assertNull(RelayProtocol.parse(frame("A1'e şunu yapıştır: x","bilinmeyen"),false))
+        assertNull(RelayProtocol.parse(frame("9 saniye sonra bana tekrar yaz."),false))
+        assertNull(RelayProtocol.parse(frame("60 saniye sonra bana tekrar yaz.","Döngüyü durdur."),false))
+        assertNull(RelayProtocol.parse(frame("A1'e şunu yapıştır: x"),true))
+        assertNull(RelayProtocol.parse(frame("Sonucumu ana sohbete ilet: x","60 saniye sonra bana tekrar yaz."),true))
+        assertNull(RelayProtocol.parse("```\n"+frame("60 saniye sonra bana tekrar yaz."),false))
+    }
+}
