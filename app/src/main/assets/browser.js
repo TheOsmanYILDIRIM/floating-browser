@@ -527,6 +527,17 @@
      }
      return "WAITING";
    };
+   // Observe the restored conversation, not the browser loading percentage.
+   // This is read-only and never clicks a menu or changes the editor.
+   window.__floatingAgentHistoryReady=expected=>{
+     if(location.href!==expected)return "UNSAFE_HISTORY_ROUTE";
+     if(agentFault())return "UNSAFE_HISTORY_FAULT";
+     if(!["IDLE","UNKNOWN"].includes(observed().state))return "WAITING_HISTORY_PHASE";
+     if(!latestMessage("assistant")&&!latestMessage("user"))return "WAITING_HISTORY_MESSAGES";
+     if(!composer())return "WAITING_HISTORY_COMPOSER";
+     if(!agentDraftClear())return "UNSAFE_HISTORY_DRAFT";
+     return "READY";
+   };
    window.__floatingAgentHistory=(expected,project,op,title,token)=>{
      if(!["DELETE","RENAME"].includes(op)||typeof token!=="string"||!token||
         !/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(expected))||

@@ -1096,7 +1096,6 @@ class BrowserService:Service() {
             var confirmedAt=0L
             var probeEpoch=-1L
             var lastStatus="START"
-            var composerWaitAt=0L
             var listStage=if(c.op=="DELETE")"BEFORE" else ""
             var listEpoch=pageEpoch
             var listAt=SystemClock.elapsedRealtime()
@@ -1135,11 +1134,23 @@ class BrowserService:Service() {
                 if(listStage.isNotEmpty()){
                     val now=SystemClock.elapsedRealtime()
                     if(listStage=="RETURN"){
-                        if(pageEpoch<=listEpoch||v.progress<100||!AgentProject.sameConversation(v.url.orEmpty(),url)||!teamCanSend(true)){
-                            if(now-listAt>12000L){finish("NOT_SAFE");return}
-                            root.postDelayed({step()},350L);return
+                        if(pageEpoch<=listEpoch||!AgentProject.sameConversation(v.url.orEmpty(),url)||!teamCanSend(true)){
+                            root.postDelayed({step()},200L);return
                         }
-                        listStage="";root.postDelayed({step()},100L);return
+                        val epoch=pageEpoch
+                        v.evaluateJavascript("window.__floatingAgentHistoryReady?window.__floatingAgentHistoryReady("+JSONObject.quote(url)+"):null"){raw->
+                            if(finished)return@evaluateJavascript
+                            if(!valid()||epoch!=pageEpoch||v.url!=url){finish("NOT_SAFE");return@evaluateJavascript}
+                            val status=runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull()?:"WAITING_HISTORY_SCRIPT"
+                            if(status!=lastStatus)diagnostic(s.id,"history_ready",status)
+                            lastStatus=status
+                            when{
+                                status=="READY"->{listStage="";step()}
+                                status.startsWith("UNSAFE_")->finish(status)
+                                else->root.postDelayed({step()},200L)
+                            }
+                        }
+                        return
                     }
                     if(pageEpoch<=listEpoch||v.progress<100||AgentProject.fromHome(v.url.orEmpty())!=t.project){
                         root.postDelayed({step()},350L);return
@@ -1196,7 +1207,6 @@ class BrowserService:Service() {
                     val status=runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull()?:"UNAVAILABLE"
                     if(status!=lastStatus)diagnostic(s.id,"history_step",status)
                     lastStatus=status
-                    if(status!="WAITING_HISTORY_COMPOSER")composerWaitAt=0L
                     if(status=="COMMITTED"){confirmed=true;confirmedAt=SystemClock.elapsedRealtime()}
                     if(readOnly&&probeEpoch>=0&&baseline.isNotBlank()&&status=="WAITING"&&AgentProject.deleteLanding(t.project,v.url.orEmpty())){
                         val now=SystemClock.elapsedRealtime()
@@ -1207,12 +1217,7 @@ class BrowserService:Service() {
                         }
                     }else probeLandingAt=0L
                     when(status){
-                        "WAITING_HISTORY_COMPOSER"->{
-                            val now=SystemClock.elapsedRealtime()
-                            if(composerWaitAt==0L)composerWaitAt=now
-                            if(now-composerWaitAt>=12000L)finish("UNSAFE_HISTORY_COMPOSER")
-                            else root.postDelayed({step()},350L)
-                        }
+                        "WAITING_HISTORY_COMPOSER"->root.postDelayed({step()},200L)
                         "OPENED","WAITING","EDITED","COMMITTED"->root.postDelayed({step()},if(confirmed&&c.op=="DELETE")150L else 600L)
                         "MISSING"->finish(if(readOnly&&probeEpoch>=0&&pageEpoch>probeEpoch&&valid())"DELETED" else "RESULT_UNVERIFIED_NO_RETRY")
                         "PRESENT"->finish("RESULT_UNVERIFIED_NO_RETRY")

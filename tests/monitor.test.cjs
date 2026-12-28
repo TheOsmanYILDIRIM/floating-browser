@@ -1014,6 +1014,25 @@ test("localized composer effort control wins over unrelated global model picker"
  ambiguous=false;missing=true;assert.equal(reason("high","fallback"),"OPENED");assert.equal(globalClicks,1);
 });
 
+test("history readiness follows restored messages and editor without a fixed delay",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/worker",loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"},w={};w.top=w;
+ let messages=false,editorReady=false;
+ const visible=()=>[{}],editor={getClientRects:visible,innerText:"",getAttribute:()=>null,closest:()=>({querySelector:()=>null})};
+ const message={getClientRects:visible,innerText:"Previous message",getAttribute:k=>k==="data-message-author-role"?"assistant":null};
+ const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
+   if(s.includes("stop-button"))return [];
+   if(s.includes("prompt-textarea"))return editorReady?[editor]:[];
+   if(s==='[data-message-author-role]')return messages?[message]:[];
+   return [];
+ }};
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{}});
+ const ready=()=>w.__floatingAgentHistoryReady(url);
+ assert.equal(ready(),"WAITING_HISTORY_MESSAGES");
+ messages=true;assert.equal(ready(),"WAITING_HISTORY_COMPOSER");
+ editorReady=true;assert.equal(ready(),"READY");
+ editor.innerText="unsent draft";assert.equal(ready(),"UNSAFE_HISTORY_DRAFT");
+ loc.href=url+"2";assert.equal(ready(),"UNSAFE_HISTORY_ROUTE");
+});
 test("history operations refuse missing bound row and never click unrelated UI",()=>{
  const url="https://chatgpt.com/g/g-p-test/c/worker",project="https://chatgpt.com/g/g-p-test/project";
  const loc={hostname:"chatgpt.com",href:url,origin:"https://chatgpt.com"},w={};w.top=w;
