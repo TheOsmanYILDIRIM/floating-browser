@@ -36,6 +36,9 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
     private fun evidenceMatches(m:V2Message,e:V2Evidence)=
         e.conversation==m.target.conversation&&e.previousUserTurn==m.baseline&&
             e.userTurn.isNotBlank()&&e.userTurn!=m.baseline&&e.text==m.payload
+    private fun unusedEvidence(s:V2Snapshot,m:V2Message,e:V2Evidence)=
+        s.messages.none{it.id!=m.id&&it.state==V2Delivery.CONFIRMED&&
+            it.target.conversation==e.conversation&&it.evidence==e.userTurn}
     private fun uncertain(m:V2Message,now:Long,reason:String)=m.copy(
         state=V2Delivery.UNCERTAIN,uncertainUntil=now+RECONCILE_TIMEOUT,issue=reason,decisionRequired=true)
     private fun waiting(m:V2Message,now:Long,reason:String):V2Message {
@@ -99,7 +102,7 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
             val m=s.messages.firstOrNull{it.id==a.id}
             if(m==null||m.attempts!=a.number||m.state!=V2Delivery.SENDING)return@edit s to Unit
             val next=when(outcome){
-                is V2SendOutcome.Confirmed->if(evidenceMatches(m,outcome.evidence))
+                is V2SendOutcome.Confirmed->if(evidenceMatches(m,outcome.evidence)&&unusedEvidence(s,m,outcome.evidence))
                     m.copy(state=V2Delivery.CONFIRMED,evidence=outcome.evidence.userTurn,issue="",decisionRequired=false)
                     else uncertain(m,now,"receipt mismatch")
                 is V2SendOutcome.Uncertain->uncertain(m,now,outcome.reason.take(160))
@@ -118,7 +121,7 @@ internal class V2Sender(private val store:V2Store,private val browser:V2BrowserP
             val current=s.messages.firstOrNull{it.id==m.id}
             if(current!=m)return@edit s to Unit
             val next=when{
-                e!=null&&evidenceMatches(m,e)->m.copy(state=V2Delivery.CONFIRMED,evidence=e.userTurn,issue="",decisionRequired=false)
+                e!=null&&evidenceMatches(m,e)&&unusedEvidence(s,m,e)->m.copy(state=V2Delivery.CONFIRMED,evidence=e.userTurn,issue="",decisionRequired=false)
                 now>=m.uncertainUntil->m.copy(state=V2Delivery.FAILED,issue="unresolved send; user decision required",decisionRequired=true)
                 else->m
             }

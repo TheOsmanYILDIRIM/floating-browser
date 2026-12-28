@@ -1,12 +1,12 @@
 name: ARM64 release
 on:
   push:
-    branches: [main]
+    branches: [main, automation-v2]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: floating-release
+  group: floating-release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   build:

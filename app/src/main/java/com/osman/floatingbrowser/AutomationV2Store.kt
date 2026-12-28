@@ -23,6 +23,7 @@ internal data class V2Group(val id:String,val project:String,val slots:List<V2Sl
         require(id.isNotBlank() && project.isNotBlank())
         require(slots.map{it.number}==listOf(0,1,2,3))
         require(slots[0].conversation.isNotBlank())
+        require(slots.map{it.conversation}.filter{it.isNotBlank()}.let{it.size==it.distinct().size})
     }
     companion object {
         fun create(id:String,project:String,rootConversation:String,now:Long)=V2Group(id,project,
@@ -71,7 +72,7 @@ internal class V2Store(private val persistence:V2Persistence) {
         error("V2 store revision conflict")
     }
     fun addGroup(group:V2Group)=edit { s ->
-        require(s.groups.none{it.id==group.id})
+        require(s.groups.none{it.id==group.id||it.slots[0].conversation==group.slots[0].conversation})
         s.copy(groups=s.groups+group) to Unit
     }
     fun enqueue(target:V2Address,source:V2Address?,kind:V2Kind,payload:String,now:Long,
