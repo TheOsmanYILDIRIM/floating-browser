@@ -1,11 +1,17 @@
 package com.osman.floatingbrowser
 
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URI
 import java.security.MessageDigest
 import java.util.ArrayDeque
+import java.util.UUID
 
 // Only machine-generated codes are passed here, never chat text or draft values.
 internal fun diagnosticCode(value:String):String {
@@ -44,17 +50,40 @@ internal class GroupDiagnosticLog(private val maxEvents:Int=512,private val maxG
     }
     fun snapshot(root:String)=JSONArray(rings[root]?.toList()?:emptyList<JSONObject>())
 }
-internal fun writeDiagnosticJson(cache:File,report:JSONObject,at:Long):File{
-    val dir=File(cache,"diagnostic_exports")
-    require(dir.mkdirs()||dir.isDirectory)
-    val existing=dir.listFiles()?.filter{it.isFile&&it.name.startsWith("floating-diagnostics-")}.orEmpty().sortedByDescending{it.lastModified()}
-    existing.drop(4).forEach{it.delete()}
-    existing.filter{at-it.lastModified()>86400000L}.forEach{it.delete()}
-    val target=File(dir,"floating-diagnostics-"+at+".json")
-    val tmp=File(dir,target.name+".tmp")
+// Each export is independent. Never prune, replace or reuse a user download.
+internal fun diagnosticFileName(at:Long)="floating-diagnostics-"+at+"-"+UUID.randomUUID()+".json"
+internal fun writeDiagnosticJson(folder:File,report:JSONObject,at:Long):File{
+    require(folder.mkdirs()||folder.isDirectory)
+    val target=File(folder,diagnosticFileName(at))
+    check(target.createNewFile())
     try{
-        tmp.writeText(report.toString(2),Charsets.UTF_8)
-        check(tmp.renameTo(target))
+        target.writeText(report.toString(2),Charsets.UTF_8)
         return target
-    }finally{if(tmp.exists())tmp.delete()}
+    }catch(e:Exception){
+        target.delete()
+        throw e
+    }
+}
+internal fun saveDiagnosticDownload(c:Context,report:JSONObject,at:Long):String{
+    if(Build.VERSION.SDK_INT<29){
+        // Android 8–9 require the existing external-storage permission.
+        return writeDiagnosticJson(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),report,at).name
+    }
+    val name=diagnosticFileName(at)
+    val resolver=c.contentResolver
+    val uri=resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply{
+        put(MediaStore.Downloads.DISPLAY_NAME,name)
+        put(MediaStore.Downloads.MIME_TYPE,"application/json")
+        put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS)
+        put(MediaStore.Downloads.IS_PENDING,1)
+    })?:error("Diagnostic download could not be created")
+    try{
+        val stream=resolver.openOutputStream(uri,"w")?:error("Diagnostic download could not be opened")
+        stream.bufferedWriter(Charsets.UTF_8).use{it.write(report.toString(2))}
+        check(resolver.update(uri,ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)},null,null)>0)
+        return name
+    }catch(e:Exception){
+        runCatching{resolver.delete(uri,null,null)}
+        throw e
+    }
 }

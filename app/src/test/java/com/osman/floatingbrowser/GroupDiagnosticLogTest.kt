@@ -30,6 +30,12 @@ class GroupDiagnosticLogTest{
             val body=file.readText(Charsets.UTF_8)
             assertEquals(route,JSONObject(body).getString("route"))
             assertFalse(body.contains(url))
+            val second=writeDiagnosticJson(dir,JSONObject().put("route","another"),1234)
+            assertNotEquals(file.name,second.name)
+            assertEquals(dir.canonicalFile,file.parentFile.canonicalFile)
+            assertEquals(2,dir.listFiles()!!.size)
+            assertEquals(body,file.readText(Charsets.UTF_8))
+            assertEquals("another",JSONObject(second.readText(Charsets.UTF_8)).getString("route"))
         }finally{dir.deleteRecursively()}
     }
 }

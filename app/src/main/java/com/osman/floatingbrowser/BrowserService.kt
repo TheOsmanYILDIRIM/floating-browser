@@ -117,18 +117,13 @@ class BrowserService:Service() {
             native.put("events",diagnosticLog.snapshot(parent.s.id))
             // File IO does not run on the main thread.
             Thread{
-                val result=runCatching{writeDiagnosticJson(cacheDir,native,started)}
+                val result=runCatching{saveDiagnosticDownload(this@BrowserService,native,started)}
                 Handler(Looper.getMainLooper()).post{
                     diagnosticExporting=false
                     if(shuttingDown)return@post
-                    result.onSuccess{file->
-                        runCatching{
-                            val uri=androidx.core.content.FileProvider.getUriForFile(this,packageName+".uploads",file)
-                            val intent=Intent(Intent.ACTION_SEND).setType("application/json").putExtra(Intent.EXTRA_STREAM,uri)
-                                .apply{clipData=ClipData.newRawUri("Floating Browser diagnostics",uri);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)}
-                            startActivity(Intent.createChooser(intent,tr("Tanılama dosyasını paylaş","Share diagnostic file")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        }.onFailure{Toast.makeText(this,tr("Dosya hazır, paylaşım açılamadı","File created; sharing unavailable"),Toast.LENGTH_LONG).show()}
-                    }.onFailure{Toast.makeText(this,tr("Tanılama dosyası oluşturulamadı","Could not create diagnostic file"),Toast.LENGTH_LONG).show()}
+                    result.onSuccess{name->
+                        Toast.makeText(this,tr("Kaydedildi: ","Saved: ")+"Download/"+name,Toast.LENGTH_LONG).show()
+                    }.onFailure{Toast.makeText(this,tr("Tanılama dosyası Downloads klasörüne kaydedilemedi","Could not save diagnostic file to Downloads"),Toast.LENGTH_LONG).show()}
                 }
             }.start()
         }
@@ -3728,7 +3723,7 @@ class BrowserService:Service() {
                                 BrowserMenuSection.CHAT->{
                                     MenuRow(tr("Prompt ve Hook araçları","Prompt and hook tools"),onClick={openPromptHooks()},arrow=true,detail=PromptHooks.displayName(s.url))
                                     MenuRow("Compact",onClick={close();openChatCompact()},detail=tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),arrow=true)
-                                    MenuRow(tr("Tanılama ZIP paylaş","Share diagnostics ZIP"),onClick={close();exportGroupDiagnostics(this@BrowserWindow)},detail=tr("Ana sohbet + alt sekmeler · metin ve oturum bilgileri hariç","Main chat + children · excludes message text and credentials"))
+                                    MenuRow(tr("Tanıla","Diagnostics"),onClick={close();exportGroupDiagnostics(this@BrowserWindow)},detail=tr("Downloads · tek JSON · sohbet metni ve oturum bilgileri hariç","Downloads · single JSON · excludes chat text and credentials"))
                                     MenuRow(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),onClick={close();nativeEnabled=!nativeEnabled;closeNativeComposer()})
                                     if(contextTransfer.available(SystemClock.elapsedRealtime())!=null)MenuRow(tr("Bağlamı yapıştır","Paste context"),onClick={close();pasteChatContext()})
                                 }
