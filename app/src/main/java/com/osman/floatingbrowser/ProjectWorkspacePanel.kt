@@ -1,0 +1,99 @@
+package com.osman.floatingbrowser
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+
+@Composable
+internal fun ProjectWorkspacePanel(context:Context,root:String,rootUrl:String,tabs:()->List<ProjectTab>,onOpen:(String)->Unit,onDiagnostics:()->Unit,onContext:()->Unit){
+    val board=ProjectTrackStore.boards[root]
+    var live by remember(root){mutableStateOf(tabs())}
+    var link by remember(root,board?.link){mutableStateOf(board?.link.orEmpty())}
+    var binding by remember(root){mutableStateOf("")}
+    var verify by remember(root){mutableStateOf("")}
+    var removeConfirm by remember(root){mutableStateOf(false)}
+    LaunchedEffect(root){while(true){live=tabs();delay(1000)}}
+    fun copy(text:String){
+        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Floating Browser",text))
+        Toast.makeText(context,"Mesaj hazır; sohbetten sen gönder.",Toast.LENGTH_SHORT).show()
+    }
+    fun save(b:ProjectBoard)=ProjectTrackStore.set(context,b)
+    Column(Modifier.fillMaxWidth().padding(6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        if(board==null){
+            Text("Normal sohbeti proje olarak takip et. Önce hedefi birlikte planla.",color=Color.White,fontSize=13.sp)
+            OutlinedButton(onClick={save(ProjectBoard(root,rootUrl));copy(ProjectMessages.setup())}){Text("Proje başlat · rehberi kopyala")}
+        }else if(board.url!=rootUrl){
+            Text("Ana sohbet değişti. Eski proje korunuyor; yeni sohbete manuel aktarım gerekir.",color=Color(0xFFFFC477))
+            TextButton(onClick={if(removeConfirm){ProjectTrackStore.remove(context,root);removeConfirm=false}else removeConfirm=true}){Text(if(removeConfirm)"Eski takibi kaldırmayı onayla" else "Takibi kaldır")}
+        }else{
+            val suggested=ProjectMessages.find(live.firstOrNull{it.id==root}?.reply.orEmpty())
+            Text("Proje · Tur "+board.round,color=Color.White,fontSize=15.sp)
+            Text("GitHub erişimi gerekmez. Durumlar ajan beyanıdır; GitHub doğrulamasını orkestratör yapar.",color=Color.LightGray,fontSize=11.sp)
+            TextButton(onClick={copy(ProjectMessages.setup())}){Text("Orkestratör rehberini hazırla")}
+            if(suggested!=null&&suggested!=board.link)OutlinedButton(onClick={save(board.copy(link=suggested));link=suggested}){Text("Sohbetteki görev bağlantısını kullan")}
+            OutlinedTextField(value=link,onValueChange={link=it},label={Text("Görev bağlantısı (isteğe bağlı)")},singleLine=true,modifier=Modifier.fillMaxWidth())
+            TextButton(enabled=ProjectMessages.valid(link),onClick={save(board.copy(link=link.trim()))}){Text("Bağlantıyı kaydet")}
+            for(mode in ProjectMode.values())Row{
+                RadioButton(selected=board.mode==mode,onClick={save(board.copy(mode=mode))})
+                Text(mode.label,color=Color.White,modifier=Modifier.padding(top=12.dp))
+            }
+            Text("Mesajlar kullanıcı tarafından gönderilir. Otomatik mod yalnızca durum bildirimi yapar.",color=Color.LightGray,fontSize=11.sp)
+            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                OutlinedButton(onClick={save(board.copy(paused=!board.paused))}){Text(if(board.paused)"Devam" else "Duraklat")}
+                OutlinedButton(enabled=board.members.size<12,onClick={
+                    val i=(1..12).first{n->board.members.none{it.alias=="A"+n}}
+                    save(board.copy(members=board.members+ProjectMember("A"+i),notified=false))
+                }){Text("Ajan ekle")}
+            }
+            for(m in board.members){
+                val t=live.firstOrNull{it.id==m.tab&&it.url==m.url}
+                val observed=ProjectMessages.reported(t?.reply.orEmpty())
+                val tint=when{
+                    m.mark==ProjectMark.ERROR||m.tab.isNotEmpty()&&t==null->Color(0xFFFF7585)
+                    m.mark in setOf(ProjectMark.VERIFIED,ProjectMark.REPORTED)->Color(0xFF72E4CE)
+                    else->Color(0xFFFFC477)
+                }
+                Column(Modifier.fillMaxWidth().background(tint.copy(alpha=.12f),RoundedCornerShape(8.dp)).padding(8.dp)){
+                    Text(m.alias+" · "+m.mark.label,color=tint)
+                    Text("Son durum: "+(t?.phase?:if(m.tab.isBlank())"Sekme atanmadı" else "Sekme yok / değişti"),fontSize=11.sp,color=Color.LightGray)
+                    Text("Beklenen: "+if(m.mark in setOf(ProjectMark.REPORTED,ProjectMark.VERIFIED))"Orkestratör doğrulaması" else "Güncel görev sonucu",fontSize=11.sp,color=Color.LightGray)
+                    if(observed!=null&&observed!=m.mark)Text("Son cevapta durum bildirimi var: "+observed.label,fontSize=11.sp,color=Color(0xFFFFC477))
+                    if(t!=null)TextButton(onClick={onOpen(t.id)}){Text("Sohbeti aç")}
+                    TextButton(onClick={binding=if(binding==m.alias)"" else m.alias}){Text("Sekme bağla / değiştir")}
+                    if(binding==m.alias)for(candidate in live.filter{it.id!=root}.take(20)){
+                        TextButton(onClick={
+                            if(ProjectTrackStore.bind(context,board,m.alias,candidate))binding=""
+                            else Toast.makeText(context,"Sekme başka proje veya ajana bağlı.",Toast.LENGTH_SHORT).show()
+                        }){Text(candidate.title.ifBlank{"Sohbet"}.take(55))}
+                    }
+                    if(ProjectMessages.valid(board.link))TextButton(onClick={copy(ProjectMessages.agent(board.link,m.alias))}){Text("Görev mesajını hazırla")}
+                    if(t!=null&&observed!=null)TextButton(onClick={
+                        save(board.copy(members=board.members.map{if(it.alias==m.alias)it.copy(mark=observed,lastTurn=t.turn)else it},notified=false))
+                    }){Text("Son cevabı yeniden değerlendir")}
+                    TextButton(onClick={
+                        if(verify==m.alias){save(board.copy(members=board.members.map{if(it.alias==m.alias)it.copy(mark=ProjectMark.VERIFIED)else it}));verify=""}
+                        else verify=m.alias
+                    }){Text(if(verify==m.alias)"GitHub sonucunu kontrol ettim · onayla" else "Manuel doğrula")}
+                    TextButton(onClick={save(board.copy(members=board.members.map{if(it.alias==m.alias)it.copy(mark=ProjectMark.WAITING,lastTurn=t?.turn.orEmpty())else it},notified=false))}){Text("Beklemeye al")}
+                }
+            }
+            if(projectAllReported(board))Text("Bütün ajanlar sonuç bildirdi. GitHub doğrulaması bekleniyor.",color=Color(0xFF72E4CE))
+            if(ProjectMessages.valid(board.link))OutlinedButton(onClick={copy(ProjectMessages.review(board.link))}){Text("Orkestratöre değerlendirme hazırla")}
+            TextButton(onClick={save(board.copy(round=board.round+1,notified=false,members=board.members.map{m->m.copy(mark=ProjectMark.WAITING,lastTurn=live.firstOrNull{it.id==m.tab&&it.url==m.url}?.turn.orEmpty())}))}){Text("Yeni tur başlat")}
+            TextButton(onClick={if(removeConfirm){ProjectTrackStore.remove(context,root);removeConfirm=false}else removeConfirm=true}){Text(if(removeConfirm)"Takibi kaldırmayı onayla" else "Projeyi takipten çıkar")}
+        }
+        TextButton(onClick=onDiagnostics){Text("Mevcut teşhis kaydını dışa aktar")}
+        TextButton(onClick=onContext){Text("Sohbet bağlamını taşı")}
+    }
+}

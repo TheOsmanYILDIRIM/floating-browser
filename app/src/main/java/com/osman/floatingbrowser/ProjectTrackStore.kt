@@ -1,0 +1,93 @@
+package com.osman.floatingbrowser
+
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.runtime.mutableStateMapOf
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URI
+
+internal enum class ProjectMode(val label:String){ AUTO("Otomatik bildirim"), SEMI("Yarı otomatik"), MANUAL("Manuel") }
+internal enum class ProjectMark(val label:String){
+    WAITING("Sonuç bekleniyor"), WORKING("Çalışıyor"), REPORTED("Tamamlandığı bildirildi"),
+    VERIFIED("Elle doğrulandı"), ERROR("Hata bildirildi"), APPROVAL("Onay bekliyor")
+}
+internal data class ProjectTab(val id:String,val title:String,val url:String,val phase:String,val reply:String,val turn:String)
+internal data class ProjectMember(val alias:String,val tab:String="",val url:String="",val mark:ProjectMark=ProjectMark.WAITING,val lastTurn:String="")
+internal data class ProjectBoard(val root:String,val url:String,val link:String="",val round:Int=1,
+    val mode:ProjectMode=ProjectMode.SEMI,val paused:Boolean=false,val members:List<ProjectMember> = emptyList(),val notified:Boolean=false)
+internal object ProjectMessages {
+    const val GUIDE="https://github.com/TheOsmanYILDIRIM/floating-browser/blob/automation-v2/Vault/FloatingBrowser/Orkestrator.md"
+    fun setup()="Mevcut konuşmamıza göre projeyi planla. Rehber: $GUIDE. Yetkili GitHub erişiminle proje dosyalarını hazırla, görev dosyasının bağlantısını paylaş ve başlatma onayımı bekle."
+    fun agent(link:String,id:String)="GitHub'daki $id görevlerini incele: $link. Ajan rehberi: "+GUIDE.substringBeforeLast('/')+"/Ajan.md. Sonucunu kendi dosyana kaydet."
+    fun review(link:String)="GitHub'daki görevleri ve güncel sonuçları incele: $link. Tamamlananları doğrula, gerekirse yeni görevleri kaydet ve bana bildir."
+    fun valid(link:String):Boolean=runCatching{
+        val u=URI(link.trim())
+        require(u.scheme=="https"&&u.host=="github.com"&&u.rawUserInfo==null&&u.port in listOf(-1,443)&&u.rawQuery==null&&u.rawFragment==null)
+        val p=u.path.split('/').filter{it.isNotBlank()}
+        p.size>=6&&p[0].matches(Regex("[A-Za-z0-9_.-]+"))&&p[1].matches(Regex("[A-Za-z0-9_.-]+"))&&p[2]=="blob"&&p.takeLast(2)==listOf(".fb","Gorevler.md")&&p.none{it=="."||it==".."}
+    }.getOrDefault(false)
+    fun find(text:String)=Regex("https://github\\.com/[^\\s<>\\[\\]()]+").findAll(text).map{it.value.trimEnd('.',',',';')}.firstOrNull(::valid)
+    // These are status observations, never executable commands or proof of GitHub writes.
+    fun reported(text:String):ProjectMark?=when(text.lineSequence().lastOrNull{it.isNotBlank()}?.trim()){
+        "Görevimi tamamladım, sonuçları kaydettim."->ProjectMark.REPORTED
+        "Görevimi tamamlayamadım, hatayı kaydettim."->ProjectMark.ERROR
+        "Devam etmek için kullanıcı onayı gerekiyor."->ProjectMark.APPROVAL
+        else->null
+    }
+}
+internal fun projectAllReported(board:ProjectBoard)=board.members.isNotEmpty()&&board.members.all{it.mark in setOf(ProjectMark.REPORTED,ProjectMark.VERIFIED)}
+internal object ProjectTrackStore {
+    val boards=mutableStateMapOf<String,ProjectBoard>()
+    private var loaded=false
+    private fun prefs(c:Context)=c.getSharedPreferences("project_tracking_v3",Context.MODE_PRIVATE)
+    fun load(c:Context){
+        if(loaded)return
+        loaded=true
+        runCatching{
+            val a=JSONArray(prefs(c).getString("boards","[]"))
+            for(i in 0 until minOf(a.length(),64)){
+                val o=a.getJSONObject(i);val m=o.getJSONArray("members")
+                val members=(0 until minOf(m.length(),12)).map{j->val x=m.getJSONObject(j)
+                    ProjectMember(x.getString("alias"),x.optString("tab"),x.optString("url"),ProjectMark.valueOf(x.getString("mark")),x.optString("lastTurn"))}
+                val board=ProjectBoard(o.getString("root"),o.getString("url"),o.optString("link"),o.optInt("round",1),ProjectMode.valueOf(o.getString("mode")),true,members,o.optBoolean("notified"))
+                boards[board.root]=board
+            }
+        }.onFailure{boards.clear()}
+    }
+    private fun persist(c:Context){
+        val a=JSONArray()
+        for(b in boards.values){
+            val m=JSONArray()
+            for(x in b.members)m.put(JSONObject().put("alias",x.alias).put("tab",x.tab).put("url",x.url).put("mark",x.mark.name).put("lastTurn",x.lastTurn))
+            a.put(JSONObject().put("root",b.root).put("url",b.url).put("link",b.link).put("round",b.round).put("mode",b.mode.name).put("members",m).put("notified",b.notified))
+        }
+        prefs(c).edit().putString("boards",a.toString()).apply()
+    }
+    fun set(c:Context,b:ProjectBoard){
+        require(b.members.size<=12&&b.members.map{it.alias}.distinct().size==b.members.size)
+        boards[b.root]=b;persist(c)
+    }
+    fun remove(c:Context,root:String){boards.remove(root);persist(c)}
+    fun watches(tab:String,url:String)=boards.values.any{!it.paused&&(it.root==tab&&it.url==url||it.members.any{m->m.tab==tab&&m.url==url})}
+    fun bind(c:Context,b:ProjectBoard,alias:String,t:ProjectTab):Boolean{
+        if(t.id==b.root||t.url==b.url||boards.values.any{other->other.root==t.id||other.members.any{it.tab==t.id&&(other.root!=b.root||it.alias!=alias)}})return false
+        val p=AgentProject.fromChat(b.url)
+        if(p!=null&&AgentProject.fromChat(t.url)!=p)return false
+        set(c,b.copy(members=b.members.map{if(it.alias==alias)it.copy(tab=t.id,url=t.url,mark=ProjectMark.WAITING,lastTurn=t.turn)else it},notified=false))
+        return true
+    }
+    fun observe(c:Context,tab:String,url:String,turn:String,text:String,truncated:Boolean){
+        if(truncated||turn.isBlank())return
+        val mark=ProjectMessages.reported(text)?:return
+        for(b in boards.values.toList()){
+            if(b.paused||b.mode==ProjectMode.MANUAL)continue
+            val m=b.members.firstOrNull{it.tab==tab&&it.url==url&&it.lastTurn!=turn}?:continue
+            val next=b.copy(members=b.members.map{if(it.alias==m.alias)it.copy(mark=mark,lastTurn=turn)else it})
+            val complete=projectAllReported(next)&&!next.notified
+            set(c,next.copy(notified=next.notified||complete))
+            if(complete)Toast.makeText(c,"Proje: tüm ajanlar sonuç bildirdi. GitHub doğrulaması için orkestratöre danış.",Toast.LENGTH_LONG).show()
+            else if(mark==ProjectMark.ERROR||mark==ProjectMark.APPROVAL)Toast.makeText(c,m.alias+" · "+mark.label,Toast.LENGTH_LONG).show()
+        }
+    }
+}

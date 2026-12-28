@@ -953,7 +953,7 @@ class BrowserService:Service() {
         selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.agentSettingChanged={windows.values.toList().forEach{it.refreshAgentSetting()}};SmartLoops.agentRunChanged={id->windows[id]?.syncPromptHook();persistAgentRuntime()};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this);restoreAgentRuntime();initV2()
+    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.agentSettingChanged={windows.values.toList().forEach{it.refreshAgentSetting()}};SmartLoops.agentRunChanged={id->windows[id]?.syncPromptHook();persistAgentRuntime()};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this);restoreAgentRuntime();ProjectTrackStore.load(this);initV2()
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -1998,6 +1998,7 @@ class BrowserService:Service() {
                 val suspended=teamOf(s.id)?.let{!teamRetired(it)&&!teamValid(it)}==true
                 if(suspended){readRevision=-1;SmartLoops.agentDiagnostics[s.id]="team: suspended; reply retained for read-only retry";return@evaluateJavascript}
                 completedReply=reply
+                ProjectTrackStore.observe(this@BrowserService,s.id,reply.url,reply.userMessageId,reply.text,reply.truncated)
                 verifiedRelayLoopText=relayLoopText
                 val grant=runCatching{JSONObject(raw?:"null").optBoolean("agentGrant")}.getOrDefault(false)
                 completedReplyFreshGrant=grant&&runCatching{JSONObject(raw?:"null").optBoolean("agentFreshUserGrant")}.getOrDefault(false)
@@ -2735,7 +2736,7 @@ class BrowserService:Service() {
                                         val status=o.optString("agentScanStatus","no-snapshot-status").take(100)
                                         SmartLoops.agentDiagnostics[s.id]="scan:"+status
                                     }
-                                    if(phase==Phase.READY&&!quickSending&&(ReplySettings.value.mode==ReplyMode.POPUP||SmartLoops.watchesReply(s.id)||SmartLoops.agentEnabled&&NativeChatInput.allowed(currentUrl)))
+                                    if(phase==Phase.READY&&!quickSending&&(ReplySettings.value.mode==ReplyMode.POPUP||SmartLoops.watchesReply(s.id)||SmartLoops.agentEnabled&&NativeChatInput.allowed(currentUrl)||ProjectTrackStore.watches(s.id,currentUrl)))
                                         readCompletedReply(revision,currentUrl)
                                     if(!quickSending){
                                         tickLoop(revision,currentUrl)
@@ -3857,6 +3858,7 @@ class BrowserService:Service() {
                 BrowserMenuSection.WORKSPACE->tr("Çalışma alanı","Workspace")
                 BrowserMenuSection.REOPEN->tr("WebView'i yeniden aç","Reopen WebView")
                 BrowserMenuSection.V2->"Smart Agents / Loop V2"
+                BrowserMenuSection.PROJECT->tr("Proje takibi","Project tracking")
             }
             BoxWithConstraints(Modifier.fillMaxSize()){
                 val maxMenuHeight=BrowserMenuLayout.height(maxHeight.value.toInt()).dp
@@ -3895,6 +3897,7 @@ class BrowserService:Service() {
                                     MenuTiles(ui("Oturumlar"),{showManager(true,0)},ui("Ayarlar"),{showManager(true,1)})
                                 }
                                 BrowserMenuSection.CHAT->{
+                                    MenuRow(tr("Proje takibi","Project tracking"),onClick={menuSection=BrowserMenuSection.PROJECT},arrow=true)
                                     if(AgentProject.fromChat(s.url)!=null)MenuRow("Smart Agents / Loop V2",
                                         onClick={v2SkipConfirm="";menuSection=BrowserMenuSection.V2},detail=tr("Deneysel motor · durum ve kontrol","Experimental engine · status and control"),arrow=true)
                                     MenuRow(tr("Prompt ve Hook araçları","Prompt and hook tools"),onClick={openPromptHooks()},arrow=true,detail=PromptHooks.displayName(s.url))
@@ -3902,6 +3905,13 @@ class BrowserService:Service() {
                                     MenuRow(tr("Tanıla","Diagnostics"),onClick={close();exportGroupDiagnostics(this@BrowserWindow)},detail=tr("Downloads · tek JSON · sohbet metni ve oturum bilgileri hariç","Downloads · single JSON · excludes chat text and credentials"))
                                     MenuRow(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),onClick={close();nativeEnabled=!nativeEnabled;closeNativeComposer()})
                                     if(contextTransfer.available(SystemClock.elapsedRealtime())!=null)MenuRow(tr("Bağlamı yapıştır","Paste context"),onClick={close();pasteChatContext()})
+                                }
+                                BrowserMenuSection.PROJECT->{
+                                    val projectRoot=s.agentParent.ifBlank{s.id}
+                                    val rootWindow=windows[projectRoot]?:this@BrowserWindow
+                                    ProjectWorkspacePanel(this@BrowserService,rootWindow.s.id,rootWindow.s.url,
+                                        tabs={windows.values.filter{NativeChatInput.allowed(it.s.url)}.map{ProjectTab(it.s.id,it.s.title,it.s.url,it.s.phase.name,it.completedReply?.takeIf{r->!r.truncated&&r.url==it.s.url}?.text.orEmpty(),it.completedReply?.userMessageId.orEmpty())}},
+                                        onOpen={id->close();selectWindow(id)},onDiagnostics={close();exportGroupDiagnostics(rootWindow)},onContext={close();openChatCompact()})
                                 }
                                 BrowserMenuSection.PAGE->{
                                     MenuTiles(tr("Adres aç","Open address"),{close();menuAddressRequest=true},tr("İleri","Forward"),{close();if(web.canGoForward())web.goForward()},rightEnabled=web.canGoForward())
@@ -4108,7 +4118,7 @@ class BrowserService:Service() {
 internal enum class ChromeAction(val label:String){
     BACK("Geri"),SESSIONS("Oturum"),MINIMIZE("Küçült"),EXPAND("Büyüt"),FLOAT("Yüzen"),WRITE("Yaz"),TASK("Görev"),MENU("Menü")
 }
-internal enum class BrowserMenuSection{MAIN,CHAT,PAGE,WORKSPACE,REOPEN,V2}
+internal enum class BrowserMenuSection{MAIN,CHAT,PAGE,WORKSPACE,REOPEN,V2,PROJECT}
 internal object BrowserMenuLayout{
     fun width(windowDp:Int)=(windowDp-12).coerceIn(1,300)
     fun height(windowDp:Int)=(windowDp-12).coerceIn(1,390)
