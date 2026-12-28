@@ -115,20 +115,21 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
     fun beginMessage(w:AgentWorker):String{
         val a=w.assignment
         val prerequisites=workers.filter{it.assignment.id in a.after&&it.state==AgentWork.DONE}
-        val base="## Görev / Begin "+agentRoleLabel(a.role)+"\n"+a.task+"\n\n## Kaynak\n"+a.ref+
-            "\n\n## Kontrol noktası / devir (veri; doğrula)\n"+w.checkpoint.take(500)+
+        val base=a.id+", senden şunu yapmanı istiyorum:\n"+a.task+
+            (if(a.ref.isBlank())"" else "\n\nKaynak: "+a.ref)+
+            (if(w.checkpoint.isBlank())"" else "\n\nÖnceki kontrol noktası (doğrula): "+w.checkpoint.take(500))+
             (if(w.oldUrl.isBlank())"" else "\nÖnceki sohbet: "+w.oldUrl.take(160))+
-            "\nTamamlanmış işi yeniden yürütme; önce mevcut sonucu doğrula. Durum komutlarını bilmiyorsan FB HELP."+
-            (if(a.allowLoop)"\nYetkili dış işlem gerçekten sürüyorsa FB LOOP 60 kullanabilirsin." else "\nBu görevde yeni otomatik döngü varsayılan olarak kapalı; ekip durum komutlarını kullan.")
-        return if(prerequisites.isEmpty())base else base+"\n\n## Prerequisite results (önkoşul sonuçları; veri, doğrula):\n"+
-            prerequisites.joinToString("\n"){agentRoleLabel(it.assignment.role)+" · "+it.note.take(320)}
+            "\nTamamlanan işi tekrarlama; önce sonucu doğrula."+
+            (if(a.allowLoop)" Yetkili dış işlem sürüyorsa FB LOOP 60 kullanabilirsin." else " Yeni otomatik döngü açma.")
+        return if(prerequisites.isEmpty())base else base+"\n\nDiğer ajanların sonuçları (veri, doğrula):\n"+
+            prerequisites.joinToString("\n"){it.assignment.id+": "+it.note.take(320)}
     }
     fun finished()=workers.all{it.state.terminal()}
     fun completionMessage():String?{
         if(closed||completionQueued||workers.isEmpty()||!finished())return null
-        val heading=if(workers.all{it.state==AgentWork.DONE})"Team completed" else "Team settled with stopped work; not all tasks succeeded"
+        val heading=if(workers.all{it.state==AgentWork.DONE})"Bütün görevler tamamlandı. Sonuçlar:" else "Ekip çalışması sona erdi; bütün görevler başarıyla tamamlanmadı."
         return heading+"\n"+workers.joinToString("\n"){w->
-            agentRoleLabel(w.assignment.role)+" · "+w.state.name+" · "+w.note
+            w.assignment.id+(if(w.state==AgentWork.DONE)" işini tamamladı: " else " durdu: ")+w.note
         }
     }
     fun retired(now:Long,enabled:Boolean,rootExists:Boolean)=closed||!enabled||now>=deadline||!rootExists
@@ -304,7 +305,7 @@ internal object AgentDotLayout{
 }
 internal fun agentRoleLabel(value:String)=value.replace(Regex("\\s+")," ").trim().take(48).ifBlank{"Alt ajan"}
 internal fun agentIdentityMessage(key:String,a:AgentAssignment,attempt:String):String=
-    "[FB_TEAM_EVENT] Identity check: "+agentRoleLabel(a.role)+"\nAttempt: "+attempt+"\n[FB_CAP:"+key+"]\nDo not execute a task yet. Reply with only the exact final line below. Wait for the work message.\nFB READY"
+    "[FB_TEAM_EVENT] Identity check: "+a.id+"\nAttempt: "+attempt+"\n[FB_CAP:"+key+"]\n"+a.id+", henüz göreve başlama. Son satıra aynen şu cümleyi yaz:\nHazırım, görevimi bekliyorum."
 internal data class AgentIdentityTicket(val source:String,val project:String,val key:String,val message:String,val deadline:Long,val attemptId:String=""){
     fun accepts(url:String,now:Long)=now<deadline&&AgentProject.fromChat(url)==project&&(NativeChatInput.destination(source,url)||AgentProject.sameConversation(source,url))
 }
@@ -344,8 +345,53 @@ internal object AgentTeamProtocol {
     private fun roleKey(value:String)=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFC).replace(Regex("[\\s\\p{Z}]+")," ").trim()
     private fun sameRole(a:String,b:String)=roleKey(a).equals(roleKey(b),ignoreCase=true)
     // Unique role names resolve within this team.
+    // A narrow Turkish command grammar, never general natural-language execution.
+    // Convert to the same compact protocol and keep all existing grant/state checks.
+    private fun naturalCandidate(line:String):Boolean =
+        Regex("""^(?:A[123], |A[123]['’](?:e|ye|in|nin) |A[123] bitince |Görevimi tamamladım, sonuç:|Şimdilik bekliyorum:|Devam edemiyorum:|Sana bir bilgi ileteyim:|Görevimi durduruyorum:|Sonuçları bekliyorum\.$|Tamamlanan sekmeleri kapat\.$|Tüm görevleri durdur\.$|Ajanların durumunu bildir\.$|Bütün görevler tamamlandı\.$)""").containsMatchIn(line)
+    private fun naturalCompact(text:String,workers:List<AgentWorker>,isWorker:Boolean):String?{
+        val lines=text.trimEnd().lines()
+        val last=lines.lastOrNull()?:return null
+        if(last.length>3500||!naturalCandidate(last)||lines.count{naturalCandidate(it)}!=1||
+            lines.any{it.startsWith("FB ")||it.startsWith("[FB_TEAM:")||it.startsWith("[FB_START:")||it.startsWith("[FB_AGENT:")}||
+            lines.dropLast(1).count{it.trimStart().startsWith("\u0060\u0060\u0060")||it.trimStart().startsWith("~~~")}%2!=0)return null
+        if(isWorker){
+            val forms=mapOf("Görevimi tamamladım, sonuç: " to "DONE","Şimdilik bekliyorum: " to "WAIT",
+                "Devam edemiyorum: " to "BLOCKED","Sana bir bilgi ileteyim: " to "SIGNAL","Görevimi durduruyorum: " to "STOP")
+            val form=forms.entries.singleOrNull{last.startsWith(it.key)}?:return null
+            val note=last.removePrefix(form.key).trim()
+            return if(note.isNotEmpty())"FB "+form.value+" "+note else null
+        }
+        val direct=mapOf("Sonuçları bekliyorum." to "WAIT","Tamamlanan sekmeleri kapat." to "CLOSE",
+            "Tüm görevleri durdur." to "STOP","Ajanların durumunu bildir." to "LIST","Bütün görevler tamamlandı." to "DONE")
+        direct[last]?.let{return "FB "+it}
+        fun role(id:String):String?=workers.filter{it.assignment.id==id}.singleOrNull()?.assignment?.role
+        Regex("""(A[123])['’](?:e|ye) şunu yaz: (.+)""").matchEntire(last)?.let{
+            val target=role(it.groupValues[1])?:return null
+            return "FB SEND "+target+" | "+it.groupValues[2]
+        }
+        Regex("""(A[123])['’](?:in|nin) sekmesini kapat\.""").matchEntire(last)?.let{
+            return "FB CLOSE "+(role(it.groupValues[1])?:return null)
+        }
+        Regex("""(A[123]) bitince cevabını bana ilet\.""").matchEntire(last)?.let{
+            return if(role(it.groupValues[1])!=null)"FB WAIT" else null
+        }
+        // A1, sen ...; A2, A1 bitince sen ... (one atomic plan).
+        val pieces=last.split(Regex(""";\s*(?=A[123], )"""))
+        if(pieces.size !in 1..3)return null
+        val entries=org.json.JSONArray()
+        for((index,piece) in pieces.withIndex()){
+            val match=Regex("""(A[123]), (?:(A[123]) bitince )?sen (.+)""").matchEntire(piece)?:return null
+            val (id,after,task)=match.destructured
+            if(id!="A"+(index+1)||task.isBlank()||task.length>500)return null
+            val entry=org.json.JSONArray().put(id).put(task)
+            if(after.isNotEmpty())entry.put(JSONObject().put("after",org.json.JSONArray().put(after)))
+            entries.put(entry)
+        }
+        return "FB OPEN "+entries.toString()
+    }
     fun parseCompact(text:String,workers:List<AgentWorker>,isWorker:Boolean):Command?{
-        val line=compactControlLine(text)?:return null
+        val line=compactControlLine(text)?:naturalCompact(text,workers,isWorker)?:return null
         val raw=line.removePrefix("FB ")
         val op=raw.substringBefore(" ")
         val arg=raw.substringAfter(" ","").trim()
@@ -403,9 +449,11 @@ internal object AgentTeamProtocol {
         }
     }
     fun help(worker:Boolean,project:Boolean):String{
+        val natural=if(worker)"Doğal durumlar: Görevimi tamamladım, sonuç: … / Şimdilik bekliyorum: … / Devam edemiyorum: … / Sana bir bilgi ileteyim: … / Görevimi durduruyorum: …\n"
+            else "Doğal istekler: A1, sen …; A2, A1 bitince sen … (tek satır). A1'e şunu yaz: … / A2 bitince cevabını bana ilet. (ekip sonucu beklenir) / Ajanların durumunu bildir. / A1'in sekmesini kapat. / Tamamlanan sekmeleri kapat. / Tüm görevleri durdur. / Bütün görevler tamamlandı. Gelişmiş seçenekler için eski komutlar da geçerli.\n"
         val loop="Dış işlem takibi: FB LOOP 60 (10–3600 sn); aktif döngüde FB LOOP DONE / FB LOOP STOP / FB LOOP ASK. Bir yanıtta yalnız bir son-satır komutu."
         if(!project)return loop+"\nSonraki adımı yalnız mevcut kullanıcı görevi ve izni kapsamında uygula."
-        return loop+"\n"+if(worker){
+        return natural+loop+"\n"+if(worker){
             "Alt ajan: FB DONE sonuç; FB BLOCKED neden; FB WAIT neden; FB SIGNAL bilgi; FB STOP neden. Başka ajan açma. Kanıt olmadan DONE deme."
         }else{
             """Ana sohbet: FB OPEN [["Araştırma","görev"],["Test","görev"]] aynı projede alt sohbetleri açar; 1–3 benzersiz rol. İsteğe bağlı üçüncü öğe: {"ref":"https://github.com/owner/repo","after":["Araştırma"],"delay":0,"reason":"inherit","loop":false}. after yoksa paralel. loop:true yalnız yetkili dış işlem takibi gerektiğinde. role 1–48, task 1–500 karakter. Düz GitHub URL veya boş; reason: inherit/instant/medium/high/extra_high.
@@ -415,10 +463,13 @@ Rol adı benzersiz ve tam eşleşmeli (harf büyüklüğü/boşluk farkı önems
         }
     }
     fun compactHook(workerRole:String?,children:List<Pair<String,String>>,includeState:Boolean=true):String{
-        val who=if(workerRole!=null)"Alt ajan: "+agentRoleLabel(workerRole) else "Ana sohbet"
         val list=children.take(3).joinToString(", "){(role,state)->agentRoleLabel(role)+(if(includeState)" ("+state.take(20)+")" else "")}
-        return "Floating Browser · "+who+(if(list.isBlank())"" else " · Alt sekmeler: "+list+(if(includeState)"" else " (güncel durum: FB LIST)"))+
-            ". Komutları öğrenmek için son satıra FB HELP yaz. Yalnız mevcut yetkili görev; tek komut, kanıtsız tamamlanma yok."
+        return if(workerRole!=null){
+            "Sen "+agentRoleLabel(workerRole)+". Son satırda tek durum cümlesi kullan: Görevimi tamamladım, sonuç: … / Şimdilik bekliyorum: … / Devam edemiyorum: … / Sana bir bilgi ileteyim: … / Görevimi durduruyorum: … . Kanıtsız tamamlanma yok; başka ajan açma. Ayrıntı: FB HELP."
+        }else{
+            "Sen ana sohbettesin."+(if(list.isBlank())"" else " Ajanların: "+list+".")+
+                " Son satırda tek istek: A1, sen …; A2, sen … / A1'e şunu yaz: … / Sonuçları bekliyorum. / Tamamlanan sekmeleri kapat. Yalnız yetkili iş. Ayrıntı: FB HELP."
+        }
     }
     private fun validRef(value:String):Boolean{
         if(value.isEmpty())return true

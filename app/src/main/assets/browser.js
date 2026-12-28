@@ -214,7 +214,7 @@
      }))return reset();
      const lines=replyText(reply).trim().split(/\r?\n/);
      const text=lines.pop()?.trim()||"";
-     if(!["FB READY","[FB_TEAM:"+ticket.key+":READY:{}]"].includes(text)||!state.signature||
+     if(!["Hazırım, görevimi bekliyorum.","FB READY","[FB_TEAM:"+ticket.key+":READY:{}]"].includes(text)||!state.signature||
         lines.some(line=>/^\s*(?:FB\s|\[FB_(?:TEAM|AGENT|START|WAKE|CAP):|\x60{3})/.test(line)))return reset();
      const candidate=location.href+"|"+grant.id+"|"+state.signature+"|"+ticket.message;
      if(identityCandidate!==candidate){identityCandidate=candidate;identitySince=Date.now();return null;}

@@ -818,6 +818,8 @@ test("identity accepts prose followed by exactly one READY control line",()=>{
  f.agentResponse("Hazırım.\nFB READY");f.change("AGENT_TEAM_REPLY");
  assert.equal(f.identity(ticket),null);f.advance(5000);assert.equal(f.identity(ticket).text,"FB READY");
  f.agentResponse("FB DONE other\nFB READY");assert.equal(f.identity(ticket),null);
+ f.agentResponse("Hazırım, görevimi bekliyorum.");f.change("AGENT_TEAM_REPLY");
+ assert.equal(f.identity(ticket),null);f.advance(5000);assert.equal(f.identity(ticket).text,"Hazırım, görevimi bekliyorum.");
 });
 test("identity confirmation refuses old attempt, changed project, extra command and approval",()=>{
  const key="0123456789abcdef0123456789abcdef",source="https://chatgpt.com/g/g-p-fixture/project",dest="https://chatgpt.com/g/g-p-fixture/c/created-42";

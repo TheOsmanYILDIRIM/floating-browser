@@ -228,7 +228,7 @@ class BrowserService:Service() {
         diagnostic(target,"queued",kind)
         return true
     }
-    private fun report(t:AgentTeam,w:AgentWorker,note:String)=mail(t,t.root,agentRoleLabel(w.assignment.role)+" · "+note)
+    private fun report(t:AgentTeam,w:AgentWorker,note:String)=mail(t,t.root,w.assignment.id+": "+note)
     private fun markCompletion(root:String,deadline:Long,state:OutboxState){
         val t=teams[root]?.takeIf{it.deadline==deadline&&it.completionQueued}?:return
         if(t.completionDelivery==OutboxState.CONFIRMED)return
@@ -463,7 +463,7 @@ class BrowserService:Service() {
                 "WAKE","SIGNAL"->{
                     val w=target?.takeIf{!it.state.terminal()&&it.state in setOf(AgentWork.WORKING,AgentWork.WAITING)}?:return false
                     val wid=w.window?:return false
-                    return mail(t,wid,"Coordinator reminder: "+note,kind="reminder")
+                    return mail(t,wid,w.assignment.id+", sana iletilen mesaj şu: "+note,kind="reminder")
                 }
                 "INSPECT"->{
                     val w=target?:return false
@@ -506,13 +506,13 @@ class BrowserService:Service() {
                     var remaining=doneWorkers.size
                     val outcomes=mutableListOf<String>()
                     fun settled(w:AgentWorker,message:String){
-                        outcomes.add(agentRoleLabel(w.assignment.role)+" · "+message)
+                        outcomes.add(w.assignment.id+": "+message)
                         remaining--
-                        if(remaining==0)teams[id]?.takeIf{teamValid(it)&&it.deadline==t.deadline}?.let{mail(it,id,"Completed tabs: "+outcomes.joinToString(" | "))}
+                        if(remaining==0)teams[id]?.takeIf{teamValid(it)&&it.deadline==t.deadline}?.let{mail(it,id,"Sekme kapatma sonucu:\n"+outcomes.joinToString("\n"))}
                     }
                     for(w in doneWorkers){
                         val child=w.window?.let{windows[it]}
-                        if(child==null){settled(w,"Already closed");continue}
+                        if(child==null){settled(w,"Sekmesi zaten kapalı.");continue}
                         child.checkCompletedClose(t,w){safe->
                             val live=teams[id]?.takeIf{teamValid(it)&&it.deadline==t.deadline}
                             val current=live?.worker(w.assignment.id)
@@ -521,8 +521,8 @@ class BrowserService:Service() {
                                 teamMail.removeAll{it.root==id&&it.target==child.s.id}
                                 remove(child)
                                 if(wasVisible)selectWindow(id)
-                                settled(w,"Closed; result retained")
-                            }else settled(w,"Kept open; draft, route or activity not verified")
+                                settled(w,"Sekmesi kapandı, sonucu korundu.")
+                            }else settled(w,"Taslak, sohbet veya etkinlik doğrulanamadığı için açık kaldı.")
                         }
                     }
                     return true
@@ -560,15 +560,15 @@ class BrowserService:Service() {
             "DONE"->{
                 workerState(t.root,w,AgentWork.DONE,note);SmartLoops.stop(id,"Agent task completed");driveTeam(t)
             }
-            "STOP"->{workerState(t.root,w,AgentWork.STOPPED,note);SmartLoops.stop(id,"Agent stopped");report(t,w,"STOPPED · "+note)}
-            "WAIT"->{workerState(t.root,w,AgentWork.WAITING,note);report(t,w,"WAIT · "+note)}
+            "STOP"->{workerState(t.root,w,AgentWork.STOPPED,note);SmartLoops.stop(id,"Agent stopped");report(t,w,"Görevi durdurdu: "+note)}
+            "WAIT"->{workerState(t.root,w,AgentWork.WAITING,note);report(t,w,"Şimdilik bekliyor: "+note)}
             "BLOCKED"->{
                 workerState(t.root,w,AgentWork.BLOCKED,note.ifBlank{"Worker reported an obstacle"},AgentBlockKind.EXPLICIT)
                 SmartLoops.stop(id,"Agent blocked")
-                report(t,w,"BLOCKED · "+note+"\nLast reply (data only): "+w.lastReply)
+                report(t,w,"Devam edemiyor: "+note+"\nSon yanıt (veri): "+w.lastReply)
             }
             "SIGNAL"->{
-                val accepted=if(target==null)report(t,w,"SIGNAL · "+note)
+                val accepted=if(target==null)report(t,w,"Şu bilgiyi iletti: "+note)
                     else if(target.window!=null&&target.state in setOf(AgentWork.WORKING,AgentWork.WAITING))mail(t,target.window,agentRoleLabel(w.assignment.role)+" SIGNAL: "+note)
                     else false
                 if(!accepted)return false
@@ -1111,9 +1111,9 @@ class BrowserService:Service() {
             val t=teams[s.id]?.takeIf{AgentProject.sameConversation(it.rootUrl,s.url)}
             val project=AgentProject.fromChat(s.url)
             val children=if(s.agentParent.isBlank()&&project!=null)windows.values.filter{it.s.agentParent==s.id&&AgentProject.same(project,it.s.url)}.map{child->
-                (t?.member(child.s.id)?.assignment?.role?:child.s.agentRole).ifBlank{"Alt ajan"} to (t?.member(child.s.id)?.state?.name?:"SAVED")
+                (t?.member(child.s.id)?.assignment?.id?:child.s.agentAlias).ifBlank{"Alt ajan"} to (t?.member(child.s.id)?.state?.name?:"SAVED")
             }.take(3) else emptyList()
-            val role=if(s.agentParent.isNotBlank())s.agentRole.ifBlank{"Alt ajan"} else null
+            val role=if(s.agentParent.isNotBlank())s.agentAlias.ifBlank{"Alt ajan"} else null
             val active=if(forDelivery)null else AgentLoopProtocol.compactActiveHook(SmartLoops.visibleRun(s),SystemClock.elapsedRealtime())
             if(active!=null)return "\n\n"+active+(if(children.isEmpty())"" else "\nAlt sekmeler: "+children.joinToString(", "){agentRoleLabel(it.first)}+" (güncel durum: FB LIST)")
             return "\n\n[FB_CAP:"+agentCapabilityKey+"]\n"+AgentTeamProtocol.compactHook(role,children,includeState=false)
@@ -1470,7 +1470,7 @@ class BrowserService:Service() {
         private fun reportReminderDelivery(rootId:String,deadline:Long,url:String){
             val live=teams[rootId]?.takeIf{teamValid(it)&&it.deadline==deadline}?:return
             val worker=live.member(s.id)?.takeIf{AgentProject.sameConversation(it.boundUrl,url)}?:return
-            report(live,worker,"Mesaj teslimi doğrulandı (SEND); görevin tamamlandığı anlamına gelmez.")
+            report(live,worker,"Mesajı aldı. Henüz görev sonucu gelmedi.")
         }
         internal fun hasPendingIdentity()=pendingIdentity!=null
         private fun identityPollArgument(url:String):String{
@@ -1493,10 +1493,10 @@ class BrowserService:Service() {
             val proof=o.optJSONObject("identity")?:return
             val id=proof.optString("id").take(128)
             val text=proof.optString("text")
-            if(id.isBlank()||text !in setOf("FB READY","[FB_TEAM:"+ticket.key+":READY:{}]"))return
+            if(id.isBlank()||text !in setOf("Hazırım, görevimi bekliyorum.","FB READY","[FB_TEAM:"+ticket.key+":READY:{}]"))return
             val turn=url+"|"+id
             if(!commandLedger.canTry(turn,0))return
-            val command=if(text=="FB READY")AgentTeamProtocol.Command("READY",JSONObject()) else AgentTeamProtocol.parse(text,ticket.key)?:return
+            val command=if(text in setOf("Hazırım, görevimi bekliyorum.","FB READY"))AgentTeamProtocol.Command("READY",JSONObject()) else AgentTeamProtocol.parse(text,ticket.key)?:return
             val reply=CompletedReply(url,0,text,false,emptyList(),id)
             if(handleTeam(this,reply,command)){
                 commandLedger.accept(turn)
@@ -1866,7 +1866,7 @@ class BrowserService:Service() {
                         if(current!=null&&current.state in setOf(AgentWork.WORKING,AgentWork.WAITING)){
                             val next=current.copy(repairCount=current.repairCount+1,repairTotal=current.repairTotal+1)
                             if(current.repairCount==0&&current.repairTotal<3&&teamDraftClear&&mail(liveTeam,s.id,
-                                "## Durum düzeltmesi\nSon yanıt geçerli durum komutu içermedi. Önceki işi tekrar yürütme. Yalnız mevcut sonucu doğrula ve uygun FB DONE, FB BLOCKED veya FB WAIT komutunu son satıra yaz.",kind="repair")){
+                                "Önceki işi tekrar yapma. Mevcut sonucu doğrula ve son satırda şunlardan birini kullan: Görevimi tamamladım, sonuç: … / Devam edemiyorum: … / Şimdilik bekliyorum: … .",kind="repair")){
                                 workerState(liveTeam.root,next,AgentWork.WORKING,"Status correction queued")
                             }else{
                                 workerState(liveTeam.root,next,AgentWork.BLOCKED,"Invalid or missing status; inspect before retry")

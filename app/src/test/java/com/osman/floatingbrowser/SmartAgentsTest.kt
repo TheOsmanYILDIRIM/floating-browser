@@ -274,9 +274,9 @@ class SmartAgentsTest {
         assertEquals(listOf("A3"),t.ready(21000).map{it.assignment.id})
         assertTrue(t.ready(t.deadline).isEmpty())
         val message=t.beginMessage(t.worker("A3")!!)
-        assertTrue(message.contains("Code · commit abc"))
-        assertTrue(message.contains("Research · tests passed"))
-        assertFalse(t.beginMessage(t.worker("A1")!!).contains("Prerequisite results"))
+        assertTrue(message.contains("A1: commit abc"))
+        assertTrue(message.contains("A2: tests passed"))
+        assertFalse(t.beginMessage(t.worker("A1")!!).contains("Diğer ajanların sonuçları"))
         assertNull(t.completionMessage())
         assertTrue(t.replace(t.worker("A2")!!.copy(state=AgentWork.STOPPED)).ready(21000).isEmpty())
     }
@@ -301,16 +301,16 @@ class SmartAgentsTest {
         assertEquals(listOf("A3"),t.ready().map{it.assignment.id})
         t=t.replace(t.worker("A3")!!.copy(state=AgentWork.DONE,note="review passed"))
         val result=t.completionMessage()!!
-        assertTrue(result.startsWith("Team completed"))
-        assertTrue(result.contains("Code · DONE · commit abc"))
-        assertTrue(result.contains("Research · DONE · tests passed"))
-        assertTrue(result.contains("Review · DONE · review passed"))
+        assertTrue(result.startsWith("Bütün görevler tamamlandı."))
+        assertTrue(result.contains("A1 işini tamamladı: commit abc"))
+        assertTrue(result.contains("A2 işini tamamladı: tests passed"))
+        assertTrue(result.contains("A3 işini tamamladı: review passed"))
         // A full mailbox must not mark the result queued; a later tick can retry.
         assertEquals(result,t.completionMessage())
         assertNull(t.copy(completionQueued=true).completionMessage())
         assertNull(t.copy(closed=true).completionMessage())
         val stopped=t.replace(t.worker("A2")!!.copy(state=AgentWork.STOPPED,note="Stopped"))
-        assertTrue(stopped.completionMessage()!!.contains("not all tasks succeeded"))
+        assertTrue(stopped.completionMessage()!!.contains("bütün görevler başarıyla tamamlanmadı"))
         assertNull(t.replace(t.worker("A2")!!.copy(state=AgentWork.BLOCKED)).completionMessage())
     }
     @Test fun coordinatorPromptTeachesActualSubtabCreationWithValidPlan(){
@@ -344,10 +344,34 @@ class SmartAgentsTest {
         assertEquals("HELP",AgentTeamProtocol.parseCompact("FB HELP",emptyList(),false)!!.op)
         val hook=AgentTeamProtocol.compactHook(null,listOf("Code" to "WORKING"))
         assertTrue(hook.contains("FB HELP")&&hook.contains("Code"))
-        assertFalse(hook.contains("FB OPEN")||hook.contains("A1"))
+        assertFalse(hook.contains("FB OPEN"));assertTrue(hook.contains("A1"))
         assertTrue(hook.length*5<AgentTeamProtocol.prompt(key).length)
     }
 
+    @Test fun naturalTeamCommandsKeepExistingPlanAndScope(){
+        val plan=AgentTeamProtocol.parseCompact("A1, sen kodu incele; A2, A1 bitince sen doğrula",emptyList(),false)!!
+        val assignments=AgentTeamProtocol.plan(plan)!!
+        assertEquals(listOf("A1","A2"),assignments.map{it.role})
+        assertEquals(setOf("A1"),assignments[1].after)
+        val workers=assignments.map{AgentWorker(it)}
+        val send=AgentTeamProtocol.parseCompact("A2'ye şunu yaz: Sonucu kontrol et.",workers,false)!!
+        assertEquals("WAKE",send.op)
+        assertEquals("A2",AgentTeamProtocol.target(send))
+        assertEquals("Sonucu kontrol et.",AgentTeamProtocol.note(send))
+        assertEquals("WAIT",AgentTeamProtocol.parseCompact("A2 bitince cevabını bana ilet.",workers,false)!!.op)
+        assertEquals("CLOSE",AgentTeamProtocol.parseCompact("A1'in sekmesini kapat.",workers,false)!!.op)
+        assertEquals("DONE",AgentTeamProtocol.parseCompact("Görevimi tamamladım, sonuç: kanıt",workers,true)!!.op)
+        assertEquals("WAIT",AgentTeamProtocol.parseCompact("Şimdilik bekliyorum: dış sonuç",workers,true)!!.op)
+        assertNull(AgentTeamProtocol.parseCompact("A3'e şunu yaz: x",workers,false))
+        assertNull(AgentTeamProtocol.parseCompact("A1, sen x",workers,true))
+        assertNull(AgentTeamProtocol.parseCompact("A2, sen x",emptyList(),false))
+        assertNull(AgentTeamProtocol.parseCompact("A1, A2 bitince sen x; A2, A1 bitince sen y",emptyList(),false))
+        assertNull(AgentTeamProtocol.parseCompact("~~~\nA1, sen x",workers,false))
+        assertNull(AgentTeamProtocol.parseCompact("A1, sen x\nA1'e şunu yaz: y",workers,false))
+        assertNull(AgentTeamProtocol.parseCompact("FB WAIT\nA1'e şunu yaz: y",workers,false))
+        assertNull(AgentTeamProtocol.parseCompact("A1'e şunu yaz: x",workers,true))
+        assertNull(AgentTeamProtocol.parseCompact("Görevimi tamamladım, sonuç: kanıt",workers,false))
+    }
     @Test fun wakeStateRequiresConfirmedDelivery(){
         assertEquals(AgentWork.WAITING,confirmedWakeState(AgentWork.WAITING,false))
         assertEquals(AgentWork.WORKING,confirmedWakeState(AgentWork.WAITING,true))
@@ -466,7 +490,7 @@ class SmartAgentsTest {
         val assignment=AgentAssignment("A1","Test","Verify source","https://github.com/example/project",emptySet())
         val message=agentIdentityMessage(key,assignment,"unique-attempt")
         assertTrue(message.contains("[FB_CAP:"+key+"]"))
-        assertTrue(message.endsWith("FB READY"))
+        assertTrue(message.endsWith("Hazırım, görevimi bekliyorum."))
         assertFalse(message.contains(assignment.task))
         assertFalse(message.contains(assignment.ref))
         assertTrue(message.length<400)
