@@ -98,13 +98,13 @@ internal fun agentVisualStage(phase:Phase,work:AgentWork?=null,groupWork:AgentWo
 internal fun confirmedWakeState(state:AgentWork,confirmed:Boolean)=
     if(confirmed&&state==AgentWork.WAITING)AgentWork.WORKING else state
 internal data class AgentWorker(val assignment:AgentAssignment,val window:String?=null,val state:AgentWork=AgentWork.QUEUED,
-    val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true,val log:List<String> = emptyList(),val fresh:Boolean=false,val bootRetries:Int=0,val boundUrl:String="",val repairCount:Int=0,val lastReply:String="",val reasoningNotice:Boolean=false,val ownedUrl:String="",val blockKind:AgentBlockKind=AgentBlockKind.NONE)
+    val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true,val log:List<String> = emptyList(),val fresh:Boolean=false,val bootRetries:Int=0,val boundUrl:String="",val repairCount:Int=0,val lastReply:String="",val reasoningNotice:Boolean=false,val ownedUrl:String="",val blockKind:AgentBlockKind=AgentBlockKind.NONE,val repairTotal:Int=0)
 internal fun AgentWorker.lateDoneAllowed(url:String)=state==AgentWork.BLOCKED&&blockKind==AgentBlockKind.TRANSIENT&&
     boundUrl.isNotBlank()&&AgentProject.sameConversation(boundUrl,url)
 internal fun reduceWorkerState(w:AgentWorker,state:AgentWork,note:String,now:Long,block:AgentBlockKind=AgentBlockKind.USER_OR_PLATFORM)=
     w.copy(state=state,note=note.take(500),since=now,blockKind=if(state==AgentWork.BLOCKED)block else AgentBlockKind.NONE)
 internal fun blockedDependency(team:AgentTeam,w:AgentWorker)=w.assignment.after.mapNotNull{team.worker(it)}.firstOrNull{it.state==AgentWork.BLOCKED}
-internal data class AgentTeam(val root:String,val rootUrl:String,val project:String,val deadline:Long,val workers:List<AgentWorker>,val closed:Boolean=false,val completionQueued:Boolean=false,val startedAt:Long=0L){
+internal data class AgentTeam(val root:String,val rootUrl:String,val project:String,val deadline:Long,val workers:List<AgentWorker>,val closed:Boolean=false,val completionQueued:Boolean=false,val startedAt:Long=0L,val completionDelivery:OutboxState?=null){
     fun worker(id:String)=workers.firstOrNull{it.assignment.id==id}
     fun member(window:String)=workers.firstOrNull{it.window==window}
     fun replace(worker:AgentWorker)=copy(workers=workers.map{if(it.assignment.id==worker.assignment.id)worker else it})
@@ -308,7 +308,7 @@ internal fun agentIdentityMessage(key:String,a:AgentAssignment,attempt:String):S
 internal data class AgentIdentityTicket(val source:String,val project:String,val key:String,val message:String,val deadline:Long,val attemptId:String=""){
     fun accepts(url:String,now:Long)=now<deadline&&AgentProject.fromChat(url)==project&&(NativeChatInput.destination(source,url)||AgentProject.sameConversation(source,url))
 }
-internal data class AgentDeliveryTicket(val source:String,val project:String,val key:String,val header:String,val deadline:Long,val help:Boolean=false,val reminder:Boolean=false){
+internal data class AgentDeliveryTicket(val source:String,val project:String,val key:String,val header:String,val deadline:Long,val help:Boolean=false,val reminder:Boolean=false,val completion:Boolean=false){
     val attemptId get()=header.substringAfterLast(' ')
     fun accepts(url:String,now:Long)=now<deadline&&(if(help)source==url&&NativeChatInput.allowed(url) else AgentProject.sameConversation(source,url)&&AgentProject.fromChat(url)==project)
 }

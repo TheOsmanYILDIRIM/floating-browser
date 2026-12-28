@@ -44,3 +44,29 @@ internal class AgentOutbox(private val limit:Int=256,private val changed:()->Uni
 internal fun releaseUncertainOnFreshTurn(entry:OutboxAttempt?,url:String,userId:String,fresh:Boolean)=
     entry!=null&&entry.state==OutboxState.UNCERTAIN&&fresh&&userId.isNotBlank()&&
         userId!=entry.sourceTurn&&(entry.route==url||AgentProject.sameConversation(entry.route,url))
+
+/** One accepted command per granted user turn; a rejected revision has no
+ * command effect and can be corrected by a newer observed reply revision. */
+internal class AgentCommandLedger(private val limit:Int=10000){
+    private val accepted=mutableSetOf<String>()
+    private val rejected=mutableMapOf<String,Int>()
+    fun accepted(turn:String)=turn in accepted
+    fun full()=accepted.size+rejected.size>=limit
+    fun canTry(turn:String,revision:Int)=turn !in accepted&&
+        (turn in rejected||!full())&&revision>(rejected[turn]?:Int.MIN_VALUE)
+    fun accept(turn:String){if(turn !in accepted&&(turn in rejected||!full())){rejected.remove(turn);accepted.add(turn)}}
+    fun reject(turn:String,revision:Int){if(canTry(turn,revision))rejected[turn]=revision}
+    fun clear(){accepted.clear();rejected.clear()}
+}
+internal fun teamBudgetAllows(count:Int,completion:Boolean)=count<(if(completion)30 else 28)
+internal fun teamQueueAllows(count:Int,completion:Boolean)=count<(if(completion)32 else 30)
+internal fun commandDecisionLabel(code:String):String{
+    val accepted=setOf("PLAN","READY","WAKE","SIGNAL","WAIT","DONE","STOP","BLOCKED","INSPECT","RECOVER","HANDOFF","CLOSE","REASON","RENAME","HELP")
+    val status=when{
+        code=="started"||code.startsWith("team:")&&code.substringAfter(':') in accepted->"ACCEPTED"
+        code in setOf("team:delivery-proof-pending","team:loop-send-pending")->"RETRY"
+        code in setOf("loop:continuation","no-start-command")->"INFO"
+        else->"REJECTED"
+    }
+    return status+":"+code
+}

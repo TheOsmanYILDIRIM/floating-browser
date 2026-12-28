@@ -16,8 +16,9 @@ internal fun diagnosticCode(value:String):String {
         (value.matches(Regex("[A-Z0-9_-]+(?:->[A-Z0-9_-]+)?"))||
          value.matches(Regex("-?[0-9]+"))||
          value.matches(Regex("(team|grant|scan):[A-Za-z0-9_:-]+"))||
+         value.matches(Regex("(ACCEPTED|RETRY|REJECTED|INFO):[A-Za-z0-9_:-]+"))||
          value.matches(Regex("(prepare|commit|confirm): [A-Z_]+"))||
-         value in setOf("prepare","confirmed","uncertain","failed_before_confirmation","not_confirmed","team_or_budget","target_unavailable","full","assignment","repair","reminder","event","crash","killed","started","no-start-command","already-consumed","truncated","no-user-id","turn-limit","blocked:chat-or-run","reply-not-readable","prepare: starting","commit: sending","delivery: confirmed","identity: confirmed","standalone receipt: confirmed")))value else "OTHER"
+         value in setOf("prepare","confirmed","uncertain","failed_before_confirmation","not_confirmed","team_or_budget","target_unavailable","full","assignment","repair","reminder","event","completion","fresh_user_turn","explicit_recovery","receipt_expired_no_retry","time_limit_partial","stopped","crash","killed","started","no-start-command","already-consumed","truncated","no-user-id","turn-limit","blocked:chat-or-run","reply-not-readable","prepare: starting","commit: sending","delivery: confirmed","identity: confirmed","standalone receipt: confirmed")))value else "OTHER"
 }
 internal fun diagnosticRoute(url:String):String{
     if(url.isBlank())return "none"

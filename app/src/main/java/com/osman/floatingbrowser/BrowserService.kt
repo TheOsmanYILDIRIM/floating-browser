@@ -180,21 +180,35 @@ class BrowserService:Service() {
     }
     private fun cleanTeamText(text:String)=text.replace(Regex("\\[FB_(?:CAP|START|AGENT|WAKE|TEAM):[^\\n]*|(?m)^FB [^\\n]*"),"[control omitted]").take(2400)
     private fun mail(t:AgentTeam,target:String,text:String,kind:String="event"):Boolean{
-        if(!teamValid(t)||(teamCounts[t.root]?:0)>=30){diagnostic(target,"queue_rejected","team_or_budget");return false}
+        val completion=kind=="completion"
+        if(!teamValid(t)||!teamBudgetAllows(teamCounts[t.root]?:0,completion)){diagnostic(target,"queue_rejected","team_or_budget");return false}
         if(target!=t.root&&t.member(target)?.state?.terminal()!=false){diagnostic(target,"queue_rejected","target_unavailable");return false}
         val item=TeamMail(t.root,target,cleanTeamText(text),kind=kind)
         if(item in teamMail)return true
-        if(teamMail.count{it.root==t.root}>=32){diagnostic(target,"queue_rejected","full");return false}
+        if(!teamQueueAllows(teamMail.count{it.root==t.root},completion)){diagnostic(target,"queue_rejected","full");return false}
         if(kind=="assignment")teamMail.add(0,item) else teamMail.add(item)
         diagnostic(target,"queued",kind)
         return true
     }
     private fun report(t:AgentTeam,w:AgentWorker,note:String)=mail(t,t.root,agentRoleLabel(w.assignment.role)+" · "+note)
+    private fun markCompletion(root:String,deadline:Long,state:OutboxState){
+        val t=teams[root]?.takeIf{it.deadline==deadline&&it.completionQueued}?:return
+        if(t.completionDelivery==OutboxState.CONFIRMED)return
+        // No retry of an uncertain completion. Only late exact proof can confirm it.
+        if(t.completionDelivery==OutboxState.UNCERTAIN&&state!=OutboxState.CONFIRMED)return
+        teams[root]=t.copy(completionDelivery=state)
+        diagnostic(root,"completion_delivery",state.name)
+    }
     private fun stopTeam(root:String,reason:String="Stopped"){
         val t=teams[root]?:return
         if(t.closed)return
         teamMail.removeAll{it.root==root}
-        teams[root]=t.copy(closed=true,workers=t.workers.map{w->
+        val completion=when(t.completionDelivery){
+            OutboxState.PENDING->OutboxState.DROPPED
+            OutboxState.SENT->OutboxState.UNCERTAIN
+            else->t.completionDelivery
+        }
+        teams[root]=t.copy(closed=true,completionDelivery=completion,workers=t.workers.map{w->
             w.window?.let{SmartLoops.stop(it,"Agent team ended")}
             if(w.state.terminal())w else reduceWorkerState(w,AgentWork.STOPPED,
                 reason+" · "+w.note.take(200)+" · "+w.checkpoint.take(150),SystemClock.elapsedRealtime())
@@ -254,8 +268,8 @@ class BrowserService:Service() {
         // If the bounded mailbox is temporarily full, try again on a later root tick.
         val settled=teams[t.root]?:return
         val result=settled.completionMessage()
-        if(result!=null&&mail(settled,settled.root,result)){
-            teams[settled.root]=settled.copy(completionQueued=true)
+        if(result!=null&&mail(settled,settled.root,result,kind="completion")){
+            teams[settled.root]=settled.copy(completionQueued=true,completionDelivery=OutboxState.PENDING)
         }
     }
     // Only the coordinator's exact current project may request this local inventory.
@@ -285,6 +299,7 @@ class BrowserService:Service() {
         return liveTabCapacity().summary(id)+"; other project/site tabs: "+(windows.size-related.size)+
             "; team: "+(if(t==null)"NONE" else if(teamValid(t))"ACTIVE" else if(!teamRetired(t))"SUSPENDED" else "INACTIVE")+
             "\n"+lines.joinToString("\n")+(if(related.size>16)"\nAdditional project tabs: "+(related.size-16) else "")+
+            "\nCompletion delivery: "+(t?.completionDelivery?.name?:"NONE")+
             "\nWorkers: "+workers.ifBlank{"none"}
     }
     private fun coordinatorReceipt(window:BrowserWindow,reply:CompletedReply,message:String){
@@ -611,16 +626,25 @@ class BrowserService:Service() {
         if(id==live.root)window.observeAgentRoot(live,currentUrl,online&&configured&&composerReady&&draftClear)
         if(!online||!configured||!window.agentTabReady(live,currentUrl)||!window.teamCanSend()||!teamRouteAllowsSend(live,id,currentUrl,false))return
         if(w!=null&&!window.prepareTeamReasoning(live,w,currentUrl,draftClear))return
-        val item=teamMail.firstOrNull{it.root==live.root&&it.target==id}?:return
+        val waiting=teamMail.filter{it.root==live.root&&it.target==id}
+        val item=waiting.firstOrNull{it.kind=="completion"}?:waiting.firstOrNull()?:return
+        val completion=item.kind=="completion"
+        if(!teamBudgetAllows(teamCounts[live.root]?:0,completion)){
+            teamMail.remove(item)
+            diagnostic(id,"queue_rejected","team_or_budget")
+            if(completion)markCompletion(live.root,live.deadline,OutboxState.DROPPED)
+            if(w!=null&&!w.state.terminal())workerState(live.root,w,AgentWork.BLOCKED,"Team message budget reached; result retained")
+            SmartLoops.agentDiagnostics[id]="REJECTED:team:budget-reserved"
+            return
+        }
         if(item.kind=="repair"&&!draftClear){
             teamMail.remove(item)
             if(w!=null){workerState(live.root,w,AgentWork.BLOCKED,"Draft present; status correction paused");report(live,w,"Draft present; status correction paused\nLast reply (data only): "+w.lastReply)}
             return
         }
-        if((teamCounts[live.root]?:0)>=30){stopTeam(live.root);return}
         teamMail.remove(item);teamCounts[live.root]=(teamCounts[live.root]?:0)+1
         diagnostic(id,"dequeued",item.kind)
-        window.sendTeam(item.text,live.root,reminder=item.kind=="reminder"){error->
+        window.sendTeam(item.text,live.root,reminder=item.kind=="reminder",completion=completion){error->
             diagnostic(id,"delivery_result",if(error.isBlank())"confirmed" else if(window.teamUncertain())"uncertain" else "failed_before_confirmation")
             if(error.isNotBlank()){
                 val active=teams[live.root]?.takeIf{teamValid(it)&&it.deadline==live.deadline}
@@ -628,11 +652,16 @@ class BrowserService:Service() {
                 if(active!=null&&window.teamUncertain()&&window.hasPendingDelivery()){
                     // Already clicked: reconcile the actual user turn, not another send.
                     SmartLoops.agentDiagnostics[id]="team: awaiting delivery receipt"
-                }else if(active!=null&&teamMayRetry(window.teamUncertain(),item.retries)&&teamMail.count{it.root==live.root}<32&&
+                }else if(active!=null&&teamMayRetry(window.teamUncertain(),item.retries)&&
+                    teamQueueAllows(teamMail.count{it.root==live.root},completion)&&teamBudgetAllows(teamCounts[live.root]?:0,completion)&&
                     (id==active.root||current?.state?.terminal()==false)){
                     teamMail.add(0,item.copy(retries=item.retries+1))
+                    if(completion)markCompletion(live.root,live.deadline,OutboxState.PENDING)
                 }else if(current!=null&&!current.state.terminal()){workerState(live.root,current,AgentWork.BLOCKED,error);report(live,current,error)}
-                else SmartLoops.agentDiagnostics[id]="team-send: "+error.take(100)
+                else{
+                    if(completion)markCompletion(live.root,live.deadline,if(window.teamUncertain())OutboxState.UNCERTAIN else OutboxState.DROPPED)
+                    SmartLoops.agentDiagnostics[id]="team-send: "+error.take(100)
+                }
             }
         }
     }
@@ -1034,7 +1063,7 @@ class BrowserService:Service() {
         internal fun dockTask():LoopRun?=SmartLoops.visibleRun(s)?.takeIf{dockLoopVisible(it.status,it.token,dockSeenTerminal)}
         private fun resetDockRead(){dockReplyRevision=0;dockReadRevision=0;dockSeenTerminal=""}
         private var agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
-        private val consumedAgentTurns=mutableSetOf<String>()
+        private val commandLedger=AgentCommandLedger()
         private fun agentCommandKey()=if(SmartLoops.agentEnabled)AgentLoopProtocol.commandKey(agentCapabilityKey,SmartLoops.visibleRun(s),SystemClock.elapsedRealtime()) else ""
         private fun agentSuffix(forDelivery:Boolean=false):String{
             if(!SmartLoops.agentEnabled)return ""
@@ -1388,6 +1417,7 @@ class BrowserService:Service() {
             SmartLoops.agentDiagnostics[s.id]="team:delivery-confirmed"
             diagnostic(s.id,"delivery_proof","confirmed")
             confirmWorkerWake(team.root,team.deadline,url)
+            if(ticket.completion)markCompletion(team.root,team.deadline,OutboxState.CONFIRMED)
             if(ticket.reminder)reportReminderDelivery(team.root,team.deadline,url)
         }
         private fun confirmWorkerWake(rootId:String,deadline:Long,url:String){
@@ -1424,11 +1454,11 @@ class BrowserService:Service() {
             val text=proof.optString("text")
             if(id.isBlank()||text !in setOf("FB READY","[FB_TEAM:"+ticket.key+":READY:{}]"))return
             val turn=url+"|"+id
-            if(turn in consumedAgentTurns||consumedAgentTurns.size>=10000)return
+            if(!commandLedger.canTry(turn,0))return
             val command=if(text=="FB READY")AgentTeamProtocol.Command("READY",JSONObject()) else AgentTeamProtocol.parse(text,ticket.key)?:return
             val reply=CompletedReply(url,0,text,false,emptyList(),id)
             if(handleTeam(this,reply,command)){
-                consumedAgentTurns.add(turn)
+                commandLedger.accept(turn)
                 pendingIdentity=null;confirmAttempt(ticket.attemptId)
                 teamSendDiagnostic="identity: confirmed"
                 SmartLoops.agentDiagnostics[s.id]="team:READY"
@@ -1498,7 +1528,7 @@ class BrowserService:Service() {
                 done((if(kind=="SCREEN")"Page text (not image): " else "")+value.take(2000)+" · "+status)
             }
         }
-        internal fun sendTeam(text:String,rootId:String,identity:AgentAssignment?=null,reminder:Boolean=false,done:(String)->Unit){
+        internal fun sendTeam(text:String,rootId:String,identity:AgentAssignment?=null,reminder:Boolean=false,completion:Boolean=false,done:(String)->Unit){
             val t=teams[rootId]
             val url=web.url.orEmpty()
             if(t==null||!teamValid(t)||teamOf(s.id)?.root!=rootId||!teamRouteAllowsSend(t,s.id,url,identity!=null)||!agentTabReady(t,url)||!teamCanSend()){done("Agent tab not ready");return}
@@ -1511,7 +1541,7 @@ class BrowserService:Service() {
             val message=if(identity!=null)agentIdentityMessage(agentCapabilityKey,identity,attemptId) else header+"\n"+cap+"\n"+text.take(2400)+"\n\n"+context
             if(header!=null){
                 lastTeamDeliveryHeader=header
-                pendingDelivery=AgentDeliveryTicket(url,t.project,agentCapabilityKey,header,SystemClock.elapsedRealtime()+120000L,reminder=reminder)
+                pendingDelivery=AgentDeliveryTicket(url,t.project,agentCapabilityKey,header,SystemClock.elapsedRealtime()+120000L,reminder=reminder,completion=completion)
                 deliveryInFlight=true
             }
             if(identity!=null){
@@ -1523,7 +1553,7 @@ class BrowserService:Service() {
                 current!=null&&teamValid(current)&&current.deadline==t.deadline&&
                     teamRouteAllowsSend(current,s.id,web.url.orEmpty(),identity!=null)&&web.url==url&&teamOnline&&!rendererUnresponsive&&teamPageFault.isBlank()&&s.phase !in setOf(Phase.ACTION,Phase.ERROR)&&
                     current.member(s.id)?.state!=AgentWork.BLOCKED&&!Picker.active&&MediaPermissionFlow.current==null
-            },evidence={sendAttemptEvidence(attemptId,it)},replaceAgentDraft=replaceAgentDraft,deliveryHeader=header,outboxId=attemptId){error->
+            },evidence={sendAttemptEvidence(attemptId,it)},replaceAgentDraft=replaceAgentDraft,deliveryHeader=header,outboxId=attemptId,onAttemptState={state->if(completion)markCompletion(t.root,t.deadline,state)}){error->
                 if(header!=null){
                     deliveryInFlight=false
                     if(error.isEmpty()||!teamSendUncertain)pendingDelivery=null
@@ -1592,7 +1622,7 @@ class BrowserService:Service() {
             // Old grants must not become valid again when re-enabled.
             agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
             helpHeader="";helpKey="";helpUrl="";helpTeamDeadline=0L
-            consumedAgentTurns.clear()
+            commandLedger.clear()
             if(!SmartLoops.agentEnabled)teamOf(s.id)?.let{stopTeam(it.root)}
             syncPromptHook(true)
         }
@@ -1709,8 +1739,8 @@ class BrowserService:Service() {
                     val loopTeamGrant=liveTeam!=null&&teamCommand!=null&&teamCommand.op !in setOf("PLAN","DELETE","READY","HELP")&&
                         liveTeam.allows(s.id,url,teamCommand)&&loopTeamWakeProof(loop,SystemClock.elapsedRealtime(),grantKey,reply,wakeStep)
                     val shortAuthorized=completedReplyFreshGrant||helpGrant||deliveredGrant||loopTeamGrant
-                    val verifiedWorker=worker!=null&&teamStatusRepairAllowed(worker,lastTeamDeliveryHeader,observedHeader,url,grant,turnKey in consumedAgentTurns,pendingDelivery!=null)&&
-                        reply.userMessageId.isNotBlank()&&consumedAgentTurns.size<10000&&!SmartLoops.active(s.id)&&teamOnline&&teamFault().isBlank()
+                    val verifiedWorker=worker!=null&&teamStatusRepairAllowed(worker,lastTeamDeliveryHeader,observedHeader,url,grant,!commandLedger.canTry(turnKey,revision),pendingDelivery!=null)&&
+                        reply.userMessageId.isNotBlank()&&!commandLedger.full()&&!SmartLoops.active(s.id)&&teamOnline&&teamFault().isBlank()
                     if(verifiedWorker&&worker!=null&&liveTeam!=null)updateWorker(liveTeam.root,worker.copy(lastReply=teamReplyCheckpoint(tail)))
                     val diagnostic=when{
                         loopOwnsReply&&teamCommand==null->"loop:continuation"
@@ -1725,14 +1755,17 @@ class BrowserService:Service() {
                             else if(teamCommand.op=="READY")"team:identity-proof-required"
                             else if(shortCommand!=null&&!shortAuthorized)"team:short-grant-missing"
                             else if(shortCommand?.op=="DELETE"&&!completedReplyFreshGrant)"team:delete-needs-fresh-user"
-                            else if(turnKey in consumedAgentTurns||consumedAgentTurns.size>=10000)"team:already-consumed"
+                            else if(!commandLedger.canTry(turnKey,revision))"team:already-consumed"
                             else if(loop?.pending==true){readRevision=-1;"team:loop-send-pending"}
                             else if(loopOwnsReply&&loop!=null&&
                                 (loop.status==LoopStatus.PAUSED&&!loop.protocolPaused()&&!completedReplyFreshGrant||
                                  !shortAuthorized||teamCommand.op=="PLAN"&&!completedReplyFreshGrant))"team:loop-user-or-proof-required"
                             else{
-                                consumedAgentTurns.add(turnKey)
-                                if(teamCommand.op=="HELP"){
+                                if(teamCommand.op=="DELETE"){
+                                    commandLedger.reject(turnKey,revision)
+                                    coordinatorReceipt(this,reply,"Permanent deletion disabled. Use FB CLOSE to retain the conversation.")
+                                    "team:delete-disabled"
+                                }else if(teamCommand.op=="HELP"){
                                     val workerHelp=liveTeam?.member(s.id)!=null
                                     val message=AgentTeamProtocol.help(workerHelp,AgentProject.fromChat(url)!=null)
                                     val delivered=when{
@@ -1745,42 +1778,50 @@ class BrowserService:Service() {
                                         completedReplyFreshGrant->sendStandaloneTeamReceipt(reply,message,help=true)
                                         else->false
                                     }
-                                    if(delivered)"team:HELP" else "team:help-refused"
+                                    if(delivered){commandLedger.accept(turnKey);"team:HELP"}
+                                    else{commandLedger.reject(turnKey,revision);"team:help-refused"}
                                 }else if(handleTeam(this,reply,teamCommand)){
+                                    commandLedger.accept(turnKey)
+                                    if(liveTeam!=null&&worker!=null&&teamCommand.op in setOf("DONE","WAIT","SIGNAL","BLOCKED","STOP")){
+                                        teams[liveTeam.root]?.member(s.id)?.let{updateWorker(liveTeam.root,it.copy(repairCount=0))}
+                                    }
                                     // One verified final team command owns this reply. Retire
                                     // the old scheduled wake, never send both effects.
                                     if(loopOwnsReply)SmartLoops.stop(s.id,"Team command accepted")
                                     "team:"+teamCommand.op
                                 }else{
+                                    commandLedger.reject(turnKey,revision)
                                     coordinatorRejection(this,reply,teamCommand)
                                     "team:rejected"
                                 }
                             }
                         }
-                        teamCommand==null&&shortAuthorized&&s.agentParent.isBlank()&&compactControlLine(reply.text)?.startsWith("FB SEND ")==true&&turnKey !in consumedAgentTurns&&consumedAgentTurns.size<10000->{
-                            consumedAgentTurns.add(turnKey)
+                        teamCommand==null&&shortAuthorized&&s.agentParent.isBlank()&&compactControlLine(reply.text)?.startsWith("FB SEND ")==true&&commandLedger.canTry(turnKey,revision)->{
+                            commandLedger.reject(turnKey,revision)
                             coordinatorReceipt(this,reply,"SEND rejected: rol bulunamadı, birden fazla eşleşme var veya komut biçimi geçersiz. FB LIST ile güncel rolleri kontrol et.")
                             "team:send-target-not-resolved"
                         }
                         loopOwnsReply->"loop:continuation"
                         command==null->"no-start-command"
                         liveTeam!=null&&!completedReplyFreshGrant&&worker?.assignment?.allowLoop!=true->"team:loop-opt-in-required"
-                        consumedAgentTurns.size>=10000->"turn-limit"
-                        (url+"|"+reply.userMessageId) in consumedAgentTurns->"already-consumed"
+                        commandLedger.full()->"turn-limit"
+                        !commandLedger.canTry(turnKey,revision)->"already-consumed"
                         shortAuthorized&&teamFault().isBlank()&&SmartLoops.startFromReply(s,reply,grantKey)->{
-                            consumedAgentTurns.add(url+"|"+reply.userMessageId)
+                            commandLedger.accept(turnKey)
                             Toast.makeText(this@BrowserService,tr("Smart Loop başladı · "+command.seconds+" sn","Smart Loop started · "+command.seconds+" s"),Toast.LENGTH_SHORT).show()
                             "started"
                         }
                         else->"blocked:chat-or-run"
                     }
                     if(helpGrant&&diagnostic!="team:delivery-proof-pending")helpHeader=""
-                    if(verifiedWorker&&liveTeam!=null&&diagnostic in setOf("no-start-command","team:rejected","team:identity-proof-required","truncated","blocked:chat-or-run")){
-                        consumedAgentTurns.add(turnKey)
+                    if(verifiedWorker&&liveTeam!=null&&diagnostic in setOf("no-start-command","team:rejected","team:identity-proof-required","truncated","blocked:chat-or-run","team:loop-opt-in-required")){
+                        // A correction is a side effect; at most one per granted
+                        // turn. Accepted actions are never replayed on regenerate.
+                        commandLedger.accept(turnKey)
                         val current=teams[liveTeam.root]?.member(s.id)
                         if(current!=null&&current.state in setOf(AgentWork.WORKING,AgentWork.WAITING)){
-                            val next=current.copy(repairCount=current.repairCount+1)
-                            if(current.repairCount==0&&teamDraftClear&&mail(liveTeam,s.id,
+                            val next=current.copy(repairCount=current.repairCount+1,repairTotal=current.repairTotal+1)
+                            if(current.repairCount==0&&current.repairTotal<3&&teamDraftClear&&mail(liveTeam,s.id,
                                 "## Durum düzeltmesi\nSon yanıt geçerli durum komutu içermedi. Önceki işi tekrar yürütme. Yalnız mevcut sonucu doğrula ve uygun FB DONE, FB BLOCKED veya FB WAIT komutunu son satıra yaz.",kind="repair")){
                                 workerState(liveTeam.root,next,AgentWork.WORKING,"Status correction queued")
                             }else{
@@ -1789,9 +1830,13 @@ class BrowserService:Service() {
                             }
                         }
                     }
-                    SmartLoops.agentDiagnostics[s.id]=diagnostic
+                    val decision=commandDecisionLabel(diagnostic)
+                    SmartLoops.agentDiagnostics[s.id]=decision
                     this@BrowserService.diagnostic(s.id,"command",teamCommand?.op?:if(command!=null)"LOOP" else "NONE")
-                    this@BrowserService.diagnostic(s.id,"decision",diagnostic)
+                    this@BrowserService.diagnostic(s.id,"decision",decision)
+                    if(completedReplyFreshGrant&&teamCommand!=null&&decision.startsWith("REJECTED:")&&diagnostic !in setOf("team:rejected","team:already-consumed","team:delete-disabled")){
+                        Toast.makeText(this@BrowserService,"Smart Agents: "+decision,Toast.LENGTH_SHORT).show()
+                    }
                     android.util.Log.i("FloatingSmartLoop","reply revision="+revision+" result="+diagnostic)
                 }
                 if(SmartLoops.watchesReply(s.id))tickLoop(revision,url)
@@ -1849,7 +1894,7 @@ class BrowserService:Service() {
             if(prepared.length>4000){done(tr("Hook ile mesaj çok uzun; normal yazma alanını kullan.","Message with hook too long; use the normal composer."));return}
             sendPreparedMessage(reply.url,prepared,reply.revision,loopGuard,done=done)
         }
-        private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,evidence:((Boolean)->Unit)?=null,replaceAgentDraft:Boolean=false,deliveryHeader:String?=null,receiptRevision:Int?=null,helpReceipt:Boolean=false,outboxId:String?=null,done:(String)->Unit){
+        private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,evidence:((Boolean)->Unit)?=null,replaceAgentDraft:Boolean=false,deliveryHeader:String?=null,receiptRevision:Int?=null,helpReceipt:Boolean=false,outboxId:String?=null,onAttemptState:((OutboxState)->Unit)?=null,done:(String)->Unit){
             val v=web;val epoch=pageEpoch
             val agentSend=deliveryHeader!=null||replaceAgentDraft||SmartLoops.active(s.id)||outboxId!=null
             val attempt=outboxId?:if(agentSend)java.util.UUID.randomUUID().toString() else null
@@ -1887,7 +1932,9 @@ class BrowserService:Service() {
                 }
                 if(agentSend&&v===web&&pageEpoch==epoch)agentSendFailed=error.isNotEmpty()
                 diagnostic(s.id,"send_finish",if(error.isEmpty())"confirmed" else if(clicked)"uncertain" else "not_confirmed")
-                if(attempt!=null)agentOutbox.transition(attempt,if(error.isEmpty())OutboxState.CONFIRMED else if(clicked)OutboxState.UNCERTAIN else OutboxState.DROPPED)
+                val outcome=if(error.isEmpty())OutboxState.CONFIRMED else if(clicked)OutboxState.UNCERTAIN else OutboxState.DROPPED
+                if(attempt!=null)agentOutbox.transition(attempt,outcome)
+                onAttemptState?.invoke(outcome)
                 evidence?.invoke(error.isNotEmpty()&&clicked)
                 done(error)
             }
@@ -1920,6 +1967,7 @@ class BrowserService:Service() {
                     // The JS commit checks the exact URL immediately before clicking.
                     clicked=true
                     if(attempt!=null)agentOutbox.transition(attempt,OutboxState.SENT)
+                    onAttemptState?.invoke(OutboxState.SENT)
                     teamSendDiagnostic="commit: sending"
                     evaluate("window.__floatingQuickCommit("+arg+")"){state->
                         teamSendDiagnostic="commit: "+state.take(40)
@@ -3359,7 +3407,7 @@ class BrowserService:Service() {
             val diagnostic=SmartLoops.agentDiagnostics[s.id].orEmpty()
             return agentVisualStage(s.phase,worker?.state,groupWork,
                 online=teamOnline&&worker?.online!=false,
-                issue=agentSendFailed||diagnostic=="team:rejected"||diagnostic.startsWith("team-send:"),
+                issue=agentSendFailed||diagnostic=="team:rejected"||diagnostic.startsWith("REJECTED:team:")||diagnostic.startsWith("team-send:"),
                 uncertain=teamSendUncertain,history=historyBusy,reasoning=reasoningInFlight,
                 sending=quickSending,sendStep=teamSendDiagnostic,
                 receipt=pendingDelivery!=null||standaloneDelivery!=null||pendingIdentity!=null,

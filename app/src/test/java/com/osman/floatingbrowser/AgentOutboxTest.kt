@@ -14,6 +14,25 @@ class AgentOutboxTest{
         box.transition("a",OutboxState.CONFIRMED)
         assertEquals(OutboxState.CONFIRMED,box.find("a")!!.state)
     }
+    @Test fun rejectedRevisionMayBeCorrectedButAcceptedTurnNeverReplays(){
+        val ledger=AgentCommandLedger(2)
+        assertTrue(ledger.canTry("turn",1));ledger.reject("turn",1)
+        assertFalse(ledger.canTry("turn",1));assertTrue(ledger.canTry("turn",2))
+        ledger.accept("turn")
+        assertFalse(ledger.canTry("turn",3));assertTrue(ledger.accepted("turn"))
+        ledger.reject("another",1)
+        assertTrue(ledger.full());assertTrue(ledger.canTry("another",2));assertFalse(ledger.canTry("third",1))
+        ledger.accept("another");assertTrue(ledger.accepted("another"))
+    }
+    @Test fun finalReportHasReservedSlotsAndDecisionIsExplicit(){
+        assertTrue(teamBudgetAllows(27,false));assertFalse(teamBudgetAllows(28,false))
+        assertTrue(teamBudgetAllows(29,true));assertFalse(teamBudgetAllows(30,true))
+        assertFalse(teamQueueAllows(30,false));assertTrue(teamQueueAllows(31,true));assertFalse(teamQueueAllows(32,true))
+        assertEquals("ACCEPTED:team:DONE",commandDecisionLabel("team:DONE"))
+        assertEquals("RETRY:team:delivery-proof-pending",commandDecisionLabel("team:delivery-proof-pending"))
+        assertEquals("REJECTED:team:rejected",commandDecisionLabel("team:rejected"))
+        assertEquals("INFO:no-start-command",commandDecisionLabel("no-start-command"))
+    }
     @Test fun restoredAttemptsAreAuditOnlyAndFreshTurnMustBeDistinctAndBound(){
         val box=AgentOutbox();box.restore(listOf(attempt(),attempt("b").copy(state=OutboxState.SENT)))
         val a=box.find("a")!!
