@@ -165,7 +165,7 @@ internal data class AgentTeam(val root:String,val rootUrl:String,val project:Str
                 "DONE"->target==null&&workers.all{it.state==AgentWork.DONE}
                 "STOP"->true
                 "WAKE","SIGNAL"->target?.state in setOf(AgentWork.WORKING,AgentWork.WAITING)
-                "INSPECT"->target!=null
+                "INSPECT"->target!=null||AgentTeamProtocol.inventory(c)
                 "CLOSE"->if(target==null)c.data.length()==0&&workers.any{it.state==AgentWork.DONE&&it.window!=null} else target.state==AgentWork.DONE&&target.window!=null
                 "DELETE","RENAME"->target!=null&&historyAllowed(target,c)
                 "REASON"->target?.let{it.window!=null&&(it.state in setOf(AgentWork.WORKING,AgentWork.WAITING)||it.state==AgentWork.BLOCKED&&it.note.startsWith("Reasoning:"))}==true&&AgentTeamProtocol.reasoning(c)!=null

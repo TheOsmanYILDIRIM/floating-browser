@@ -963,6 +963,20 @@ test("standalone receipt uses exact tokenized delivery and never carries a grant
  assert.equal(f.counts().clicks,1);
  assert.equal(prepare(),"STALE");
 });
+test("retained inventory receipt requires exact current wake step and user identity",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/root",key="a".repeat(32),f=sendFixture("ready",url);
+ const header="[FB_TEAM_EVENT] Delivery: 12345678-1234-1234-1234-123456789abc",msg=header+"\nRetained agent status.";
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-test/c/root",prefix:"",suffix:"",agentKey:key});
+ f.pairUser("[FB_WAKE:"+key+":2] Check");
+ const prepare=(step,user,text=msg)=>f.w.__floatingReceiptPrepare(url,f.r.revision,text,"receipt",header,false,step,user);
+ assert.equal(prepare(1,"u2"),"STALE");
+ assert.equal(prepare(2,"wrong"),"STALE");
+ assert.equal(prepare(2,"u2",msg+"\n[FB_CAP:"+key+"]"),"STALE");
+ assert.equal(prepare(2,"u2"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("receipt"),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus("receipt"),"SENT");
+ assert.equal(f.counts().clicks,1);
+});
 test("standalone unconfirmed receipt can release its lock without sending or overwriting a draft again",()=>{
  const url="https://chatgpt.com/g/g-p-test/c/root",key="a".repeat(32),f=sendFixture("ready",url);
  const header="[FB_TEAM_EVENT] Delivery: 12345678-1234-1234-1234-123456789abc",msg=header+"\nStatus";

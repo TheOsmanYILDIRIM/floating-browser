@@ -1077,13 +1077,14 @@
    // Standalone coordinator receipts use the same tokenized insertion and
    // exact user-turn proof as team deliveries, not the legacy quick-reply lock.
    // Ordinary receipts carry no capability. One requested HELP receipt may carry the current grant; neither replaces drafts.
-   window.__floatingReceiptPrepare=(url,rev,text,token,header,help=false)=>{
+   window.__floatingReceiptPrepare=(url,rev,text,token,header,help=false,wakeStep=-1,wakeUser="")=>{
      if(!agentKey||agentScope!==hookScope()||!sameReply(url,rev)||!(help===true?url===location.href&&manualRoute(url):sameProjectChat(url,location.href))||
         !/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9-]{36}$/.test(header||"")||
         typeof text!=="string"||!text.startsWith(header+"\n")||(help===true?!text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")||!replyText(latestMessage()).trimEnd().endsWith("Senden şunları istiyorum:\nKullanabileceğim istekleri bana göster.\nİsteklerim bu kadar."):text.includes("[FB_CAP:"))||
         !token||agentFault()||deliveryUser(header))return "STALE";
      const ev=agentEvidence(agentKey);
-     if(!ev.grant||ev.continuation||ev.teamHeader)return "STALE";
+     const wakeReceipt=!help&&Number.isInteger(wakeStep)&&wakeStep>0&&!!wakeUser&&ev.continuation&&ev.wakeStep===wakeStep&&ev.id===wakeUser;
+     if(ev.teamHeader||(!wakeReceipt&&(!ev.grant||ev.continuation)))return "STALE";
      const result=prepareMessage(url,0,text,true,token,false);
      if(result==="PREPARED")quick.deliveryHeader=header;
      return result;
