@@ -99,6 +99,7 @@ internal fun confirmedWakeState(state:AgentWork,confirmed:Boolean)=
     if(confirmed&&state==AgentWork.WAITING)AgentWork.WORKING else state
 internal data class AgentWorker(val assignment:AgentAssignment,val window:String?=null,val state:AgentWork=AgentWork.QUEUED,
     val note:String="",val since:Long=0,val attempts:Int=0,val oldUrl:String="",val checkpoint:String="",val online:Boolean=true,val log:List<String> = emptyList(),val fresh:Boolean=false,val bootRetries:Int=0,val boundUrl:String="",val repairCount:Int=0,val lastReply:String="",val reasoningNotice:Boolean=false,val ownedUrl:String="",val blockKind:AgentBlockKind=AgentBlockKind.NONE,val repairTotal:Int=0)
+internal fun AgentWorker.matchesRecovery(attempt:Int)=state==AgentWork.RECOVERING&&attempts==attempt
 internal fun AgentWorker.lateDoneAllowed(url:String)=state==AgentWork.BLOCKED&&blockKind==AgentBlockKind.TRANSIENT&&
     boundUrl.isNotBlank()&&AgentProject.sameConversation(boundUrl,url)
 internal fun reduceWorkerState(w:AgentWorker,state:AgentWork,note:String,now:Long,block:AgentBlockKind=AgentBlockKind.USER_OR_PLATFORM)=
@@ -308,6 +309,10 @@ internal fun agentIdentityMessage(key:String,a:AgentAssignment,attempt:String):S
     "[FB_TEAM_EVENT] Identity check: "+a.id+"\nAttempt: "+attempt+"\n[FB_CAP:"+key+"]\n"+a.id+", henüz göreve başlama. Son satıra aynen şu cümleyi yaz:\nHazırım, görevimi bekliyorum."
 internal data class AgentIdentityTicket(val source:String,val project:String,val key:String,val message:String,val deadline:Long,val attemptId:String=""){
     fun accepts(url:String,now:Long)=now<deadline&&AgentProject.fromChat(url)==project&&(NativeChatInput.destination(source,url)||AgentProject.sameConversation(source,url))
+    // Must match the WebView's exact identity evidence formats. This is only
+    // usable inside a current, nonce-bound handshake, never as a general command.
+    fun acceptsReadyText(text:String)=key.matches(Regex("[a-f0-9]{32}"))&&
+        text in setOf("Hazırım, görevimi bekliyorum.","FB READY","[FB_TEAM:"+key+":READY:{}]")
 }
 internal data class AgentDeliveryTicket(val source:String,val project:String,val key:String,val header:String,val deadline:Long,val help:Boolean=false,val reminder:Boolean=false,val completion:Boolean=false){
     val attemptId get()=header.substringAfterLast(' ')

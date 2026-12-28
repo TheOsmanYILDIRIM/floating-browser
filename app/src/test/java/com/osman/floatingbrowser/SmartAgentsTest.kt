@@ -497,6 +497,27 @@ class SmartAgentsTest {
         assertTrue(message.length<400)
     }
 
+    @Test fun identityEvidenceMatchesWebViewFormatsAndExactKey(){
+        val home="https://chatgpt.com/g/g-p-test/project"
+        val ticket=AgentIdentityTicket(home,home,key,"unique identity",1000L)
+        assertTrue(ticket.acceptsReadyText("Hazırım, görevimi bekliyorum."))
+        assertTrue(ticket.acceptsReadyText("FB READY"))
+        assertTrue(ticket.acceptsReadyText("[FB_TEAM:"+key+":READY:{}]"))
+        assertFalse(ticket.acceptsReadyText("[FB_TEAM:"+"f".repeat(32)+":READY:{}]"))
+        assertFalse(ticket.acceptsReadyText("FB READY\nFB DONE"))
+        assertFalse(ticket.acceptsReadyText("FB READY "))
+        assertFalse(ticket.copy(key="invalid").acceptsReadyText("FB READY"))
+    }
+    @Test fun staleRecoveryCannotReloadOrBlockLaterWorkerState(){
+        val assignment=AgentAssignment("A1","Code","Implement","",emptySet())
+        val w=AgentWorker(assignment,"child",AgentWork.RECOVERING,attempts=1)
+        assertTrue(w.matchesRecovery(1))
+        assertFalse(w.matchesRecovery(2))
+        assertFalse(w.copy(attempts=2).matchesRecovery(1))
+        for(state in AgentWork.entries.filter{it!=AgentWork.RECOVERING}){
+            assertFalse(w.copy(state=state).matchesRecovery(1))
+        }
+    }
     @Test fun identityTicketOnlyAcceptsEstablishedSameProjectBeforeDeadline(){
         val home="https://chatgpt.com/g/g-p-test/project"
         val ticket=AgentIdentityTicket(home,home,key,"unique identity",1000L)

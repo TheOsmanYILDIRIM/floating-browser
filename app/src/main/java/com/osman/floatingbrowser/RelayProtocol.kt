@@ -25,8 +25,12 @@ internal object RelayProtocol {
         require(lines.lastOrNull()==END&&lines.count{it==BEGIN}==1&&lines.count{it==END}==1)
         val start=lines.indexOf(BEGIN)
         require(lines.take(start).count{it.trimStart().startsWith("```")||it.trimStart().startsWith("~~~")}%2==0)
-        val body=lines.subList(start+1,lines.lastIndex)
-        require(body.size in 1..12&&body.sumOf{it.length}<=3500&&body.distinct().size==body.size)
+        // Markdown paragraphs may render with empty separator lines. Only
+        // empty lines are ignored; command spelling and both fences stay exact.
+        val rawBody=lines.subList(start+1,lines.lastIndex)
+        require(rawBody.size in 1..26&&rawBody.sumOf{it.length}<=3500)
+        val body=rawBody.filter{it.isNotEmpty()}
+        require(body.size in 1..12&&body.distinct().size==body.size)
         val commands=mutableListOf<AgentTeamProtocol.Command>()
         val plans=JSONArray()
         val planOptions=mutableListOf<Triple<String,String,Any>>()

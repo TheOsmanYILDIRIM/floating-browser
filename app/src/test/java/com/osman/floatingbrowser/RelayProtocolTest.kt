@@ -77,6 +77,18 @@ class RelayProtocolTest {
         assertTrue(plan[1].allowLoop)
         assertNull(RelayProtocol.parse(frame("A1'e yeni sohbet aç ve şunu yapıştır: Bir","A1'in önce bitmesini beklediği ajanlar: A1"),false))
     }
+    @Test fun acceptsOnlyEmptyMarkdownSeparatorsInsideExactEnvelope(){
+        val body=listOf("Ajanların durumunu bildir.","60 saniye sonra bana tekrar yaz.")
+        val expected=RelayProtocol.parse(frame(*body.toTypedArray()),false)!!
+        val formatted=listOf(RelayProtocol.BEGIN,"",body[0],"",body[1],"",RelayProtocol.END).joinToString("\n")
+        val result=RelayProtocol.parse(formatted,false)!!
+        assertEquals(expected.commands.map{it.op},result.commands.map{it.op})
+        assertEquals(expected.loop,result.loop)
+        assertNull(RelayProtocol.parse(formatted.replace("\n\n","\n \n"),false))
+        assertNull(RelayProtocol.parse(formatted.replace(body[0],"    "+body[0]),false))
+        assertNull(RelayProtocol.parse(formatted.replace(body[0],"\u0060\u0060\u0060\n"+body[0]),false))
+        assertNull(RelayProtocol.parse(formatted.replace(body[1],body[0]),false))
+    }
     @Test fun rejectsNormalTextOldCommandsQuotesAndMalformedBatches(){
         assertNull(RelayProtocol.parse("A1'e şunu yapıştır: örnek",false))
         assertNull(RelayProtocol.parse("FB LOOP 60",false))

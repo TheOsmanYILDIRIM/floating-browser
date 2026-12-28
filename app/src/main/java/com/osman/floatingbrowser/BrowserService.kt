@@ -640,7 +640,9 @@ class BrowserService:Service() {
         child.recoverTeam(if(handoff)t.project else oldUrl,explicitRecovery){error->
             val live=teams[t.root]?.takeIf{teamValid(it)&&it.deadline==t.deadline}?:return@recoverTeam
             val current=live.member(child.s.id)?:return@recoverTeam
-            if(error.isNotEmpty()){workerState(t.root,current,AgentWork.BLOCKED,error);report(live,current,error)}
+            if(error.isNotEmpty()&&current.matchesRecovery(w.attempts+1)){
+                workerState(t.root,current,AgentWork.BLOCKED,error);report(live,current,error)
+            }
         }
         return true
     }
@@ -1554,7 +1556,7 @@ class BrowserService:Service() {
             val proof=o.optJSONObject("identity")?:return
             val id=proof.optString("id").take(128)
             val text=proof.optString("text")
-            if(id.isBlank()||text!="Hazırım, görevimi bekliyorum.")return
+            if(id.isBlank()||!ticket.acceptsReadyText(text))return
             val turn=url+"|"+id
             if(!commandLedger.canTry(turn,0))return
             val command=AgentTeamProtocol.Command("READY",JSONObject())
@@ -1722,9 +1724,11 @@ class BrowserService:Service() {
         }
         internal fun recoverTeam(url:String,explicitRecovery:Boolean=false,done:(String)->Unit){
             val t=teamOf(s.id)
-            if(t==null||!teamCanRecover(explicitRecovery)||!AgentProject.same(t.project,url)){done("Recovery not safe");return}
+            val attempt=t?.member(s.id)?.takeIf{it.state==AgentWork.RECOVERING}?.attempts
+            if(t==null||attempt==null||!teamCanRecover(explicitRecovery)||!AgentProject.same(t.project,url)){done("Recovery not safe");return}
             val old=web;val epoch=pageEpoch;val oldUrl=old.url
-            fun valid()=attached&&web===old&&pageEpoch==epoch&&old.url==oldUrl&&teamCanRecover(explicitRecovery)&&teamOf(s.id)?.let{teamValid(it)&&it.deadline==t.deadline}==true
+            fun valid()=attached&&web===old&&pageEpoch==epoch&&old.url==oldUrl&&teamCanRecover(explicitRecovery)&&
+                teamOf(s.id)?.let{teamValid(it)&&it.deadline==t.deadline&&it.member(s.id)?.matchesRecovery(attempt)==true}==true
             fun reload(){
                 if(!valid()){done("Recovery cancelled");return}
                 if(explicitRecovery)releaseAttempt("explicit_recovery")
