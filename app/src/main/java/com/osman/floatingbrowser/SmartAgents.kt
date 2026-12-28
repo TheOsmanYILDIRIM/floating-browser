@@ -398,7 +398,7 @@ internal object AgentTeamProtocol {
         }else{
             """Ana sohbet: FB OPEN [["Araştırma","görev"],["Test","görev"]] aynı projede alt sohbetleri açar; 1–3 benzersiz rol. İsteğe bağlı üçüncü öğe: {"ref":"https://github.com/owner/repo","after":["Araştırma"],"delay":0,"reason":"inherit"}. after yoksa paralel. role 1–48, task 1–500 karakter. Düz GitHub URL veya boş; reason: inherit/instant/medium/high/extra_high.
 Durum: FB LIST; FB INSPECT Rol | STATUS (REPLY/ERROR/DRAFT/NETWORK/LOG/SCREEN/UI). Mesaj: FB SEND Rol | bilgi. FB WAIT / FB DONE (tüm işler doğrulanmış).
-Yönetim: FB REASON Rol | high; FB HANDOFF Rol | kontrol noktası; FB RECOVER Rol | not; FB STOP Rol (boş tümü); FB CLOSE Rol (boş tüm tamamlananlar); FB RENAME Rol | başlık; FB DELETE Rol | delete (yalnız gerçek kullanıcı izniyle, kayıtlı ve doğrulanmış tamamlanan ajan; doğrulanamazsa tekrar deneme).
+Yönetim: FB REASON Rol | high; FB HANDOFF Rol | kontrol noktası; FB RECOVER Rol | not; FB STOP Rol (boş tümü); FB CLOSE Rol (boş tüm tamamlananlar); FB RENAME Rol | başlık. Kalıcı sohbet silme kapalı; FB CLOSE sohbeti korur.
 Rol adı benzersiz ve tam eşleşmeli (harf büyüklüğü/boşluk farkı önemsenmez); başka sohbetin rolünü hedefleme. Komut tek başına son satırda, kod bloğu dışında. Gönderim başarı kanıtı değil; olay/durum ile doğrula. Yetki sınırlarını aşma."""
         }
     }

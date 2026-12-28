@@ -212,8 +212,10 @@
        const actual=canonical(v);
        return actual===canonical(ticket.message)||unique&&(actual===prefix||actual.startsWith(prefix+" "));
      }))return reset();
-     const text=replyText(reply).trim();
-     if(!["FB READY","[FB_TEAM:"+ticket.key+":READY:{}]"].includes(text)||!state.signature)return reset();
+     const lines=replyText(reply).trim().split(/\r?\n/);
+     const text=lines.pop()?.trim()||"";
+     if(!["FB READY","[FB_TEAM:"+ticket.key+":READY:{}]"].includes(text)||!state.signature||
+        lines.some(line=>/^\s*(?:FB\s|\[FB_(?:TEAM|AGENT|START|WAKE|CAP):|\x60{3})/.test(line)))return reset();
      const candidate=location.href+"|"+grant.id+"|"+state.signature+"|"+ticket.message;
      if(identityCandidate!==candidate){identityCandidate=candidate;identitySince=Date.now();return null;}
      if(Date.now()-identitySince<(state.terminal?1800:4500))return null;
@@ -1009,8 +1011,8 @@
          !(manual?manualReady(expectedUrl):sameReply(expectedUrl,expectedRevision)))return "STALE";
      if(quick?.state==="WAIT"){
        // An interrupted native callback must not permanently lock the composer.
-       // Only expire manual transactions; automated reply semantics stay unchanged.
-       if(quick.manual&&Date.now()-quick.clickedAt>=12000)quick.state="UNCERTAIN";
+       // Expiry retires the transaction, never clicks again or clears its draft.
+       if(Date.now()-quick.clickedAt>=12000)quick.state="UNCERTAIN";
        else return "PENDING";
      }
      const e=composer();
@@ -1165,7 +1167,7 @@
        }
        return "WAIT";
      }
-     if(location.href!==quick.url)return "UNCERTAIN";
+     if(location.href!==quick.url){quick.state="UNCERTAIN";return quick.state;}
      const e=composer(),m=latestMessage();
      const body=messageBody(m);
      const latestText=(body?.innerText||body?.textContent||"").trim();
@@ -1173,6 +1175,7 @@
        (observed().state==="BUSY"&&e&&!draft(e))){
        quick.state="SENT";return "SENT";
      }
+     if(Date.now()-quick.clickedAt>=12000){quick.state="UNCERTAIN";return quick.state;}
      return "WAIT";
    };
    const start=()=>{new MutationObserver(records=>{window.__floatingChatTools?.markDirty(records);if(!timer)timer=setTimeout(()=>{timer=0;scan();},180);}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["aria-label","title","data-testid","disabled","aria-busy","data-stream-active","data-is-streaming","data-turn","data-message-role","data-message-author-role"]});scan();setInterval(scan,2500);};

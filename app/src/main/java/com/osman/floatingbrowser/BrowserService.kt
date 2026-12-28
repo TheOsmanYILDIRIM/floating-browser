@@ -284,6 +284,12 @@ class BrowserService:Service() {
     private fun handleTeam(window:BrowserWindow,reply:CompletedReply,c:AgentTeamProtocol.Command):Boolean{
         val id=window.s.id
         val existing=teamOf(id)
+        // Permanent chat deletion is intentionally unavailable. Local CLOSE
+        // retains the chat and remains supported.
+        if(c.op=="DELETE"){
+            coordinatorReceipt(window,reply,"Permanent deletion disabled. Use FB CLOSE to close local tabs without deleting conversations.")
+            return true
+        }
         if(AgentTeamProtocol.inventory(c)){
             val project=coordinatorScope(window,reply)?:return false
             coordinatorReceipt(window,reply,coordinatorInventory(window,project))

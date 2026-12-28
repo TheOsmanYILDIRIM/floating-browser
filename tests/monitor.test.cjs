@@ -187,7 +187,7 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
    if(insertMode==="settles-later"){editor.innerText="Pending";timers.set(++id,{fn:()=>{editor.innerText=text},at:time+200});}
    return true}};
  class Anchor{click(){}}
- vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,HTMLAnchorElement:Anchor,
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,HTMLAnchorElement:Anchor,Date:{now:()=>time},
    MutationObserver:class{observe(){}},setInterval(){return 1},setTimeout(fn,ms){timers.set(++id,{fn,at:time+ms});return id},clearTimeout(i){timers.delete(i)}});
  function advance(ms){const end=time+ms;while(true){const hit=[...timers.entries()].filter(([,x])=>x.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!hit)break;timers.delete(hit[0]);time=hit[1].at;hit[1].fn()}time=end}
  if(initial==="ready"){state="busy";w.__floatingPhase();state="reply";w.__floatingPhase();advance(1800);}else{state=initial;w.__floatingPhase();}
@@ -200,6 +200,18 @@ test("quick send verifies exact draft and clicks only once",()=>{
  f.setButton(false);assert.equal(f.w.__floatingQuickCommit(),"WAIT_BUTTON");assert.equal(f.counts().clicks,0);
  f.setButton(true);assert.equal(f.w.__floatingQuickCommit(),"WAIT");assert.equal(f.w.__floatingQuickCommit(),"STALE");
  assert.equal(f.w.__floatingQuickStatus(),"SENT");assert.deepEqual(f.counts(),{clicks:1,insertions:1});
+});
+test("automated unanswered click expires without replay or clearing the draft",()=>{
+ const f=sendFixture();f.setSendMode("no-op");
+ assert.equal(f.prepare("First attempt"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit(),"WAIT");
+ f.advance(11999);assert.equal(f.w.__floatingQuickStatus(),"WAIT");
+ f.advance(1);assert.equal(f.w.__floatingQuickStatus(),"UNCERTAIN");
+ assert.equal(f.w.__floatingQuickCommit(),"STALE");
+ assert.equal(f.editor.innerText,"First attempt");assert.equal(f.counts().clicks,1);
+ assert.equal(f.prepare("Different request"),"DRAFT_EXISTS");
+ f.editor.innerText="";assert.equal(f.prepare("Different request"),"PREPARED");
+ assert.equal(f.counts().clicks,1);
 });
 test("quick send does not overwrite draft or attachment",()=>{
  const f=sendFixture();f.editor.innerText="Kendi taslağım";assert.equal(f.prepare("Devam et"),"DRAFT_EXISTS");
@@ -775,6 +787,14 @@ test("fresh document after project submission confirms only the exact pending id
  f.change("AGENT_TEAM_REPLY");f.setAgent(key);
  assert.equal(f.identity(ticket),null);f.advance(4499);assert.equal(f.identity(ticket),null);
  f.advance(1);const proof=f.identity(ticket);assert.equal(proof.id,"u-new");assert.equal(proof.text,"[FB_TEAM:"+key+":READY:{}]");
+});
+test("identity accepts prose followed by exactly one READY control line",()=>{
+ const key="0123456789abcdef0123456789abcdef",source="https://chatgpt.com/g/g-p-fixture/project",dest="https://chatgpt.com/g/g-p-fixture/c/created-42";
+ const message="Identity\nAttempt: new\n[FB_CAP:"+key+"]",ticket={source,key,message};
+ const f=fixture(dest);f.setAgent(key);f.agentUser(message,{"data-message-id":"u"});
+ f.agentResponse("Hazırım.\nFB READY");f.change("AGENT_TEAM_REPLY");
+ assert.equal(f.identity(ticket),null);f.advance(5000);assert.equal(f.identity(ticket).text,"FB READY");
+ f.agentResponse("FB DONE other\nFB READY");assert.equal(f.identity(ticket),null);
 });
 test("identity confirmation refuses old attempt, changed project, extra command and approval",()=>{
  const key="0123456789abcdef0123456789abcdef",source="https://chatgpt.com/g/g-p-fixture/project",dest="https://chatgpt.com/g/g-p-fixture/c/created-42";
