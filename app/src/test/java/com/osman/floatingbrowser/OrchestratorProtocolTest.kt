@@ -62,6 +62,25 @@ class OrchestratorProtocolTest {
             assertFalse(bound.acceptsDelivery("old",false,true))
         }
     }
+    @Test fun manualStartedBindsOnlyTheCurrentNewTurnWithoutCompletingOrReplaying(){
+        val chat="https://chatgpt.com/g/g-p-test/c/child"
+        val w=OrchestratorWorker(a,tab="tab1",boundUrl=chat,baseline="old",baselineKnown=true,state=AgentWork.BLOCKED)
+        val recovered=w.manuallyStarted(chat,"new")!!
+        assertEquals(AgentWork.WORKING,recovered.state)
+        assertEquals("new",recovered.assignmentTurn)
+        assertEquals("old",recovered.baseline)
+        assertFalse(OrchestratorStage("wave",listOf(recovered)).canNotify())
+        assertTrue(recovered.acceptsDelivery("new",false,false))
+        assertFalse(recovered.acceptsDelivery("old",false,true))
+        assertNull(w.manuallyStarted(chat,"old"))
+        assertNull(w.manuallyStarted(chat,""))
+        assertNull(w.manuallyStarted(project,"new"))
+        assertNull(w.manuallyStarted(root,"new"))
+        assertNull(w.copy(state=AgentWork.HANDSHAKE).manuallyStarted(chat,"new"))
+        assertNull(w.copy(state=AgentWork.DONE).manuallyStarted(chat,"new"))
+        assertNull(w.copy(state=AgentWork.STOPPED).manuallyStarted(chat,"new"))
+        assertNull(w.copy(baselineKnown=false).manuallyStarted(chat,"new"))
+    }
     @Test fun stagesDoNotWakeCoordinatorUntilAllDeliverAndNeverReplayNotice(){
         val first=OrchestratorWorker(a,tab="tab1",baseline="old",baselineKnown=true,state=AgentWork.WORKING)
         val second=OrchestratorWorker(b,tab="tab2",baselineKnown=true,state=AgentWork.BLOCKED)

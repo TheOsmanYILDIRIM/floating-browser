@@ -360,17 +360,20 @@ class BrowserService:Service() {
     private fun closeSessionChooser(){
         val old=sessionChooser;sessionChooser=null;old?.close()
     }
-    private fun showSessionChooser(shortcuts:Boolean){
+    private fun showSessionChooser(shortcuts:Boolean,recoveryTab:String?=null){
         if(shuttingDown||Picker.active||MediaPermissionFlow.current!=null||windows.isEmpty()||windows.values.any{it.s.mode!=Mode.MINI})return
         closeSessionChooser();closeReplyPopup()
         val cards=dockSessions().mapNotNull{session->windows[session.id]?.let{SessionCard(session,null)}}
+        val recovery=if(shortcuts)null else recoveryTab?.let{windows[it]?.manualRecoveryTicket()}
         val chooser=SessionChooser(overlayContext,wm,bounds(),cards,shortcuts,
             canAdd={liveTabCapacity().canOpenNormal},
             capture={id->windows[id]?.capturePreview()},
             onDismiss={closeSessionChooser()},
             onSelect={id->closeSessionChooser();selectWindow(id)},
             onRemove={id->windows[id]?.let{remove(it)}},
-            onNew={url->closeSessionChooser();add(Session(start=url))})
+            onNew={url->closeSessionChooser();add(Session(start=url))},
+            recoverySlot=recovery?.slot,
+            onRecover=recovery?.let{ticket->{closeSessionChooser();windows[ticket.tab]?.recoverStarted(ticket)}})
         sessionChooser=chooser
         if(!chooser.show())closeSessionChooser() else downloadBar?.raise()
     }
@@ -839,6 +842,69 @@ class BrowserService:Service() {
             uncertainAttemptId=null;uncertainAttempt=null
         }
         internal fun orchestratorHasUncertain()=teamSendUncertain
+        private fun recoveryWorker(ticket:ManualOrchestratorRecovery):OrchestratorWorker?{
+            val context=orchestratorFor(s)?:return null
+            val stage=context.stage?:return null
+            if(ticket.tab!=s.id||ticket.generation!=context.generation||ticket.stage!=stage.id||
+                ticket.epoch!=pageEpoch||ticket.url!=web.url||ticket.url!=s.url||
+                s.agentParent.isBlank()||AgentProject.fromChat(ticket.url)!=context.project||
+                AgentProject.sameConversation(context.rootUrl,ticket.url)||
+                windows.values.any{it!==this&&AgentProject.sameConversation(it.s.url,ticket.url)})return null
+            return stage.worker(s.id)?.takeIf{it.manuallyStarted(ticket.url,ticket.user)!=null}
+        }
+        internal fun manualRecoveryTicket():ManualOrchestratorRecovery?{
+            val context=orchestratorFor(s)?:return null
+            val stage=context.stage?:return null
+            val worker=stage.worker(s.id)?:return null
+            if(!orchestratorObservationReady()||orchestratorUser.isBlank())return null
+            val ticket=ManualOrchestratorRecovery(s.id,context.generation,stage.id,s.url,orchestratorUser,pageEpoch,worker.assignment.slot)
+            return ticket.takeIf{recoveryWorker(it)!=null}
+        }
+        internal fun recoverStarted(ticket:ManualOrchestratorRecovery){
+            fun safe()=attached&&!rendererUnresponsive&&!quickSending&&!nativeSending&&!nativeOpen&&
+                nativeDraft.text.isBlank()&&!managerOpen&&!Picker.active&&MediaPermissionFlow.current==null&&
+                teamOnline&&teamFault().isBlank()&&s.phase in setOf(Phase.BUSY,Phase.READY)
+            if(!safe()||recoveryWorker(ticket)==null){
+                orchestratorError(this,"Sohbeti açıp mevcut görevi kontrol et; gönderim veya onay sürerken kurtarma yapılamaz.")
+                return
+            }
+            val v=web
+            v.evaluateJavascript("typeof window.__floatingSnapshot==='function'?window.__floatingSnapshot(false,false):null"){raw->
+                val worker=recoveryWorker(ticket)
+                val o=runCatching{JSONObject(raw?:"null")}.getOrNull()
+                if(v!==web||!safe()||worker==null||o==null||
+                    o.optString("url")!=ticket.url||o.optString("orchestratorUserId")!=ticket.user||
+                    !o.optBoolean("orchestratorConfigured")||!o.optBoolean("online",true)||
+                    !o.optBoolean("draftClear")||o.optString("fault").isNotBlank()||
+                    o.optString("phase") !in setOf("BUSY","READY")){
+                    orchestratorError(this,"Sohbet veya görev değişti. Yeniden kontrol et.")
+                    return@evaluateJavascript
+                }
+                val attempt=uncertainAttempt
+                // Only release this assignment's send lock. A Loop wake or
+                // another route's uncertain attempt is not covered by this action.
+                if(teamSendUncertain&&(attempt==null||attempt.kind!="orchestrator"||
+                    attempt.root!=orchestratorRoot(s)||attempt.tab!=s.id||
+                    !(AgentProject.sameConversation(attempt.route,ticket.url)||NativeChatInput.destination(attempt.route,ticket.url))||
+                    liveSendReceipt?.let{it.id==attempt.id&&it.generation==ticket.generation&&
+                        it.accepts(ticket.url)&&it.text==worker.expected}!=true)){
+                    orchestratorError(this,"Başka bir teyitsiz işlem var; bu görev onayı onu kaldıramaz.")
+                    return@evaluateJavascript
+                }
+                val next=worker.manuallyStarted(ticket.url,ticket.user)?:return@evaluateJavascript
+                if(teamSendUncertain)releaseAttempt("manual_assignment_observed")
+                agentSendFailed=false
+                teamSendDiagnostic="confirm: manual"
+                updateOrchestratorWorker(orchestratorRoot(s),ticket.stage,next)
+                diagnostic(s.id,"orchestrator","manual_assignment_observed")
+                // No resend and no DONE. Read the current answer afresh so
+                // late, already valid receipt/Loop evidence can be consumed.
+                // Command ledger, parser and provider approval guards stay intact.
+                clearCompletedReply()
+                root.removeCallbacks(phasePoll);root.post(phasePoll)
+                Toast.makeText(this@BrowserService,"Görev ulaştı; yanıt yeniden denetleniyor.",Toast.LENGTH_SHORT).show()
+            }
+        }
         internal fun reconcileOrchestratorCompletion(url:String,userId:String,receiptId:String){
             val attempt=uncertainAttempt
             if(!releaseOrchestratorOnCompletedTurn(attempt,s.id,url,userId,true))return
@@ -1491,7 +1557,7 @@ class BrowserService:Service() {
         private val miniLongPress=Runnable {
             if(miniActive&&!miniMoved&&attached&&s.mode==Mode.MINI&&dockShown&&!Picker.active&&MediaPermissionFlow.current==null){
                 miniLongPressed=true;pendingDockId=null
-                root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);showSessionChooser(false)
+                root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);showSessionChooser(false,tapSessionId)
             }
         }
         private var miniPointer=-1

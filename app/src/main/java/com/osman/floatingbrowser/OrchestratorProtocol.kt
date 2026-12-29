@@ -83,9 +83,21 @@ internal data class OrchestratorWorker(
     // later manual guidance/loop replies in the same bound conversation may deliver it.
     fun acceptsDelivery(user:String,exactAssignment:Boolean,fresh:Boolean)=
         freshTurn(user)&&(exactAssignment||assignmentTurn.isNotBlank()&&(user==assignmentTurn||fresh))
+    // Explicit native user action, not a protocol completion or an automatic
+    // grant. Keep the stage baseline and require a real identifiable new turn.
+    fun manuallyStarted(url:String,user:String):OrchestratorWorker?{
+        if(state !in setOf(AgentWork.BLOCKED,AgentWork.WORKING)||!freshTurn(user)||
+            AgentProject.fromChat(url)==null||
+            boundUrl.isNotBlank()&&!AgentProject.sameConversation(boundUrl,url))return null
+        return copy(boundUrl=url,assignmentTurn=assignmentTurn.ifBlank{user},
+            state=AgentWork.WORKING,note="Kullanıcı görevin ulaştığını doğruladı")
+    }
     fun bindAssignment(user:String,exactAssignment:Boolean):OrchestratorWorker=
         if(exactAssignment&&freshTurn(user)&&assignmentTurn.isBlank())copy(assignmentTurn=user)else this
 }
+internal data class ManualOrchestratorRecovery(
+    val tab:String,val generation:String,val stage:String,val url:String,val user:String,val epoch:Long,val slot:String
+)
 internal data class OrchestratorStage(val id:String,val workers:List<OrchestratorWorker>,val notice:OutboxState?=null){
     fun worker(tab:String)=workers.firstOrNull{it.tab==tab}
     fun replace(w:OrchestratorWorker)=copy(workers=workers.map{if(it.assignment.slot==w.assignment.slot)w else it})
