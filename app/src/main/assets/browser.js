@@ -62,7 +62,7 @@
    }
    let completedSignature="",revision=0,quick=null,agentKey="",agentScope="",agentBaselineUser="",agentCandidate="",agentCandidateSince=0;
    // Orchestrator is explicitly enabled per chat. These values never enter a chat message.
-   let orchestratorKey="",orchestratorScope="",orchestratorBaseline="",orchestratorExpected="",orchestratorCandidate="",orchestratorSince=0;
+   let orchestratorKey="",orchestratorScope="",orchestratorBaseline="",orchestratorExpected="",orchestratorAssignment="",orchestratorCandidate="",orchestratorSince=0;
    function orchestratorConfigured(){return !!orchestratorKey&&orchestratorScope===hookScope();}
    const orchestratorMarkers=["Ajanlara görev ver:","Görev dağılımı bu kadar.","Görevimi tamamladım."];
    function orchestratorSafe(e){
@@ -75,6 +75,16 @@
      return last.startsWith(orchestratorMarkers[0]+" ")&&last.endsWith(" "+orchestratorMarkers[1])||
        lines.includes(orchestratorMarkers[0])&&last===orchestratorMarkers[1]||
        lines.includes(orchestratorMarkers[2])&&(lines.at(-1)===orchestratorMarkers[2]||lines.at(-1)==="İsteklerim bu kadar.");
+   }
+   function assignmentMatches(user){
+     if(!user||!orchestratorConfigured())return false;
+     if(orchestratorExpected&&orchestratorMessageMatches(user,orchestratorExpected))return true;
+     if(!orchestratorAssignment)return false;
+     // Manual recovery uses the same ordinary assignment text, optionally
+     // with the app's own known suffix. Never accept only an issue number.
+     const options=[orchestratorAssignment];
+     if(loopInstruction)options.push(orchestratorAssignment+"\n\n"+loopInstruction);
+     return options.some(text=>orchestratorMessageMatches(user,text));
    }
    function orchestratorEvidence(expected=orchestratorExpected){
      if(!orchestratorConfigured())return {id:"",fresh:false,expected:false};
@@ -323,6 +333,7 @@
      const orch=orchestratorConfigured(),monitor=!!agentKey||orch;
      return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:monitor?responseEvidence().signature:"",fault:monitor?agentFault():"",draftClear:monitor?agentDraftClear():false,teamReady:!!agentKey&&agentScope===hookScope()&&!!composer()&&!composerHasAttachment(composer())&&observed().state==="IDLE"&&!busySeen&&!agentFault(),
        orchestratorConfigured:orch,orchestratorUserId:orch?grantIdentity(latestUser()):"",
+       orchestratorAssignmentMatch:orch&&assignmentMatches(latestUser()),
        orchestratorReady:orch&&!!composer()&&!composerHasAttachment(composer())&&observed().state==="IDLE"&&!busySeen&&!agentFault()};
    };
    function mediaAttachments(e){
@@ -360,7 +371,7 @@
      const user=latestUser(),grant=agentEvidence(agentKey),orch=orchestratorEvidence(expected);
      const receipt=nativeReceiptEvidence(user);
      const userMessageId=String(user?.getAttribute?.("data-message-id")||grant.id||orch.id||"").slice(0,128);
-     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,relaySafe:relayTextAllowed(e),attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200),orchestratorFresh:orch.fresh,orchestratorExpected:orch.expected,orchestratorSafe:orchestratorSafe(e),nativeReceiptId:receipt?.id||""};
+     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,relaySafe:relayTextAllowed(e),attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200),orchestratorFresh:orch.fresh,orchestratorExpected:orch.expected,orchestratorAssignmentMatch:assignmentMatches(user),orchestratorSafe:orchestratorSafe(e),nativeReceiptId:receipt?.id||""};
    };
    window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
      scan();
@@ -537,6 +548,7 @@
        orchestratorBaseline=grantIdentity(latestUser());
      }
      orchestratorExpected=typeof o.orchestratorExpected==="string"?o.orchestratorExpected.slice(0,4000):"";
+     orchestratorAssignment=typeof o.orchestratorAssignment==="string"?o.orchestratorAssignment.slice(0,4000):"";
      // A native configuration refresh may precede the first scan after a
      // project-home redirect. Preserve the verified first-send transition.
      if(nextKey===agentKey&&agentKey&&agentScope!==o.scope)scan();

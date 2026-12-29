@@ -221,7 +221,8 @@ class BrowserService:Service() {
             val child=existing.singleOrNull()
             OrchestratorWorker(a,tab=child?.s?.id.orEmpty(),
                 boundUrl=child?.s?.url?.takeIf{AgentProject.fromChat(it)==o.project}.orEmpty(),
-                baseline=child?.observedOrchestratorUser().orEmpty(),baselineKnown=child==null||child.orchestratorObservationReady())
+                baseline=child?.observedOrchestratorUser().orEmpty(),baselineKnown=child==null||
+                    child.orchestratorObservationReady()&&(AgentProject.fromChat(child.s.url)==null||child.observedOrchestratorUser().isNotBlank()))
         })
         orchestrators[root]=o.copy(stage=stage,consumed=o.consumed+reply.userMessageId)
         for(w in stage.workers.filter{it.tab.isEmpty()}){
@@ -253,14 +254,15 @@ class BrowserService:Service() {
             !w.freshTurn(reply.userMessageId)||!OrchestratorProtocol.workerDone(reply.text))return
         if(AgentProject.fromChat(reply.url)!=context.project||AgentProject.sameConversation(reply.url,context.rootUrl)||
             w.boundUrl.isNotBlank()&&!AgentProject.sameConversation(w.boundUrl,reply.url))return
-        if(!o.optBoolean("orchestratorFresh")&&!o.optBoolean("orchestratorExpected"))return
+        val exact=o.optBoolean("orchestratorExpected")||o.optBoolean("orchestratorAssignmentMatch")
+        if(!w.acceptsDelivery(reply.userMessageId,exact,o.optBoolean("orchestratorFresh")))return
         if(windows.values.any{it!==window&&AgentProject.sameConversation(it.s.url,reply.url)})return
         // A validated completion is also a late receipt for the active child.
         // Manual intervention can resolve the send lock without rewriting the uncertain audit.
         window.reconcileOrchestratorCompletion(reply.url,reply.userMessageId,o.optString("nativeReceiptId"))
-        updateOrchestratorWorker(root,stage.id,w.copy(boundUrl=reply.url,state=AgentWork.DONE,note="Teslim bildirildi"))
+        updateOrchestratorWorker(root,stage.id,w.bindAssignment(reply.userMessageId,exact).copy(boundUrl=reply.url,state=AgentWork.DONE,note="Teslim bildirildi"))
     }
-    private fun tickOrchestrator(window:BrowserWindow,url:String,ready:Boolean,draftClear:Boolean,userId:String){
+    private fun tickOrchestrator(window:BrowserWindow,url:String,ready:Boolean,draftClear:Boolean,userId:String,assignmentMatch:Boolean){
         val context=orchestratorFor(window.s)?:return
         val root=orchestratorRoot(window.s)
         val stage=context.stage?:return
@@ -289,12 +291,20 @@ class BrowserService:Service() {
             (w.boundUrl.isBlank()||AgentProject.sameConversation(w.boundUrl,url))
         if(!valid){if(w.state!=AgentWork.BLOCKED)updateOrchestratorWorker(root,stage.id,w.copy(state=AgentWork.BLOCKED,note="Sohbet değişti; elle kontrol et"));return}
         if(!w.baselineKnown){
-            if(!ready||!draftClear)return
+            if(!ready||!draftClear||AgentProject.fromChat(url)!=null&&userId.isBlank())return
             w=w.copy(baseline=userId,baselineKnown=true)
             updateOrchestratorWorker(root,stage.id,w)
         }
-        if(w.state in setOf(AgentWork.OPENING,AgentWork.BLOCKED)&&w.freshTurn(userId)&&AgentProject.fromChat(url)==context.project){
-            updateOrchestratorWorker(root,stage.id,w.copy(boundUrl=url,state=AgentWork.WORKING,note="Elle devam"));return
+        if(w.freshTurn(userId)&&AgentProject.fromChat(url)==context.project&&w.assignmentTurn.isBlank()){
+            if(assignmentMatch){
+                updateOrchestratorWorker(root,stage.id,w.bindAssignment(userId,true).copy(boundUrl=url,state=AgentWork.WORKING,note="Görev turu doğrulandı"))
+                return
+            }
+            if(w.state==AgentWork.OPENING){
+                updateOrchestratorWorker(root,stage.id,w.copy(state=AgentWork.BLOCKED,note="Başka kullanıcı mesajı; görevi elle gönder"))
+                orchestratorError(window,"Yeni mesaj bu aşamanın görevi değil. Görev bağlantısını kontrol et; otomatik gönderim yapılmadı.")
+                return
+            }
         }
         if(w.state==AgentWork.WORKING||w.state==AgentWork.HANDSHAKE||w.state==AgentWork.BLOCKED)return
         if(w.boundUrl.isBlank()&&AgentProject.fromHome(url)!=context.project){
@@ -323,7 +333,7 @@ class BrowserService:Service() {
     private fun orchestratorRecoveryMessage(session:Session):String?{
         val context=orchestratorFor(session)?:return null
         val stage=context.stage?:return null
-        if(session.id==orchestratorRoot(session))return stage.message().takeIf{stage.delivered()&&stage.notice in setOf(OutboxState.DROPPED,OutboxState.UNCERTAIN)}
+        if(session.id==orchestratorRoot(session))return stage.message().takeIf{stage.delivered()&&(stage.notice==null||stage.notice in setOf(OutboxState.DROPPED,OutboxState.UNCERTAIN))}
         val w=stage.worker(session.id)?:return null
         return OrchestratorProtocol.assignmentMessage(w.assignment).takeIf{w.state==AgentWork.BLOCKED}
     }
@@ -1143,6 +1153,7 @@ class BrowserService:Service() {
                 .put("loopInstruction",if(SmartLoops.agentEnabled)AgentLoopProtocol.instruction() else "")
                 .put("orchestratorKey",orchestratorFor(s)?.generation.orEmpty())
                 .put("orchestratorExpected",orchestratorFor(s)?.stage?.worker(s.id)?.expected.orEmpty())
+                .put("orchestratorAssignment",orchestratorFor(s)?.stage?.worker(s.id)?.let{OrchestratorProtocol.assignmentMessage(it.assignment)}.orEmpty())
                 .put("nativeReceipt",receiptConfig(url)?:JSONObject.NULL).toString()
             if(!force&&config==lastPromptConfig)return
             lastPromptConfig=config
@@ -1519,7 +1530,7 @@ class BrowserService:Service() {
                                     if(!quickSending){
                                         tickLoop(revision,currentUrl)
                                         if(chatVisible())acknowledgeDock()
-                                        tickOrchestrator(this@BrowserWindow,currentUrl,o.optBoolean("orchestratorReady"),o.optBoolean("draftClear"),orchestratorUser)
+                                        tickOrchestrator(this@BrowserWindow,currentUrl,o.optBoolean("orchestratorReady"),o.optBoolean("draftClear"),orchestratorUser,o.optBoolean("orchestratorAssignmentMatch"))
                                     }
                                 }
                             }
@@ -2640,6 +2651,13 @@ class BrowserService:Service() {
                                         orchestratorRecoveryMessage(s)?.let{message->
                                             MenuRow("İletilemeyen mesajı kopyala",onClick={
                                                 val cm=overlayContext.getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                                // Explicit manual recovery takes ownership of an unsent root notice.
+                                                if(s.id==orchestratorRoot(s)){
+                                                    val context=orchestratorFor(s)
+                                                    val stage=context?.stage
+                                                    if(context!=null&&stage!=null&&stage.canNotify())
+                                                        orchestrators[s.id]=context.copy(stage=stage.copy(notice=OutboxState.DROPPED))
+                                                }
                                                 cm.setPrimaryClip(android.content.ClipData.newPlainText("Görev mesajı",message));close()
                                             },detail="Sohbeti kontrol et; otomatik tekrar yok")
                                         }

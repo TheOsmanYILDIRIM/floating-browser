@@ -26,6 +26,15 @@ class DownloadProtocolTest {
         assertTrue(DownloadProtocol.archiveName("x".repeat(300)).endsWith(".mht"))
         assertTrue(DownloadProtocol.archiveName("x".repeat(300)).length<=104)
     }
+    @Test fun storageReserveAllowsLargeFilesAndStopsUnknownSizeChunksBeforeFull(){
+        val reserve=DownloadProtocol.DISK_RESERVE_BYTES
+        assertTrue(DownloadProtocol.hasDiskSpace(reserve+1,1))
+        assertFalse(DownloadProtocol.hasDiskSpace(reserve,1))
+        assertFalse(DownloadProtocol.hasDiskSpace(0,0))
+        assertFalse(DownloadProtocol.hasDiskSpace(Long.MAX_VALUE,-1))
+        assertTrue(DownloadProtocol.hasDiskSpace(10L*1024*1024*1024,5L*1024*1024*1024))
+        assertFalse(DownloadProtocol.hasDiskSpace(Long.MAX_VALUE,Long.MAX_VALUE))
+    }
     @Test fun binaryFrameIsBoundedAndPreservesPayload(){
         val offset=3L*1024*1024*1024
         val payload=byteArrayOf(0,10,-1,127)

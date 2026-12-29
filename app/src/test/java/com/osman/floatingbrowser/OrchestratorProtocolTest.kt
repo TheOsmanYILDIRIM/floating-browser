@@ -18,6 +18,8 @@ class OrchestratorProtocolTest {
         assertNull(OrchestratorProtocol.parse("~~~\n"+plan))
         assertNull(OrchestratorProtocol.parse(frame("A1'e şu görevi ver: "+a.reference,"A1'e şu görevi ver: "+b.reference)))
         assertNull(OrchestratorProtocol.parse(frame("A1'e şu görevi ver: "+a.reference,"A2'ye şu görevi ver: "+a.reference)))
+        assertNull(OrchestratorProtocol.parse(frame("A1'e şu görevi ver: "+a.reference,"A2'ye şu görevi ver: https://github.com/OWNER/Repo/issues/1")))
+        assertNotNull(OrchestratorProtocol.parse(frame("A1'e şu görevi ver: https://github.com/owner/repo/blob/main/Task.md","A2'ye şu görevi ver: https://github.com/OWNER/Repo/blob/main/task.md")))
         assertNull(OrchestratorProtocol.parse(frame("A1'e şu görevi ver: https://github.com/owner/repo/issues/1","A2'ye şu görevi ver: https://github.com/owner/foreign/issues/2")))
         assertNull(OrchestratorProtocol.parse(frame("A1'e şu görevi ver: https://github.com/TheOsmanYILDIRIM/agy-vault/issues/1")))
         assertNull(OrchestratorProtocol.parse(frame("A1'e şu görevi ver: https://github.com.evil.test/owner/repo/issues/1")))
@@ -46,6 +48,20 @@ class OrchestratorProtocolTest {
         assertFalse(OrchestratorProtocol.workerDone(terminal.replace("Döngüyü tamamla.","10 saniye sonra bana tekrar yaz.")))
     }
 
+    @Test fun freshUnrelatedTurnCannotEstablishOrDeliverAnAssignment(){
+        for(state in listOf(AgentWork.OPENING,AgentWork.BLOCKED,AgentWork.WORKING,AgentWork.HANDSHAKE)){
+            val w=OrchestratorWorker(a,baseline="old",baselineKnown=true,state=state)
+            assertFalse(w.acceptsDelivery("unrelated",false,true))
+            assertFalse(w.acceptsDelivery("old",true,true))
+            assertEquals("",w.bindAssignment("unrelated",false).assignmentTurn)
+            assertTrue(w.acceptsDelivery("assigned",true,true))
+            val bound=w.bindAssignment("assigned",true)
+            assertEquals("assigned",bound.assignmentTurn)
+            assertTrue(bound.acceptsDelivery("assigned",false,false))
+            assertTrue(bound.acceptsDelivery("continuation",false,true))
+            assertFalse(bound.acceptsDelivery("old",false,true))
+        }
+    }
     @Test fun stagesDoNotWakeCoordinatorUntilAllDeliverAndNeverReplayNotice(){
         val first=OrchestratorWorker(a,tab="tab1",baseline="old",baselineKnown=true,state=AgentWork.WORKING)
         val second=OrchestratorWorker(b,tab="tab2",baselineKnown=true,state=AgentWork.BLOCKED)

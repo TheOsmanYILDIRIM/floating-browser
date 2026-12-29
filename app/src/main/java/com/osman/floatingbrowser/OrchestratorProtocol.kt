@@ -22,6 +22,11 @@ internal object OrchestratorProtocol {
         require(!name.equals("TheOsmanYILDIRIM/agy-vault",ignoreCase=true))
         name.lowercase()
     }.getOrNull()
+    private fun referenceKey(ref:String):String{
+        val parts=URI(ref).rawPath.split('/')
+        // GitHub repository owner/name is case-insensitive; ref/path is not.
+        return parts[1].lowercase()+"/"+parts[2].lowercase()+"/"+parts.drop(3).joinToString("/")
+    }
     private fun outsideFence(lines:List<String>)=lines.count{it.trimStart().startsWith("```")||it.trimStart().startsWith("~~~")}%2==0
     fun parse(text:String):List<Assignment>?=runCatching{
         var lines=text.trimEnd().lines()
@@ -43,7 +48,7 @@ internal object OrchestratorProtocol {
             Assignment(slot,ref)
         }
         require(assignments.map{it.slot}.distinct().size==assignments.size)
-        require(assignments.map{it.reference}.distinct().size==assignments.size)
+        require(assignments.map{referenceKey(it.reference)}.distinct().size==assignments.size)
         require(assignments.map{repo(it.reference)}.distinct().size==1)
         assignments
     }.getOrNull()
@@ -70,9 +75,16 @@ internal object OrchestratorProtocol {
 internal data class OrchestratorWorker(
     val assignment:OrchestratorProtocol.Assignment,val tab:String="",val boundUrl:String="",
     val baseline:String="",val baselineKnown:Boolean=false,val expected:String="",
-    val state:AgentWork=AgentWork.OPENING,val note:String="",val online:Boolean=true
+    val state:AgentWork=AgentWork.OPENING,val note:String="",val online:Boolean=true,
+    val assignmentTurn:String=""
 ){
     fun freshTurn(user:String)=baselineKnown&&user.isNotBlank()&&user!=baseline
+    // Unrelated fresh turns cannot establish a task. Once the task is observed,
+    // later manual guidance/loop replies in the same bound conversation may deliver it.
+    fun acceptsDelivery(user:String,exactAssignment:Boolean,fresh:Boolean)=
+        freshTurn(user)&&(exactAssignment||assignmentTurn.isNotBlank()&&(user==assignmentTurn||fresh))
+    fun bindAssignment(user:String,exactAssignment:Boolean):OrchestratorWorker=
+        if(exactAssignment&&freshTurn(user)&&assignmentTurn.isBlank())copy(assignmentTurn=user)else this
 }
 internal data class OrchestratorStage(val id:String,val workers:List<OrchestratorWorker>,val notice:OutboxState?=null){
     fun worker(tab:String)=workers.firstOrNull{it.tab==tab}

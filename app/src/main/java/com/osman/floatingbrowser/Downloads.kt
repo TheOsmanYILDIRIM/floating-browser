@@ -53,25 +53,35 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
     private val io=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val main=android.os.Handler(android.os.Looper.getMainLooper())
     private val watchdog=java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
-    init{
-        watchdog.scheduleWithFixedDelay({
-            if(!io.isShutdown)runCatching{io.execute{
-                val now=android.os.SystemClock.elapsedRealtime()
-                active.filterValues{now-it.lastActivity>10*60*1000L}.keys.toList().forEach{id->
-                    finish(id,DownloadPhase.FAILED,tr("10 dakika boyunca veri gelmedi","No data received for 10 minutes"))
-                }
-            }}
-        },60,60,java.util.concurrent.TimeUnit.SECONDS)
-        // UID/device totals can advance even when fetch has not delivered a response to JS.
-        // They are aggregate traffic estimates, not per-request byte counters.
-        watchdog.scheduleWithFixedDelay({
-            if(!io.isShutdown)runCatching{io.execute{
-                active.forEach{(id,t)->
-                    val snapshot=diagnostic(t)
-                    main.post{DownloadCenter.diagnose(c,key(id),snapshot)}
-                }
-            }}
+    // Only live transfers need a watchdog. Coalesce samples when IO is busy.
+    private var watchdogTask:java.util.concurrent.ScheduledFuture<*>?=null
+    private val sampleQueued=java.util.concurrent.atomic.AtomicBoolean(false)
+    private fun startWatchdog(){
+        if(watchdogTask!=null||watchdog.isShutdown)return
+        watchdogTask=watchdog.scheduleWithFixedDelay({
+            if(!io.isShutdown&&sampleQueued.compareAndSet(false,true)){
+                runCatching{io.execute{
+                    try{
+                        val now=android.os.SystemClock.elapsedRealtime()
+                        active.filterValues{now-it.lastActivity>10*60*1000L}.keys.toList().forEach{id->
+                            finish(id,DownloadPhase.FAILED,tr("10 dakika boyunca veri gelmedi","No data received for 10 minutes"))
+                        }
+                        active.forEach{(id,t)->
+                            val snapshot=diagnostic(t)
+                            main.post{DownloadCenter.diagnose(c,key(id),snapshot)}
+                        }
+                    }finally{sampleQueued.set(false)}
+                }}.onFailure{sampleQueued.set(false)}
+            }
         },1,1,java.util.concurrent.TimeUnit.SECONDS)
+    }
+    private fun stopIdleWatchdog(){
+        if(active.isEmpty()){watchdogTask?.cancel(false);watchdogTask=null}
+    }
+    private fun ensureDiskSpace(t:Transfer,needed:Long){
+        val path=t.file?.parentFile?:Environment.getExternalStorageDirectory()
+        val available=android.os.StatFs(path.absolutePath).availableBytes
+        require(DownloadProtocol.hasDiskSpace(available,needed)){tr("Depolama alanı yetersiz","Not enough storage space")}
     }
     fun messageAsync(o:JSONObject,binary:ByteArray?=null,reply:(Boolean)->Unit) {
         if(io.isShutdown){reply(false);return}
@@ -162,6 +172,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                         var f=File(folder,name);var n=1;while(f.exists()){f=File(folder,"${n++}_"+name)}
                         active[id]=Transfer(null,f,f.outputStream().buffered(256*1024),f.name,mime,o.optBoolean("preview"))
                     }
+                    startWatchdog()
                 }
                 "diag" -> {
                     val t=active[id]?:return false
@@ -175,6 +186,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                         t.uri?.let{c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.MIME_TYPE,mime)},null,null)}
                     }
                     t.expected=o.optLong("expected",-1).takeIf{it>=0}?:-1
+                    if(t.expected>=0)ensureDiskSpace(t,(t.expected-t.count).coerceAtLeast(0L))
                     t.lastActivity=android.os.SystemClock.elapsedRealtime()
                     state(id,DownloadPhase.RUNNING,bytes=t.count,total=t.expected)
                 }
@@ -195,6 +207,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                     require(DownloadProtocol.validChunk(t.count,o.optLong("offset",-1),data.size)){tr("Dosya parça sırası geçersiz","Invalid chunk sequence")}
                     require(binary!=null||data.size<=DownloadProtocol.LEGACY_CHUNK_BYTES){tr("Eski aktarım parçası çok büyük","Legacy transfer chunk too large")}
                     require(t.expected<0||data.size.toLong()<=t.expected-t.count){tr("Dosya boyutu aşıldı","File size exceeded")}
+                    ensureDiskSpace(t,data.size.toLong())
                     t.output.write(data);t.count+=data.size;t.writtenTotal+=data.size;t.lastActivity=android.os.SystemClock.elapsedRealtime()
                     if(t.lastActivity-t.lastReport>=400L){
                         t.lastReport=t.lastActivity
@@ -210,7 +223,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                     t.uri?.let{require(c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)},null,null)>0){tr("Dosya yayınlanamadı","Could not publish file")}}
                     t.diag.stage="done"
                     val snapshot=diagnostic(t)
-                    active.remove(id)
+                    active.remove(id);stopIdleWatchdog()
                     val uri=t.uri?:Uri.fromFile(t.file!!)
                     main.post{
                         val item=MediaHistory.add(c,t.name,t.mime,uri,null)
@@ -234,7 +247,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
             false
         }
     }
-    private fun cancel(id:String){active.remove(id)?.let{t->runCatching{t.output.close()};t.uri?.let{runCatching{c.contentResolver.delete(it,null,null)}};t.file?.delete()}}
+    private fun cancel(id:String){active.remove(id)?.let{t->runCatching{t.output.close()};t.uri?.let{runCatching{c.contentResolver.delete(it,null,null)}};t.file?.delete()};stopIdleWatchdog()}
     fun cancelAll(){if(!io.isShutdown)runCatching{io.execute{active.keys.toList().forEach{id->
         finish(id,DownloadPhase.FAILED,tr("Kaynak sayfa kapandı veya değişti","Source page closed or changed"))
     }}}}
@@ -318,6 +331,9 @@ object DownloadProtocol {
         if(!validChunk(offset,offset,size))return null
         return BinaryChunk(header[1],offset,header[3],packet.copyOfRange(end+1,packet.size))
     }
+    const val DISK_RESERVE_BYTES=64L*1024*1024
+    fun hasDiskSpace(available:Long,needed:Long)=
+        needed>=0&&available>=DISK_RESERVE_BYTES&&needed<=available-DISK_RESERVE_BYTES
     fun validChunk(count:Long,offset:Long,size:Int)=count>=0&&offset==count&&size in 1..CHUNK_BYTES&&count<=Long.MAX_VALUE-size
     fun complete(count:Long,total:Long,expected:Long)=count>=0&&count==total&&(expected==-1L||expected==count)
     fun errorLabel(reason:String)=when{
