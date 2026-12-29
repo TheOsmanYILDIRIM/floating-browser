@@ -14,7 +14,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
   Date:{now:()=>now},
   document:{documentElement:{},addEventListener(){},querySelectorAll(s){
    if(s==='[data-message-author-role]'&&agentUser&&['AGENT_REPLY','AGENT_REPLY_NO_TERMINAL','AGENT_TEAM_REPLY'].includes(state)){
-     const response=agentResponse??(state==='AGENT_TEAM_REPLY'?'Ready\n[FB_TEAM:0123456789abcdef0123456789abcdef:READY:{}]':'Working\n[FB_START:0123456789abcdef0123456789abcdef:WAKE:10]');
+     const response=agentResponse??(state==='AGENT_TEAM_REPLY'?'Hazırım, görevimi bekliyorum.':'Working\nSenden şunları istiyorum:\n10 saniye sonra bana tekrar yaz.\nİsteklerim bu kadar.');
      return [agentUser,{...el,innerText:response,textContent:response,getAttribute:k=>k==='data-message-author-role'?'assistant':k==='data-message-id'?'assistant-new':null,closest:()=>({querySelector:()=>state==='AGENT_REPLY'?el:null})}];
    }
    if(s.includes('stop-button'))return state==='BUSY'?[el]:[];
@@ -37,7 +37,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
 test('diagnostic export reports command type without transcript or capability',()=>{
  const f=fixture(),key='0123456789abcdef0123456789abcdef';
  f.setAgent(key);f.agentUser('private user text [FB_CAP:'+key+']');
- f.agentResponse('private assistant text\nFB SIGNAL secret note');
+ f.agentResponse('private assistant text\nSenden şunları istiyorum:\nAna sohbete şu bilgiyi ilet: secret note\nİsteklerim bu kadar.');
  f.change('AGENT_REPLY');
  const result=f.diagnostics(),encoded=JSON.stringify(result);
  assert.equal(result.command,'SIGNAL');
@@ -124,24 +124,30 @@ test('team command without action controls needs a fresh capability and stable c
  f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+'] protocol',{'data-turn-id':'team-fresh'});
  f.change('AGENT_TEAM_REPLY');f.advance(4499);assert.equal(f.readReply(key),null);
  f.advance(1);f.tick();assert.equal(f.readReply(key).agentGrant,true);
- assert.match(f.readReply(key).text,/FB_TEAM/);
+ assert.equal(f.readReply(key).text,'Hazırım, görevimi bekliyorum.');
  const g=fixture();g.setAgent(key);g.agentUser('Task [FB_CAP:ffffffffffffffffffffffffffffffff] protocol');
  g.change('AGENT_TEAM_REPLY');g.advance(5000);g.tick();assert.equal(g.readReply(key),null);
 });
 test('compact command still requires a matching fresh grant',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
  f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+']',{'data-turn-id':'short-fresh'});
- f.agentResponse('FB HELP');f.change('AGENT_REPLY_NO_TERMINAL');f.advance(4500);f.tick();
+ f.agentResponse('Senden şunları istiyorum:\n\nKullanabileceğim istekleri bana göster.\n\nİsteklerim bu kadar.');f.change('AGENT_REPLY_NO_TERMINAL');f.advance(4500);f.tick();
  assert.equal(f.readReply(key).agentFreshUserGrant,true);
- const bad=fixture();bad.setAgent(key);bad.agentUser('Task without grant');bad.agentResponse('FB HELP');
+ const bad=fixture();bad.setAgent(key);bad.agentUser('Task without grant');bad.agentResponse('Senden şunları istiyorum:\n\nKullanabileceğim istekleri bana göster.\n\nİsteklerim bu kadar.');
  bad.change('AGENT_REPLY_NO_TERMINAL');bad.advance(5000);bad.tick();assert.equal(bad.readReply(key),null);
 });
 test('compact loop reply reports only matching wake step',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
  f.setAgent(key);f.agentUser('[FB_WAKE:'+key+':7] Continue',{'data-turn-id':'wake7'});
- f.agentResponse('FB LOOP 60');f.change('AGENT_REPLY_NO_TERMINAL');f.advance(4500);f.tick();
+ f.agentResponse('Senden şunları istiyorum: 60 saniye sonra bana tekrar yaz. İsteklerim bu kadar.');f.change('AGENT_REPLY_NO_TERMINAL');f.advance(4500);f.tick();
  const reply=f.readReply(key);assert.equal(reply.wakeStep,7);assert.equal(reply.agentFreshUserGrant,false);
  assert.equal(f.readReply('ffffffffffffffffffffffffffffffff').wakeStep,-1);
+});
+test('retired command text cannot recover a no-terminal reply',()=>{
+ const key='0123456789abcdef0123456789abcdef',f=fixture();
+ f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+']',{'data-turn-id':'legacy'});
+ f.agentResponse('FB LOOP 60');f.change('AGENT_REPLY_NO_TERMINAL');f.advance(5000);f.tick();
+ assert.equal(f.readReply(key),null);
 });
 test('old grant visible before configuration is not a fresh completion',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
@@ -163,7 +169,7 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  const reply={id:"a1",getClientRects:visible,getAttribute:attrs({"data-message-role":"assistant"}),innerText:"Yeni cevap",textContent:"Yeni cevap"};
  const user={id:"u2",getClientRects:visible,getAttribute:attrs({"data-message-role":"user"}),innerText:"",textContent:""};
  let attachment=false,buttonEnabled=true,sendMode="normal",insertMode="normal",projectForm=false,submits=0,paired=false;
- const send={getClientRects:visible,get disabled(){return !buttonEnabled},getAttribute:k=>projectForm?({"data-composer-primary-action":"","type":"submit","aria-label":"Gönder"}[k]??null):({"data-testid":"composer-submit-button","aria-label":"Send message"}[k]??null),click(){clicks++;if(sendMode==="no-op")return;if(sendMode==="different"){user.innerText=user.textContent="Different";editor.innerText="";state="sent";return}if(sendMode==="hidden"){editor.innerText="";state="busy";return}if(sendMode==="silent"){editor.innerText="";state="idle";return}user.innerText=user.textContent=editor.innerText;editor.innerText="";state="sent"}};
+ const send={getClientRects:visible,get disabled(){return !buttonEnabled},getAttribute:k=>projectForm?({"data-composer-primary-action":"","type":"submit","aria-label":"Gönder"}[k]??null):({"data-testid":"composer-submit-button","aria-label":"Send message"}[k]??null),click(){clicks++;if(sendMode==="no-op")return;if(sendMode==="different"){user.innerText=user.textContent="Different";editor.innerText="";state="sent";return}if(sendMode==="hidden"){editor.innerText="";state="busy";return}if(sendMode==="silent"){editor.innerText="";state="idle";return}user.innerText=user.textContent=editor.innerText;editor.innerText="";if(sendMode==="fast"){paired=true;user.id="u-fast";reply.innerText=reply.textContent="Already answered";state="reply";return}state="sent"}};
  const area={querySelectorAll:()=>[send],querySelector:()=>attachment?{}:null,
    getAttribute:k=>projectForm?({"data-composer-placement":"home","data-chatgpt-composer":""}[k]??null):null,
    requestSubmit(button){assert.equal(button,send);submits++;if(sendMode==="no-op")return;user.innerText=user.textContent=editor.innerText;editor.innerText="";state="sent"}};
@@ -200,6 +206,15 @@ test("quick send verifies exact draft and clicks only once",()=>{
  f.setButton(false);assert.equal(f.w.__floatingQuickCommit(),"WAIT_BUTTON");assert.equal(f.counts().clicks,0);
  f.setButton(true);assert.equal(f.w.__floatingQuickCommit(),"WAIT");assert.equal(f.w.__floatingQuickCommit(),"STALE");
  assert.equal(f.w.__floatingQuickStatus(),"SENT");assert.deepEqual(f.counts(),{clicks:1,insertions:1});
+});
+test("loop send confirms exact new user turn even if assistant already answered",()=>{
+ const f=sendFixture();f.setSendMode("fast");
+ const message="[FB_WAKE:"+"a".repeat(32)+":1] Kontrol et.";
+ assert.equal(f.prepare(message),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit(),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus(),"SENT");
+ assert.equal(f.w.__floatingQuickCommit(),"STALE");
+ assert.equal(f.counts().clicks,1);
 });
 test("automated unanswered click expires without replay or clearing the draft",()=>{
  const f=sendFixture();f.setSendMode("no-op");

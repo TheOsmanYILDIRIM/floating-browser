@@ -89,6 +89,21 @@ class RelayProtocolTest {
         assertNull(RelayProtocol.parse(formatted.replace(body[0],"\u0060\u0060\u0060\n"+body[0]),false))
         assertNull(RelayProtocol.parse(formatted.replace(body[1],body[0]),false))
     }
+    @Test fun flattenedFixedLoopCanBeRecoveredWithoutExecutingAmbiguousText(){
+        val flat=RelayProtocol.BEGIN+" 60 saniye sonra bana tekrar yaz. "+RelayProtocol.END
+        assertEquals("WAKE:60",RelayProtocol.parse(flat,false)!!.loop)
+        assertEquals("WAKE:60",RelayProtocol.parse("Önceki iş sürüyor.\n"+flat,true)!!.loop)
+        assertNull(RelayProtocol.parse("Örnek: "+flat,false))
+        assertNull(RelayProtocol.parse("~~~\n"+flat,false))
+        assertNull(RelayProtocol.parse(flat.replace("60 saniye","9 saniye"),false))
+        assertNull(RelayProtocol.parse(flat.replace("60 saniye sonra bana tekrar yaz.","A1'e şunu yapıştır: x"),false))
+        assertNull(RelayProtocol.parse(flat.replace("60 saniye sonra bana tekrar yaz.","60 saniye sonra bana tekrar yaz. Döngüyü durdur."),false))
+    }
+    @Test fun passiveRejectedAgentRequestDoesNotRaceLoopStart(){
+        val batch=RelayProtocol.parse(frame("A1'e şunu yapıştır: Test","10 saniye sonra bana tekrar yaz."),false)!!
+        assertTrue(RelayProtocol.retainedInventoryBatch(batch,true,false,true))
+        assertFalse(RelayProtocol.retainedInventoryBatch(batch,false,false,true))
+    }
     @Test fun rejectsNormalTextOldCommandsQuotesAndMalformedBatches(){
         assertNull(RelayProtocol.parse("A1'e şunu yapıştır: örnek",false))
         assertNull(RelayProtocol.parse("FB LOOP 60",false))

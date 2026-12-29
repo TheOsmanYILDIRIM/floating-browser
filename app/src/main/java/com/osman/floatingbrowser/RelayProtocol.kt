@@ -20,8 +20,20 @@ internal object RelayProtocol {
         if(field!=null)data.put(field,value)
         return AgentTeamProtocol.Command(op,data)
     }
-    fun parse(text:String,worker:Boolean):Batch?=runCatching{
+    // Markdown can collapse soft line breaks into a single visible paragraph.
+    // Recover only an unambiguous, fixed single request. Never split free-form
+    // task text or treat an inline/quoted example in prose as a command.
+    private fun frameLines(text:String):List<String>{
         val lines=text.trimEnd().lines()
+        val last=lines.lastOrNull().orEmpty()
+        if(!last.startsWith(BEGIN+" ")||!last.endsWith(" "+END))return lines
+        val body=last.removePrefix(BEGIN+" ").removeSuffix(" "+END)
+        if(!seconds.matches(body)&&body !in setOf(HELP,"Döngüyü tamamla.","Döngüyü durdur.","Yanıtımı bekle."))return lines
+        return lines.dropLast(1)+listOf(BEGIN,body,END)
+    }
+    fun hasEnvelope(text:String)=text.contains(BEGIN)||text.contains(END)
+    fun parse(text:String,worker:Boolean):Batch?=runCatching{
+        val lines=frameLines(text)
         require(lines.lastOrNull()==END&&lines.count{it==BEGIN}==1&&lines.count{it==END}==1)
         val start=lines.indexOf(BEGIN)
         require(lines.take(start).count{it.trimStart().startsWith("```")||it.trimStart().startsWith("~~~")}%2==0)
@@ -126,10 +138,10 @@ internal object RelayProtocol {
         require(!(worker&&loop!=null&&commands.any{it.op in setOf("DONE","STOP","BLOCKED")}))
         Batch(commands,loop)
     }.getOrNull()
-    // A passive-team status query with a loop must use the loop's sole
-    // send path, not a standalone receipt racing the loop start.
+    // Passive-team queries/rejections with a loop must use its sole send path.
+    // A rejected sibling cannot race the start with a separate composer send.
     fun retainedInventoryBatch(batch:Batch?,fresh:Boolean,wake:Boolean,starting:Boolean):Boolean =
-        batch!=null&&batch.commands.any{AgentTeamProtocol.inventory(it)}&&
+        batch!=null&&batch.commands.isNotEmpty()&&
             batch.commands.none{it.op in setOf("PLAN","HELP","READY","DELETE")}&&
             (wake||fresh&&starting&&batch.loop?.startsWith("WAKE:")==true)
     // A verified wake authorizes eligible operations individually. An ineligible
@@ -143,7 +155,7 @@ internal object RelayProtocol {
         if(step==null&&!action.startsWith("WAKE:"))return null
         return if(step==null)"[FB_START:"+key+":"+action+"]" else "[FB_AGENT:"+key+":"+step+":"+action+"]"
     }
-    fun envelope()="Yalnız gerçek bir istek olduğunda yanıtın sonunda, kod bloğu dışında ayrı satırlarda "+BEGIN+" ile başla, her satıra bir istek yaz ve "+END+" ile bitir. En fazla 12 istek; normal sohbeti bu bölümün dışında tut. Yetki sınırlarını aşma."
+    fun envelope()="Yalnız gerçek bir istek olduğunda yanıtın sonunda, kod bloğu dışında ayrı satırlarda "+BEGIN+" ile başla, her isteği ayrı paragrafta yaz (araya boş satır koy) ve "+END+" ile bitir. En fazla 12 istek; normal sohbeti bu bölümün dışında tut. Yetki sınırlarını aşma."
     fun loopHelp()=LOOP+" (10–3600 saniye) / Döngüyü tamamla. / Döngüyü durdur. / Yanıtımı bekle. Yalnız mevcut yetkili iş. Gerçek onayı atlama."
     fun workerHelp()="Sonucumu ana sohbete ilet: … / Ana sohbete beklediğimi söyle: … / Ana sohbete ilerleyemediğimi söyle: … / Ana sohbete şu bilgiyi ilet: … / Ana sohbete durduğumu söyle: … . Başka ajan veya alt sekme açma yetkin yok."
     fun rootHelp()="A1'e yeni sohbet aç ve şunu yapıştır: … / A2'ye yeni sohbet aç, takip et ve şunu yapıştır: … / A1'e şunu yapıştır: … / A1 ve A2 bitince cevaplarını bana ilet. / Ajanların durumunu bildir. / A1'in hata kayıtlarını bana ilet. / Tamamlanan sekmeleri kapat."

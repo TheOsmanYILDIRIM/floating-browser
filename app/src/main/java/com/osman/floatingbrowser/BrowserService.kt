@@ -703,11 +703,11 @@ class BrowserService:Service() {
             val loop=SmartLoops.visibleRun(window.s)
             if(w.state==AgentWork.WORKING&&loop?.agentKey?.isNotBlank()==true&&loop.status in setOf(LoopStatus.DONE,LoopStatus.STOPPED)&&
                 teamLoopNotices.size<256&&teamLoopNotices.add(loop.token)){
-                mail(live,id,"Smart Loop ended. Verify the task checkpoint and report TEAM DONE, WAIT or SIGNAL as appropriate.")
+                mail(live,id,"Tekrar yazma döngüsü sona erdi. Önceki görevin sonucunu doğrula ve güncel Türkçe istek bölümünde ana sohbete durumunu bildir.")
             }
             // IDLE/READY with no pending delivery or loop is not proof of
             // work. Report a stall once; do not automatically resend anything.
-            if(w.state==AgentWork.WORKING&&now-w.since>90000L&&window.s.phase in setOf(Phase.IDLE,Phase.READY)&&
+            if(w.state==AgentWork.WORKING&&window.teamIdleAge(w.since,now)>90000L&&window.s.phase in setOf(Phase.IDLE,Phase.READY)&&
                 window.teamCanSend()&&draftClear&&teamMail.none{it.root==live.root&&it.target==id}&&
                 !w.note.startsWith("Idle without status")){
                 workerState(live.root,w,AgentWork.WORKING,"Idle without status; inspect")
@@ -1580,6 +1580,7 @@ class BrowserService:Service() {
         internal fun agentTabReady(t:AgentTeam,url:String)=agentTabGate.ready(t.deadline,pageEpoch,url)
         internal fun agentRouteExpired(now:Long)=agentTabGate.routeExpired(now)
         internal fun teamUncertain()=teamSendUncertain
+        internal fun teamIdleAge(since:Long,now:Long)=now-maxOf(since,teamProgressAt)
         internal fun relayWatchIssue(w:AgentWorker,now:Long):String?{
             if(w.state==AgentWork.BLOCKED)return null
             val age=now-w.since
@@ -1597,7 +1598,7 @@ class BrowserService:Service() {
                     now-loop.due>90000L&&s.phase in setOf(Phase.IDLE,Phase.READY))
                     return "Döngü mesajından sonra yeni yanıt algılanmadı."
             }
-            if(w.state==AgentWork.WORKING&&age>90000L&&s.phase in setOf(Phase.IDLE,Phase.READY)&&
+            if(w.state==AgentWork.WORKING&&now-maxOf(w.since,teamProgressAt)>90000L&&s.phase in setOf(Phase.IDLE,Phase.READY)&&
                 loop?.status!=LoopStatus.RUNNING&&pendingDelivery==null&&!deliveryInFlight&&
                 !w.note.startsWith("Idle without status"))
                 return "90 saniyedir yeni yanıt veya durum bildirimi yok."
@@ -1850,6 +1851,7 @@ class BrowserService:Service() {
                 agentReplyReading=false
                 if(!attached||v!==web||pageEpoch!=epoch||v.url!=url||s.phase!=Phase.READY)return@evaluateJavascript
                 var relayLoopText:String?=null
+                var relayBatch:RelayProtocol.Batch?=null
                 val reply=runCatching{
                     val o=JSONObject(raw?:"null")
                     if(o.optString("url")!=url||o.optInt("revision")!=revision)null
@@ -1861,10 +1863,14 @@ class BrowserService:Service() {
                         val fresh=o.optBoolean("agentFreshUserGrant")
                         val helpGrant=o.optBoolean("agentGrant")&&observedHeader.isNotBlank()&&observedHeader==helpHeader&&helpUrl==url&&helpKey==grantKey&&standaloneDelivery==null&&!quickSending
                         val eventGrant=o.optBoolean("agentGrant")&&observedHeader.isNotBlank()&&observedHeader==lastTeamDeliveryHeader&&pendingDelivery==null&&teamOf(s.id)?.let{teamValid(it)}==true
-                        val shortProof=fresh||helpGrant||eventGrant||run!=null&&o.optString("userMessageId").isNotBlank()&&o.optInt("wakeStep",-1)==run.count
-                        relayLoopText=if(shortProof&&!o.optBoolean("truncated"))RelayProtocol.canonical(RelayProtocol.parse(rawText,s.agentParent.isNotBlank()),grantKey,run?.count) else null
-                        CompletedReply(url,revision,rawText,o.optBoolean("truncated"),
+                        val answer=CompletedReply(url,revision,rawText,o.optBoolean("truncated"),
                             (0 until minOf(a?.length()?:0,12)).map{a!!.optString(it).take(160)},o.optString("userMessageId").take(128))
+                        val wakeProof=loopTeamWakeProof(run,SystemClock.elapsedRealtime(),grantKey,answer,o.optInt("wakeStep",-1))
+                        relayBatch=if(!answer.truncated)RelayProtocol.parse(rawText,s.agentParent.isNotBlank()) else null
+                        // One parse, one verified turn; the internal loop token is never read from model prose.
+                        if(fresh||helpGrant||eventGrant||wakeProof)
+                            relayLoopText=RelayProtocol.canonical(relayBatch,grantKey,run?.count)
+                        answer
                     }
                 }.getOrNull()
                 if(reply==null||reply.text.isBlank()){
@@ -1893,11 +1899,11 @@ class BrowserService:Service() {
                     releaseUncertainOnFreshTurn(uncertainAttempt,url,reply.userMessageId,completedReplyFreshGrant)){
                     releaseAttempt("fresh_user_turn")
                 }
-                if(SmartLoops.agentEnabled&&grantKey==agentCapabilityKey){
+                if(SmartLoops.agentEnabled&&grantKey==agentCommandKey()){
                     val loop=SmartLoops.visibleRun(s)
                     val loopOwnsReply=loop?.let{it.agentKey.isNotEmpty()&&it.blocksNewStart(SystemClock.elapsedRealtime())}==true
                     val status=runCatching{JSONObject(raw?:"null").optString("agentGrantStatus","unknown")}.getOrDefault("unknown")
-                    val batch=RelayProtocol.parse(reply.text,s.agentParent.isNotBlank())
+                    val batch=relayBatch
                     val command=AgentLoopProtocol.parseStart(relayLoopText.orEmpty(),grantKey)
                     val teamCommands=batch?.commands.orEmpty()
                     val teamCommand=teamCommands.firstOrNull()
@@ -1998,7 +2004,7 @@ class BrowserService:Service() {
                             }
                         }
                         loopOwnsReply->"loop:continuation"
-                        command==null->"no-start-command"
+                        command==null->if(batch==null&&RelayProtocol.hasEnvelope(reply.text))"relay:invalid-envelope" else "no-start-command"
                         liveTeam!=null&&!completedReplyFreshGrant&&worker?.assignment?.allowLoop!=true->"team:loop-opt-in-required"
                         commandLedger.full()->"turn-limit"
                         !commandLedger.canTry(turnKey,revision)->"already-consumed"
@@ -2010,7 +2016,7 @@ class BrowserService:Service() {
                         else->"blocked:chat-or-run"
                     }
                     if(helpGrant&&diagnostic!="team:delivery-proof-pending")helpHeader=""
-                    if(verifiedWorker&&liveTeam!=null&&diagnostic in setOf("no-start-command","team:rejected","team:identity-proof-required","truncated","blocked:chat-or-run","team:loop-opt-in-required")){
+                    if(verifiedWorker&&liveTeam!=null&&diagnostic in setOf("no-start-command","relay:invalid-envelope","team:rejected","team:identity-proof-required","truncated","blocked:chat-or-run","team:loop-opt-in-required")){
                         // A correction is a side effect; at most one per granted
                         // turn. Accepted actions are never replayed on regenerate.
                         commandLedger.accept(turnKey)

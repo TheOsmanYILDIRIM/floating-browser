@@ -100,6 +100,32 @@
    }
    function publish(state){if(last!==state){last=state;window.__floatingChatTools?.onPhase(state);post({kind:"phase",value:state,url:location.href});}}
    function cancelReady(){if(readyTimer)clearTimeout(readyTimer);readyTimer=0;readySignature="";}
+   // Observation only. Kotlin remains the sole authority for request execution.
+   const relayBegin="Senden şunları istiyorum:",relayEnd="İsteklerim bu kadar.",relayHelp="Kullanabileceğim istekleri bana göster.";
+   const fixedLoop=line=>/^[1-9][0-9]{0,3} saniye sonra bana tekrar yaz\.$/.test(line)||["Döngüyü tamamla.","Döngüyü durdur.","Yanıtımı bekle."].includes(line);
+   function relayBody(text){
+     let lines=String(text||"").trimEnd().split(/\r?\n/);
+     const last=lines.at(-1)||"";
+     if(last.startsWith(relayBegin+" ")&&last.endsWith(" "+relayEnd)){
+       const body=last.slice(relayBegin.length+1,-relayEnd.length-1);
+       if(fixedLoop(body)||body===relayHelp)lines=lines.slice(0,-1).concat(relayBegin,body,relayEnd);
+     }
+     const start=lines.indexOf(relayBegin);
+     if(start<0||lines.at(-1)!==relayEnd||lines.filter(x=>x===relayBegin).length!==1||lines.filter(x=>x===relayEnd).length!==1||
+        lines.slice(0,start).filter(x=>/^\s*(?:\x60{3}|~~~)/.test(x)).length%2!==0)return null;
+     const body=lines.slice(start+1,-1).filter(x=>x!=="");
+     if(!body.length||body.length>12||body.some(x=>x!==x.trim()||/^(?:\x60{3}|~~~)/.test(x)))return null;
+     return body;
+   }
+   function relayDiagnostic(text){
+     const body=relayBody(text);
+     if(!body)return "NONE";
+     if(body.some(fixedLoop))return "LOOP";
+     if(body.length===1&&body[0]===relayHelp)return "HELP";
+     const worker=[["Sonucumu ana sohbete ilet: ","DONE"],["Ana sohbete beklediğimi söyle: ","WAIT"],["Ana sohbete ilerleyemediğimi söyle: ","BLOCKED"],["Ana sohbete şu bilgiyi ilet: ","SIGNAL"],["Ana sohbete durduğumu söyle: ","STOP"]];
+     for(const [prefix,op] of worker)if(body.some(line=>line.startsWith(prefix)))return op;
+     return "TEAM";
+   }
    let agentScanStatus="waiting";
    function scan(){
      if(url!==location.href){
@@ -120,9 +146,10 @@
      // Remember a real busy transition even if native polling misses the stop button.
      // A cleared composer and a new busy state after our one click are the same
      // acceptance evidence used by quick replies; no automatic retry.
-     if(quick?.manual&&quick.state==="WAIT"&&manualDestination(quick.url,location.href)&&state==="BUSY"){
-       const editor=composer();
-       if(editor&&!draft(editor))quick.accepted=true;
+     if(quick?.state==="WAIT"&&(quick.manual?manualDestination(quick.url,location.href):quick.url===location.href)&&state==="BUSY"){
+       const editor=composer(),u=latestUser();
+       const contradictory=u&&userId(u)!==quick.beforeUserId&&!nativeDraftMatches(messageBody(u)||u,quick.text);
+       if(editor&&!draft(editor)&&!contradictory)quick.accepted=true;
      }
      if(state==="BUSY"){
        agentCandidate="";
@@ -165,11 +192,9 @@
        // an exact final protocol line plus a fresh grant and 4.5s stable
        // response is sufficient; arbitrary prose is not.
        const text=replyText(latestMessage()),finalLine=text.trimEnd().split(/\r?\n/).at(-1)||"";
-       const start=finalLine.match(/^\[FB_START:([a-f0-9]{32}):WAKE:([0-9]{1,4})\]$/);
-       const step=finalLine.match(/^\[FB_AGENT:([a-f0-9]{32}):[0-9]{1,3}:(?:WAKE:([0-9]{1,4})|DONE|STOP|NEED_USER)\]$/);
-       const matched=start||step;
-       const team=finalLine.match(/^\[FB_TEAM:([a-f0-9]{32}):(PLAN|READY|WAKE|SIGNAL|WAIT|DONE|STOP|BLOCKED|INSPECT|RECOVER|HANDOFF|CLOSE|REASON|DELETE|RENAME):(\{.{0,3400}\})\]$/);
-       const command=(finalLine==="İsteklerim bu kadar."&&text.trimEnd().split(/\r?\n/).filter(x=>x==="Senden şunları istiyorum:").length===1)||finalLine==="Hazırım, görevimi bekliyorum."||!!matched&&matched[1]===agentKey&&(!matched[2]||Number(matched[2])>=10&&Number(matched[2])<=3600)||!!team&&team[1]===agentKey||/^FB (?:HELP|READY|OPEN|LIST|INSPECT|SEND|WAIT|DONE|STOP|BLOCKED|SIGNAL|CLOSE|DELETE|RENAME|REASON|RECOVER|HANDOFF|LOOP)(?: .{1,3400})?$/.test(finalLine);
+       // Old command formats are not executable. Legacy READY is recognized
+       // only as identity evidence by the separate nonce-bound handshake.
+       const command=!!relayBody(text)||["Hazırım, görevimi bekliyorum.","FB READY","[FB_TEAM:"+agentKey+":READY:{}]"].includes(finalLine);
        // Missing status is diagnostic only; native also checks the exact delivery nonce.
        const delivered=!!ev.grant&&!!ev.teamHeader&&/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href));
        if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser&&(o.terminal||state==="IDLE"&&(command||delivered))){
@@ -264,8 +289,12 @@
      // omits the final paragraph. Keep action-button text out of the reply.
      const blocks=Array.from(e?.querySelectorAll?.('[data-markdown-text-style],.markdown,[data-bubble-text]')||[]);
      const outer=blocks.filter(b=>!blocks.some(parent=>parent!==b&&parent.contains?.(b)));
-     const value=outer.length>1?outer.map(b=>b.innerText||b.textContent||"").join("\n"):(body?.innerText||body?.textContent||"");
-     return value.trim();
+     const visible=outer.length>1?outer.map(b=>b.innerText||b.textContent||"").join("\n"):(body?.innerText||body?.textContent||"");
+     const raw=outer.length>1?outer.map(b=>b.textContent||b.innerText||"").join("\n"):(body?.textContent||"");
+     // A soft Markdown break is sometimes flattened by innerText. Recover
+     // actual text-node newlines only if the complete visible text is equivalent.
+     const flat=x=>x.replace(/\s+/g," ").trim();
+     return (!relayBody(visible)&&relayBody(raw)&&flat(raw)===flat(visible)?raw:visible).trim();
    }
    window.__floatingReadReply=(agentKey="")=>{
      scan();
@@ -745,10 +774,7 @@
        }
      }
      const latest=latestMessage("assistant"),value=latest?replyText(latest):"";
-     const line=value.trimEnd().split(/\r?\n/).at(-1)||"";
-     const op=/^FB (HELP|OPEN|LIST|SEND|INSPECT|DONE|WAIT|BLOCKED|SIGNAL|STOP|CLOSE|DELETE|RENAME|REASON|RECOVER|HANDOFF|LOOP|READY)(?: |$)/.exec(line)?.[1]||
-       /^\[FB_TEAM:[a-f0-9]{32}:(PLAN|READY|WAKE|WAIT|DONE|STOP|BLOCKED|SIGNAL|INSPECT|RECOVER|HANDOFF|CLOSE|REASON|DELETE|RENAME):/.exec(line)?.[1]||
-       (/^\[FB_(?:START|AGENT):/.test(line)?"LOOP":"NONE");
+     const op=relayDiagnostic(value);
      const grant=agentEvidence(agentKey),c=composer();
      return {schema:1,revision,phase:observed().state,grant:grant.grant,grantKind:grant.kind,wakeStep:grant.wakeStep??-1,
        deliveryHeaderPresent:!!grant.teamHeader,command:op,replyLength:value.length,
@@ -1080,7 +1106,7 @@
    window.__floatingReceiptPrepare=(url,rev,text,token,header,help=false,wakeStep=-1,wakeUser="")=>{
      if(!agentKey||agentScope!==hookScope()||!sameReply(url,rev)||!(help===true?url===location.href&&manualRoute(url):sameProjectChat(url,location.href))||
         !/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9-]{36}$/.test(header||"")||
-        typeof text!=="string"||!text.startsWith(header+"\n")||(help===true?!text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")||!replyText(latestMessage()).trimEnd().endsWith("Senden şunları istiyorum:\nKullanabileceğim istekleri bana göster.\nİsteklerim bu kadar."):text.includes("[FB_CAP:"))||
+        typeof text!=="string"||!text.startsWith(header+"\n")||(help===true?!text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")||!(relayBody(replyText(latestMessage()))?.length===1&&relayBody(replyText(latestMessage()))[0]===relayHelp):text.includes("[FB_CAP:"))||
         !token||agentFault()||deliveryUser(header))return "STALE";
      const ev=agentEvidence(agentKey);
      const wakeReceipt=!help&&Number.isInteger(wakeStep)&&wakeStep>0&&!!wakeUser&&ev.continuation&&ev.wakeStep===wakeStep&&ev.id===wakeUser;
@@ -1140,8 +1166,8 @@
      if(!quick||quick.state!=="PREPARED"||(quick.manual&&quick.token!==token))return "STALE";
      scan();
      const e=composer();
-     const currentUser=quick.manual?latestUser():null;
-     const unchanged=!quick.manual||(userId(currentUser)===quick.beforeUserId&&userText(currentUser)===quick.beforeUserText);
+     const currentUser=latestUser();
+     const unchanged=userId(currentUser)===quick.beforeUserId&&userText(currentUser)===quick.beforeUserText;
      if(!(quick.manual?manualReady(quick.url):sameReply(quick.url,quick.revision))||!unchanged||!e||composerHasAttachment(e)){quick.state="FAILED";return "STALE";}
      const matched=nativeDraftMatches(e,quick.text);
      if(!matched){
@@ -1180,10 +1206,15 @@
        return "WAIT";
      }
      if(location.href!==quick.url){quick.state="UNCERTAIN";return quick.state;}
-     const e=composer(),m=latestMessage();
-     const body=messageBody(m);
-     if((m!==quick.before&&role(m)==="user"&&nativeDraftMatches(body||m,quick.text))||
-       (observed().state==="BUSY"&&e&&!draft(e))){
+     const e=composer(),u=latestUser(),id=userId(u);
+     const changed=!!u&&(id?id!==quick.beforeUserId:u!==quick.beforeUser&&userText(u)!==quick.beforeUserText);
+     // A short response can already be the last message by the first poll.
+     // The exact NEW user turn is the acceptance evidence, not its DOM position.
+     if(changed&&nativeDraftMatches(messageBody(u)||u,quick.text)){
+       quick.state="SENT";return "SENT";
+     }
+     if(!changed&&(!u||userText(u)===quick.beforeUserText)&&
+       (quick.accepted||observed().state==="BUSY"&&e&&!draft(e))){
        quick.state="SENT";return "SENT";
      }
      if(Date.now()-quick.clickedAt>=12000){quick.state="UNCERTAIN";return quick.state;}
