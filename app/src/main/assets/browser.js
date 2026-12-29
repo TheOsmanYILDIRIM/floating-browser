@@ -84,10 +84,16 @@
    }
    // Authority stays in the currently configured WebView, never in a chat
    // capability string. The natural instruction is not a transferable key.
-   let loopInstruction="";
+   let loopInstruction="",loopIntent=null;
    const flatLoop=s=>String(s??"").replace(/\s+/g," ").trim();
    const hasLoopInstruction=text=>!!loopInstruction&&flatLoop(text).includes(flatLoop(loopInstruction));
    const wakeText=()=> "Önceki görevi kontrol et. "+loopInstruction;
+   // Record a locally observed send intent. Hydrated historical messages,
+   // even if they contain the same natural instruction, have no such proof.
+   function captureLoopIntent(text){
+     loopIntent=agentKey&&agentScope===hookScope()&&hasLoopInstruction(text)&&flatLoop(text)!==flatLoop(wakeText())
+       ?{key:agentKey,url:location.href,text,before:grantIdentity(latestUser()),userId:""}:null;
+   }
    function agentEvidence(key){
      if(!/^[a-f0-9]{32}$/.test(key)||key!==agentKey||agentScope!==hookScope()||!loopInstruction)
        return {grant:false,kind:"disabled",id:"",wakeStep:-1};
@@ -108,7 +114,10 @@
        id!==quick.beforeLoopUser&&(!quick.loopUserId||quick.loopUserId===id)&&
        orchestratorMessageMatches(user,quick.text);
      if(continuation)quick.loopUserId=id;
-     const grant=!!id&&id!==agentBaselineUser&&!isWake&&texts.some(hasLoopInstruction);
+     const grant=!!id&&!isWake&&loopIntent?.key===key&&route(loopIntent.url)===route(location.href)&&
+       id!==loopIntent.before&&(!loopIntent.userId||loopIntent.userId===id)&&
+       texts.some(hasLoopInstruction)&&orchestratorMessageMatches(user,loopIntent.text);
+     if(grant)loopIntent.userId=id;
      return {grant,continuation,kind:!id?"no-id":continuation?"wake":grant?"matched":"no-grant",id,teamHeader:"",wakeStep:continuation?quick.loopStep:-1};
    }
    function responseEvidence(){
@@ -174,10 +183,10 @@
        const destination=manualDestination(url,location.href);
        const sameTurn=busySeen&&destination;
        // Preserve a fresh capability through the verified first send's project-home redirect.
-       if(changed&&destination&&agentScope===location.hostname+route(url)&&quick?.manual&&
-          quick.url===url&&["WAIT","SENT"].includes(quick.state)&&
-          hasLoopInstruction(quick.text)){
-         agentScope=hookScope();
+       if(changed&&destination&&agentScope===location.hostname+route(url)&&loopIntent?.key===agentKey&&loopIntent.url===url){
+         agentScope=hookScope();loopIntent.url=location.href;
+       }else if(changed){
+         loopIntent=null;
        }
        if(changed&&destination&&orchestratorScope===location.hostname+route(url)&&quick?.manual&&
           quick.url===url&&["WAIT","SENT"].includes(quick.state)){
@@ -491,7 +500,7 @@
      // project-home redirect. Preserve the verified first-send transition.
      if(nextKey===agentKey&&agentKey&&agentScope!==o.scope)scan();
      if(nextKey!==agentKey||agentScope!==o.scope||nextInstruction!==loopInstruction){
-       agentKey=nextKey;agentScope=o.scope;loopInstruction=nextInstruction;agentCandidate="";
+       agentKey=nextKey;agentScope=o.scope;loopInstruction=nextInstruction;agentCandidate="";loopIntent=null;
        agentBaselineUser=grantIdentity(latestUser());
      }
      // User policy and capability are stable authority; role/status context
@@ -585,12 +594,13 @@
        const left=hookBoundary(value,old.plan.prefix,true),right=hookBoundary(value,old.plan.suffix,false);
        if((old.plan.prefix||old.plan.suffix)&&left>=0&&right>=0&&left+right<=value.length){
          if(!sameHookAuthority(plan,old.plan)){stopIntent(ev);hookError("stale-hook-draft");return;}
+         captureLoopIntent(value);
          return;
        }
      }
      const result=prepareHook(e,plan);
      if(!result){stopIntent(ev);hookError("size");return;}
-     if(!result.changed)return;
+     if(!result.changed){captureLoopIntent(result.text);return;}
      lastHookDraft={url:location.href,plan,result};
      stopIntent(ev);
      const ticket={plan,url:location.href,result,attempts:0,matched:hookDraftMatches(composer()||e,result)};
@@ -615,7 +625,8 @@
        hookReplay=null;
        // Exactly one click through the same verified control as native Write.
        replayingHook=true;
-       try{dispatchVerifiedSend(current,send);}catch(_){hookError("click-failed");}finally{replayingHook=false;}
+       captureLoopIntent(ticket.result.text);
+       try{dispatchVerifiedSend(current,send);}catch(_){loopIntent=null;hookError("click-failed");}finally{replayingHook=false;}
      }
      setTimeout(replay,40);
    }
@@ -776,7 +787,8 @@
      const button=sendButton(e);
      if(!button)return "WAIT_BUTTON";
      quick.state="WAIT";quick.clickedAt=Date.now();
-     try{dispatchVerifiedSend(e,button);}catch(_){quick.state="FAILED";return "CLICK_FAILED";}
+     captureLoopIntent(quick.text);
+     try{dispatchVerifiedSend(e,button);}catch(_){loopIntent=null;quick.state="FAILED";return "CLICK_FAILED";}
      return "WAIT";
    };
    window.__floatingQuickStatus=(token="")=>{

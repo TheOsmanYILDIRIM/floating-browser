@@ -305,8 +305,6 @@ internal object AgentDotLayout{
     fun y(index:Int)=.21f+.19f*index
 }
 internal fun agentRoleLabel(value:String)=value.replace(Regex("\\s+")," ").trim().take(48).ifBlank{"Alt ajan"}
-internal fun agentIdentityMessage(key:String,a:AgentAssignment,attempt:String):String=
-    "[FB_TEAM_EVENT] Identity check: "+a.id+"\nAttempt: "+attempt+"\n[FB_CAP:"+key+"]\n"+a.id+", henüz göreve başlama. Son satıra aynen şu cümleyi yaz:\nHazırım, görevimi bekliyorum."
 internal data class AgentIdentityTicket(val source:String,val project:String,val key:String,val message:String,val deadline:Long,val attemptId:String=""){
     fun accepts(url:String,now:Long)=now<deadline&&AgentProject.fromChat(url)==project&&(NativeChatInput.destination(source,url)||AgentProject.sameConversation(source,url))
     // Must match the WebView's exact identity evidence formats. This is only

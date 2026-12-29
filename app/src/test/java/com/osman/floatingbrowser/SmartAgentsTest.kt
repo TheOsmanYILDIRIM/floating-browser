@@ -524,14 +524,14 @@ class SmartAgentsTest {
         assertEquals(Phase.UNKNOWN,restored[1].phase)
         assertFalse(BrowserState.encode(restored).contains("FB_CAP"))
     }
-    @Test fun identityHandshakeContainsNoTaskReferenceOrFullHook(){
-        val assignment=AgentAssignment("A1","Test","Verify source","https://github.com/example/project",emptySet())
-        val message=agentIdentityMessage(key,assignment,"unique-attempt")
-        assertTrue(message.contains("[FB_CAP:"+key+"]"))
-        assertTrue(message.endsWith("Hazırım, görevimi bekliyorum."))
-        assertFalse(message.contains(assignment.task))
-        assertFalse(message.contains(assignment.ref))
-        assertTrue(message.length<400)
+    @Test fun currentAssignmentHasNoRetiredIdentityHandshake(){
+        val reference="https://github.com/example/project/issues/1"
+        val message=OrchestratorProtocol.assignmentMessage(OrchestratorProtocol.Assignment("A1",reference))
+        assertTrue(message.startsWith("A1, şu görevi yürüt: "+reference))
+        assertTrue(message.contains(OrchestratorProtocol.RULES))
+        assertFalse(message.contains("[FB_"))
+        assertFalse(message.contains(key))
+        assertFalse(message.contains("Hazırım, görevimi bekliyorum."))
     }
 
     @Test fun identityEvidenceMatchesWebViewFormatsAndExactKey(){
