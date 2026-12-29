@@ -117,8 +117,12 @@
        turn?.getAttribute?.("data-message-id")||user.getAttribute?.("data-turn-id")||turn?.getAttribute?.("data-turn-id")||
        (unit&&/^.+:user$/.test(unit)?"unit:"+unit:"")||user.id||turn?.id;
      if(id)return String(id).slice(0,128);
-     const variants=bubbleTextVariants(messageBody(user));
-     const value=String(variants.at(-1)||userText(user)).replace(/\s+/g," ").trim();if(!value)return "";
+     const body=messageBody(user),variants=bubbleTextVariants(body);
+     const rawCount=[body?.innerText,body?.textContent].filter(v=>typeof v==="string").length;
+     // Prefer the normalized visible text both with and without an expand
+     // control; switching between innerText and concatenated textContent
+     // when a bubble expands must not manufacture a new content identity.
+     const value=String(variants[rawCount]??variants[0]??userText(user)).replace(/\s+/g," ").trim();if(!value)return "";
      let hash=2166136261;for(let i=0;i<value.length;i++)hash=Math.imul(hash^value.charCodeAt(i),16777619);
      return "content:"+value.length+":"+(hash>>>0).toString(16);
    }
@@ -139,15 +143,16 @@
      // A rehydrated/replaced old bubble, detached anchor, or mere BUSY never
      // suffices. No message text, marker, or nonce is added to the chat.
      const q=quick;
-     const intent=q&&["WAIT","SENT","UNCERTAIN"].includes(q.state)&&
-       (q.exactOrchestrator||q.loopStep>0)&&q.url===location.href?
-       {user:q.beforeUser,assistant:q.before,raw:q.beforeRawIdentity,text:q.text}:
-       loopIntent?.url===location.href?loopIntent.anchor:null;
-     if(intent&&intent.raw===raw&&rawGrantIdentity(intent.user)===raw&&
+     const verifiedClick=q&&["WAIT","SENT","UNCERTAIN"].includes(q.state)&&
+       (q.exactOrchestrator||q.loopStep>0)&&q.url===location.href;
+     const owner=verifiedClick?q:loopIntent?.url===location.href?loopIntent:null;
+     const intent=verifiedClick?{user:q.beforeUser,assistant:q.before,raw:q.beforeRawIdentity,text:q.text}:owner?.anchor;
+     if(owner&&!owner.appendedUser&&intent&&intent.raw===raw&&rawGrantIdentity(intent.user)===raw&&
         role(intent.user)==="user"&&role(intent.assistant)==="assistant"&&
         orderedSeparate(intent.user,intent.assistant)&&orderedSeparate(intent.assistant,user)&&
         orchestratorMessageMatches(user,intent.text)){
        const id=raw+":turn:"+(++localTurnSequence);
+       owner.appendedUser=user;
        localTurnIds.set(user,{url:location.href,raw,id});
        return id;
      }

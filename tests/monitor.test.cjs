@@ -257,6 +257,9 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  },finishRepeat(){
    const answer={...reply,id:"new-answer",innerText:"New result\n\nGörevimi tamamladım.",textContent:"New result\n\nGörevimi tamamladım.",compareDocumentPosition:()=>2};
    repeatHistory.push(answer);state="reply";w.__floatingPhase();advance(5000);
+ },appendUntrackedRepeat(){
+   repeatTurn={...user,id:"",isConnected:true,compareDocumentPosition:()=>4};
+   repeatHistory.push(repeatTurn);state="sent";w.__floatingPhase();
  },bubbleToggle(label="Daha fazla göster",following=""){
    const node={innerText:label,textContent:label,parentNode:user,nextSibling:following?{textContent:following,nextSibling:null}:null};
    user.innerText+="\n\n"+label+following;user.textContent=user.innerText;
@@ -1203,6 +1206,9 @@ test("same assignment in ID-less reused chat confirms only a structurally append
      assert.ok(result);assert.equal(result.orchestratorExpected,true);
      assert.equal(result.orchestratorFresh,true);assert.equal(result.agentFreshUserGrant,true);
      assert.equal(result.userMessageId,after);
+     // The same verified click cannot mint a second private turn alias.
+     f.appendUntrackedRepeat();
+     assert.equal(f.w.__floatingSnapshot().orchestratorUserId,before);
    }else{
      assert.equal(f.w.__floatingQuickStatus("one"),"WAIT");
      f.advance(45000);assert.equal(f.w.__floatingQuickStatus("one"),"UNCERTAIN");
