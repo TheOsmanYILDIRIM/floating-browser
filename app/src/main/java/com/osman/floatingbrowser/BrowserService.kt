@@ -265,7 +265,13 @@ class BrowserService:Service() {
         val root=orchestratorRoot(window.s)
         val stage=context.stage?:return
         if(window.s.id==root){
-            if(!stage.canNotify()||!ready||!draftClear||!window.orchestratorCanSend())return
+            if(!stage.canNotify())return
+            if(ready&&draftClear&&window.orchestratorHasUncertain()){
+                orchestrators[root]=context.copy(stage=stage.copy(notice=OutboxState.UNCERTAIN))
+                orchestratorError(window,"Tamamlanma bildirimi önceki teyitsiz gönderim nedeniyle engellendi. Mesajı elle kopyalayabilirsin.")
+                return
+            }
+            if(!ready||!draftClear||!window.orchestratorCanSend())return
             if(!context.active(url))return
             orchestrators[root]=context.copy(stage=stage.copy(notice=OutboxState.PENDING))
             fun current()=orchestrators[root]?.let{it.generation==context.generation&&it.stage?.id==stage.id&&it.stage?.notice==OutboxState.PENDING&&it.active(window.s.url)}==true
@@ -728,6 +734,20 @@ class BrowserService:Service() {
             val role=orchestratorFor(s)?.let{if(s.agentParent.isBlank())"0" else s.agentAlias.takeIf{it in OrchestratorProtocol.slots}}
             return loopSuffix()+(role?.let{"\n\n"+OrchestratorProtocol.rolePrompt(it)}?:"")
         }
+        // Only live, per-window proof. Never store private message text in the outbox.
+        private var liveSendReceipt:LiveSendReceipt?=null
+        private fun receiptConfig(url:String):JSONObject?{
+            val p=liveSendReceipt?.takeIf{it.armed}?.bind(url)?:return null
+            liveSendReceipt=p
+            return JSONObject().put("id",p.id).put("route",p.route).put("bound",p.bound).put("before",p.before)
+                .put("text",p.text).put("key",p.key).put("step",p.step).put("generation",p.generation)
+        }
+        private fun recordSendIntent(o:JSONObject){
+            val p=liveSendReceipt?:return
+            if(p.armed||p.id!=o.optString("id")||p.route!=o.optString("url")||!p.accepts(web.url.orEmpty()))return
+            liveSendReceipt=p.copy(before=o.optString("before").take(128),armed=true)
+            syncPromptHook(true)
+        }
         private var orchestratorUser=""
         private var orchestratorObservedUrl=""
         private var orchestratorObserved=false
@@ -826,6 +846,7 @@ class BrowserService:Service() {
         fun refreshAgentSetting(){
             // Old grants must not become valid again when re-enabled.
             agentCapabilityKey=java.util.UUID.randomUUID().toString().replace("-","")
+            liveSendReceipt=null
             commandLedger.clear()
             syncPromptHook(true)
         }
@@ -839,16 +860,17 @@ class BrowserService:Service() {
         fun matchesReply(reply:CompletedReply):Boolean =
             attached&&s.mode==Mode.MINI&&s.phase==Phase.READY&&completedReply==reply&&web.url==reply.url&&chatHost(Uri.parse(reply.url).host)
         private var completedReplyFreshGrant=false
+        private var completedReplyWakeProof=false
         private var verifiedRelayLoopText:String?=null
         private fun clearCompletedReply(){
             replyReadTicket++;agentReplyReading=false;agentScanSettling=false
-            completedReplyFreshGrant=false;verifiedRelayLoopText=null;completedReply=null;readRevision=-1;readUrl=""
+            completedReplyFreshGrant=false;completedReplyWakeProof=false;verifiedRelayLoopText=null;completedReply=null;readRevision=-1;readUrl=""
             if(replyPopupId==s.id)closeReplyPopup()
         }
         private fun tickLoop(revision:Int,url:String){
             val reply=completedReply?.takeIf{it.revision==revision&&it.url==url}
             val internalReply=if(SmartLoops.visibleRun(s)?.agentKey?.isNotBlank()==true)reply?.copy(text=verifiedRelayLoopText.orEmpty()) else reply
-            SmartLoops.tick(s.id,url,s.phase,internalReply,completedReplyFreshGrant){message,guard,done->
+            SmartLoops.tick(s.id,url,s.phase,internalReply,completedReplyFreshGrant||completedReplyWakeProof){message,guard,done->
                 if(reply==null){done("No confirmed reply");return@tick}
                 sendQuickReply(reply,message,done,guard)
             }
@@ -914,6 +936,7 @@ class BrowserService:Service() {
                 // Smart Loop is independent. Only the existing loop envelope is canonicalized.
                 val run=SmartLoops.visibleRun(s)?.takeIf{it.agentKey==grantKey&&!it.obsolete(SystemClock.elapsedRealtime())&&it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)}
                 val wakeProof=loopTeamWakeProof(run,SystemClock.elapsedRealtime(),grantKey,reply,o.optInt("wakeStep",-1))
+                completedReplyWakeProof=wakeProof
                 val batch=if(!reply.truncated&&o.optBoolean("relaySafe"))RelayProtocol.parse(reply.text,false)?.takeIf{it.commands.isEmpty()} else null
                 verifiedRelayLoopText=if(fresh||wakeProof)RelayProtocol.canonical(batch,grantKey,run?.count) else null
                 if(SmartLoops.agentEnabled&&grantKey==agentCommandKey()){
@@ -969,13 +992,19 @@ class BrowserService:Service() {
             var watchdog:Runnable?=null
             val token=if(revision==null)java.util.UUID.randomUUID().toString() else ""
             val arg=if(revision==null)JSONObject.quote(token) else ""
-            fun current()=attached&&v===web&&pageEpoch==epoch&&
-                (v.url==url||(revision==null&&clicked&&NativeChatInput.destination(url,v.url.orEmpty())))
+            val tracked=outboxId!=null||loopWakeStep>0
+            val receiptId=if(tracked){if(outboxId!=null)token else java.util.UUID.randomUUID().toString()}else ""
+            liveSendReceipt=if(tracked)LiveSendReceipt(receiptId,url,message,agentCommandKey(),loopWakeStep,
+                orchestratorFor(s)?.generation.orEmpty()) else null
+            fun receiptRoute()=tracked&&liveSendReceipt?.let{it.id==receiptId&&it.accepts(v.url.orEmpty())}==true
+            fun current()=attached&&v===web&&((pageEpoch==epoch&&
+                (v.url==url||(revision==null&&clicked&&NativeChatInput.destination(url,v.url.orEmpty()))))||
+                (clicked&&receiptRoute()))
             fun finish(error:String){
                 if(finished)return
                 finished=true
                 watchdog?.let{root.removeCallbacks(it)};watchdog=null
-                if(v===web&&pageEpoch==epoch){
+                if(v===web&&(pageEpoch==epoch||receiptRoute())){
                     quickSending=false
                     if(revision==null&&error.isNotEmpty()&&attached&&NativeChatInput.destination(url,v.url.orEmpty())){
                         // Release only this failed manual attempt; never click or erase web text.
@@ -989,7 +1018,8 @@ class BrowserService:Service() {
                         root.removeCallbacks(phasePoll);root.post(phasePoll)
                     }
                 }
-                if(agentSend&&v===web&&pageEpoch==epoch)agentSendFailed=error.isNotEmpty()
+                if(agentSend&&v===web&&(pageEpoch==epoch||receiptRoute()))agentSendFailed=error.isNotEmpty()
+                if(!clicked&&liveSendReceipt?.id==receiptId)liveSendReceipt=null
                 diagnostic(s.id,"send_finish",if(error.isEmpty())"confirmed" else if(clicked)"uncertain" else "not_confirmed")
                 val outcome=if(error.isEmpty())OutboxState.CONFIRMED else if(clicked)OutboxState.UNCERTAIN else OutboxState.DROPPED
                 if(attempt!=null)agentOutbox.transition(attempt,outcome)
@@ -1007,12 +1037,16 @@ class BrowserService:Service() {
             }
             val confirm=object:Runnable{
                 override fun run(){
-                    evaluate("window.__floatingQuickStatus("+arg+")"){state->
+                    val statusCode=if(tracked)
+                        "(typeof window.__floatingReceiptStatus==='function'&&window.__floatingReceiptStatus("+JSONObject.quote(receiptId)+")==='SENT')?'SENT':(typeof window.__floatingQuickStatus==='function'?window.__floatingQuickStatus("+arg+"):'WAIT')"
+                    else "window.__floatingQuickStatus("+arg+")"
+                    evaluate(statusCode){rawState->
+                        val state=if(tracked&&rawState in setOf("STALE","")&&receiptRoute())"WAIT" else rawState
                         teamSendDiagnostic="confirm: "+state.take(40)
                         diagnostic(s.id,"send_confirm",state)
                         when {
                             state=="SENT"->finish("")
-                            state=="WAIT"&&(if(outboxId!=null)SystemClock.elapsedRealtime()-confirmationStarted<45000L else SystemClock.elapsedRealtime()-started<(if(revision==null)15000L else 9000L))->root.postDelayed(this,300)
+                            state=="WAIT"&&(if(tracked)SystemClock.elapsedRealtime()-confirmationStarted<45000L else SystemClock.elapsedRealtime()-started<(if(revision==null)15000L else 9000L))->root.postDelayed(this,300)
                             else->finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))
                         }
                     }
@@ -1022,9 +1056,10 @@ class BrowserService:Service() {
                 override fun run(){
                     if(finished)return
                     if(guard!=null&&!guard()){finish(tr("Gönderim durduruldu; web taslağını kontrol et.","Send stopped; check the web draft."));return}
-                    if(v.url!=url){finish(tr("Sohbet değişti.","Chat changed."));return}
+                    if(v.url!=url||pageEpoch!=epoch){finish(tr("Sohbet değişti.","Chat changed."));return}
                     // The JS commit checks the exact URL immediately before clicking.
                     clicked=true
+                    if(confirmationStarted==0L)confirmationStarted=SystemClock.elapsedRealtime()
                     if(attempt!=null)agentOutbox.transition(attempt,OutboxState.SENT)
                     onAttemptState?.invoke(OutboxState.SENT)
                     teamSendDiagnostic="commit: sending"
@@ -1033,8 +1068,11 @@ class BrowserService:Service() {
                         diagnostic(s.id,"send_commit",state)
                         if(state in setOf("WAIT_BUTTON","WAIT_INSERT","STALE"))clicked=false
                         when {
-                            state=="WAIT"->{confirmationStarted=SystemClock.elapsedRealtime();root.postDelayed(confirm,300)}
-                            state in setOf("WAIT_BUTTON","WAIT_INSERT")&&SystemClock.elapsedRealtime()-started<(if(outboxId!=null)15000L else if(revision==null)6500L else 2500L)->root.postDelayed(this,150)
+                            state=="WAIT"||tracked&&state in setOf("STALE","")&&pageEpoch!=epoch&&receiptRoute()->{
+                                clicked=true
+                                root.postDelayed(confirm,300)
+                            }
+                            state in setOf("WAIT_BUTTON","WAIT_INSERT")&&SystemClock.elapsedRealtime()-started<(if(tracked)15000L else if(revision==null)6500L else 2500L)->root.postDelayed(this,150)
                             state=="WAIT_INSERT"->finish(tr("Web alanındaki metin doğrulanamadı. Taslağı kontrol et; otomatik tekrar yapılmadı.","Web composer text could not be verified. Check the draft; no automatic retry."))
                             else->finish(tr("Gönder düğmesi hazır değil. Taslak sohbet içinde kalmış olabilir.","Send button is not ready. The draft may remain in the chat."))
                         }
@@ -1045,10 +1083,10 @@ class BrowserService:Service() {
                 "typeof window.__floatingOrchestratorPrepare==='function'?window.__floatingOrchestratorPrepare("+JSONObject.quote(url)+","+JSONObject.quote(message)+","+arg+"):'STALE'"
             else if(revision==null)
                 "typeof window.__floatingNativePrepare==='function'?window.__floatingNativePrepare("+JSONObject.quote(url)+","+JSONObject.quote(message)+","+arg+"):'STALE'"
-            else "typeof window.__floatingQuickPrepare==='function'?window.__floatingQuickPrepare("+JSONObject.quote(url)+","+revision+","+JSONObject.quote(message)+","+loopWakeStep+","+JSONObject.quote(if(loopWakeStep>0)agentCommandKey() else "")+"):'STALE'"
+            else "typeof window.__floatingQuickPrepare==='function'?window.__floatingQuickPrepare("+JSONObject.quote(url)+","+revision+","+JSONObject.quote(message)+","+loopWakeStep+","+JSONObject.quote(if(loopWakeStep>0)agentCommandKey() else "")+","+JSONObject.quote(receiptId)+"):'STALE'"
             // Bounded even if the renderer stops returning evaluateJavascript callbacks.
             val expiry=Runnable{if(!finished)finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))}
-            watchdog=expiry;root.postDelayed(expiry,if(outboxId!=null)65000L else if(revision==null)18000L else 12000L)
+            watchdog=expiry;root.postDelayed(expiry,if(tracked)65000L else if(revision==null)18000L else 12000L)
             if(guard!=null&&!guard()){finish(tr("Gönderim durduruldu; web taslağını kontrol et.","Send stopped; check the web draft."));return}
             evaluate(prepare){state->
                 teamSendDiagnostic="prepare: "+state.take(40)
@@ -1097,7 +1135,8 @@ class BrowserService:Service() {
                 .put("policy",userPlan.prefix+"\u0000"+userPlan.suffix).put("agentKey",agentCommandKey())
                 .put("loopInstruction",if(SmartLoops.agentEnabled)AgentLoopProtocol.instruction() else "")
                 .put("orchestratorKey",orchestratorFor(s)?.generation.orEmpty())
-                .put("orchestratorExpected",orchestratorFor(s)?.stage?.worker(s.id)?.expected.orEmpty()).toString()
+                .put("orchestratorExpected",orchestratorFor(s)?.stage?.worker(s.id)?.expected.orEmpty())
+                .put("nativeReceipt",receiptConfig(url)?:JSONObject.NULL).toString()
             if(!force&&config==lastPromptConfig)return
             lastPromptConfig=config
             val epoch=pageEpoch
@@ -1773,6 +1812,8 @@ class BrowserService:Service() {
                             val ok=chatHost(origin.host)&&handleContextMessage(o)
                             val ack=o.optString("ack")
                             if(ack.isNotBlank())reply.postMessage(ack+"|"+if(ok)"1" else "0")
+                        }else if(kind=="native-send-intent"){
+                            if(chatHost(origin.host))recordSendIntent(o)
                         }else if(kind=="prompt-hook-error"){
                             if(chatHost(origin.host)&&view===web&&s.mode!=Mode.MINI&&o.optString("url")==view.url&&NativeChatInput.allowed(view.url.orEmpty())){
                                 val reason=o.optString("reason").takeIf{it in setOf("size","draft-mismatch","draft-changed","context-changed","button-timeout","click-failed")}.orEmpty()
@@ -1832,7 +1873,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();SmartLoops.interrupt(s.id);resetDockRead();pageEpoch++;lastPromptConfig="";quickSending=false;resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();SmartLoops.interrupt(s.id);resetDockRead();pageEpoch++;lastPromptConfig="";if(liveSendReceipt?.accepts(url.orEmpty())!=true){liveSendReceipt=null;quickSending=false};resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         if(s.url!=url)resetDockRead()

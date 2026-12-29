@@ -37,7 +37,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,diagnostics:()=>w.__floatingDiagnostics(),scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key,expected)=>w.__floatingReadReply(key,expected),orchSnapshot:()=>w.__floatingSnapshot(),setOrchestrator:(key,expected="")=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',orchestratorKey:key,orchestratorExpected:expected}),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:loopInstruction,agentKey:key,loopInstruction}),agentResponse(text){agentResponse=text},quoteRelay(v){quotedRelay=v},agentUser(text,attrs={},localSend=true){
+ return{out,loc,mediaErrors,diagnostics:()=>w.__floatingDiagnostics(),scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key,expected)=>w.__floatingReadReply(key,expected),orchSnapshot:()=>w.__floatingSnapshot(),setOrchestrator:(key,expected="")=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',orchestratorKey:key,orchestratorExpected:expected}),setAgent:(key,receipt=null,orch="")=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:loopInstruction,agentKey:key,loopInstruction,nativeReceipt:receipt,orchestratorKey:orch}),agentResponse(text){agentResponse=text},quoteRelay(v){quotedRelay=v},agentUser(text,attrs={},localSend=true){
    if(localSend&&text.includes(loopInstruction)){
      editor.innerText=text;
      let prevented=false;
@@ -1034,4 +1034,32 @@ test("a historical natural instruction hydrated after configuration is not a loc
  f.change("BUSY");f.agentResponse("New answer\nSenden şunları istiyorum:\n60 saniye sonra bana tekrar yaz.\nİsteklerim bu kadar.");
  f.change("AGENT_REPLY");f.advance(1800);
  const reply=f.readReply(key);assert.ok(reply);assert.equal(reply.agentFreshUserGrant,false);
+});
+
+test("private verified send intent survives new document without visible machine marker",()=>{
+ const key="a".repeat(32),orch="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",home="https://chatgpt.com/g/g-p-test/project",url="https://chatgpt.com/g/g-p-test/c/child";
+ const msg="A2, şu görevi yürüt: https://github.com/owner/repo/issues/4\n\n"+loopInstruction;
+ const receipt={id:"private-attempt",route:home,bound:url,before:"",text:msg,key,step:0,generation:orch};
+ const f=fixture(url);f.agentUser(msg,{"data-turn-id":"assignment"},false);
+ f.agentResponse("Senden şunları istiyorum:\n60 saniye sonra bana tekrar yaz.\nİsteklerim bu kadar.");
+ f.change("AGENT_REPLY");f.setAgent(key,receipt,orch);f.tick();f.advance(1800);f.tick();
+ const reply=f.readReply(key,msg);
+ assert.ok(reply);assert.equal(reply.agentFreshUserGrant,true);assert.equal(reply.orchestratorFresh,true);
+ assert.equal(reply.orchestratorExpected,true);
+ for(const bad of [{...receipt,before:"assignment"},{...receipt,text:"Different task "+loopInstruction},{...receipt,bound:home+"-other"},{...receipt,key:"b".repeat(32),generation:""}]){
+   const g=fixture(url);g.agentUser(msg,{"data-turn-id":"assignment"},false);g.change("AGENT_REPLY");g.setAgent(key,bad);g.tick();g.advance(5000);g.tick();assert.equal(g.readReply(key),null);
+ }
+});
+test("AI wake cannot confirm from busy or an unrelated new user turn",()=>{
+ const key="a".repeat(32),f=sendFixture(),url=f.loc.href;
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/c/1",prefix:"",suffix:"",agentKey:key,loopInstruction});
+ f.setSendMode("hidden");
+ assert.equal(f.w.__floatingQuickPrepare(url,f.r.revision,naturalWake,2,key),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit(),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus(),"WAIT");
+ f.advance(15000);assert.equal(f.w.__floatingQuickStatus(),"WAIT");
+ f.user.id="wrong";f.user.innerText=f.user.textContent="Different";f.change("sent");
+ assert.equal(f.w.__floatingQuickStatus(),"WAIT");
+ f.advance(30000);assert.equal(f.w.__floatingQuickStatus(),"UNCERTAIN");
+ assert.equal(f.counts().clicks,1);
 });

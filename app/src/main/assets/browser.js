@@ -66,7 +66,9 @@
      if(!user||!assistant||role(assistant)!=="assistant"||
        (user.compareDocumentPosition&&!(user.compareDocumentPosition(assistant)&4)))return {id:"",fresh:false,expected:false};
      const id=grantIdentity(user);
-     return {id,fresh:!!id&&id!==orchestratorBaseline,expected:!!id&&!!expected&&orchestratorMessageMatches(user,expected)};
+     const receipt=nativeReceiptEvidence(user);
+     return {id,fresh:!!id&&(id!==orchestratorBaseline||!!receipt&&receipt.generation===orchestratorKey),
+       expected:!!id&&!!expected&&orchestratorMessageMatches(user,expected)};
    }
    // Do not depend on one ChatGPT DOM generation. A stable message/turn ID
    // is preferred; a deterministic content identity is a conservative
@@ -84,7 +86,15 @@
    }
    // Authority stays in the currently configured WebView, never in a chat
    // capability string. The natural instruction is not a transferable key.
-   let loopInstruction="",loopIntent=null;
+   let loopInstruction="",loopIntent=null,nativeReceipt=null,agentBlockedUser="";
+   // Native retains only this tab's verified click across a document replacement.
+   // Matching is read-only; an absent or different user turn never proves a send.
+   function nativeReceiptEvidence(user=latestUser()){
+     const p=nativeReceipt,id=grantIdentity(user);
+     return !!p&&!!id&&id!==p.before&&manualDestination(p.route,location.href)&&
+       (!p.bound||p.bound===location.href)&&orchestratorMessageMatches(user,p.text)?p:null;
+   }
+   window.__floatingReceiptStatus=id=>nativeReceipt?.id===id&&nativeReceiptEvidence()?"SENT":"WAIT";
    const flatLoop=s=>String(s??"").replace(/\s+/g," ").trim();
    const hasLoopInstruction=text=>!!loopInstruction&&flatLoop(text).includes(flatLoop(loopInstruction));
    const wakeText=()=> "Önceki görevi kontrol et. "+loopInstruction;
@@ -109,16 +119,22 @@
      // Only the exact, new user turn from this WebView's verified one-click
      // transaction can carry a scheduled step. Repeated natural wake text
      // and a previously observed user turn do not prove another send.
-     const continuation=!!id&&isWake&&quick?.loopKey===key&&quick.url===location.href&&
+     const receipt=nativeReceiptEvidence(user);
+     const localWake=!!id&&isWake&&quick?.loopKey===key&&quick.url===location.href&&
        ["WAIT","SENT","UNCERTAIN"].includes(quick.state)&&Number.isInteger(quick.loopStep)&&quick.loopStep>0&&
        id!==quick.beforeLoopUser&&(!quick.loopUserId||quick.loopUserId===id)&&
        orchestratorMessageMatches(user,quick.text);
-     if(continuation)quick.loopUserId=id;
-     const grant=!!id&&!isWake&&loopIntent?.key===key&&route(loopIntent.url)===route(location.href)&&
+     if(localWake)quick.loopUserId=id;
+     const restoredWake=!!receipt&&receipt.key===key&&receipt.step>0&&flatLoop(receipt.text)===flatLoop(wakeText());
+     const localGrant=!!id&&!isWake&&loopIntent?.key===key&&route(loopIntent.url)===route(location.href)&&
        id!==loopIntent.before&&(!loopIntent.userId||loopIntent.userId===id)&&
        texts.some(hasLoopInstruction)&&orchestratorMessageMatches(user,loopIntent.text);
-     if(grant)loopIntent.userId=id;
-     return {grant,continuation,kind:!id?"no-id":continuation?"wake":grant?"matched":"no-grant",id,teamHeader:"",wakeStep:continuation?quick.loopStep:-1};
+     if(localGrant)loopIntent.userId=id;
+     const restoredGrant=!!receipt&&receipt.key===key&&receipt.step===0&&hasLoopInstruction(receipt.text)&&
+       flatLoop(receipt.text)!==flatLoop(wakeText());
+     const allowed=!!id&&id!==agentBlockedUser;
+     const grant=allowed&&(localGrant||restoredGrant),continuation=allowed&&(localWake||restoredWake);
+     return {grant,continuation,native:allowed&&(restoredGrant||restoredWake),kind:!id?"no-id":continuation?"wake":grant?"matched":"no-grant",id,teamHeader:"",wakeStep:continuation?(localWake?quick.loopStep:receipt.step):-1};
    }
    function responseEvidence(){
      const e=latestMessage();
@@ -211,8 +227,8 @@
        if(o.signature&&o.signature!==baseline)responseSeen=true;
        cancelReady();publish("BUSY");return;
      }
-     if(state==="ERROR"){agentCandidate="";orchestratorCandidate="";agentBaselineUser=grantIdentity(latestUser());busySeen=false;responseSeen=false;cancelReady();publish("ERROR");return;}
-     if(state==="ACTION"){agentCandidate="";orchestratorCandidate="";agentBaselineUser=grantIdentity(latestUser());cancelReady();publish("ACTION");return;}
+     if(state==="ERROR"){agentCandidate="";orchestratorCandidate="";agentBaselineUser=grantIdentity(latestUser());agentBlockedUser=agentBaselineUser;busySeen=false;responseSeen=false;cancelReady();publish("ERROR");return;}
+     if(state==="ACTION"){agentCandidate="";orchestratorCandidate="";agentBaselineUser=grantIdentity(latestUser());agentBlockedUser=agentBaselineUser;cancelReady();publish("ACTION");return;}
      if(busySeen&&o.signature&&o.signature!==baseline)responseSeen=true;
      const fallback=state==="UNKNOWN"&&responseSeen&&!!o.signature;
      if(busySeen&&(state==="IDLE"||fallback)){
@@ -247,7 +263,7 @@
        // response is sufficient; arbitrary prose is not.
        const text=replyText(latestMessage()),finalLine=text.trimEnd().split(/\r?\n/).at(-1)||"";
        const command=relayTextAllowed(latestMessage())&&!!relayBody(text);
-       if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser&&(o.terminal||state==="IDLE"&&command)){
+       if((ev.grant||ev.continuation)&&(ev.id!==agentBaselineUser||ev.native)&&(o.terminal||state==="IDLE"&&command)){
          const candidate=ev.id+":"+o.signature+":"+finalLine;
          agentScanStatus+=":settling";
          if(agentCandidate!==candidate){agentCandidate=candidate;agentCandidateSince=Date.now();}
@@ -503,6 +519,11 @@
        agentKey=nextKey;agentScope=o.scope;loopInstruction=nextInstruction;agentCandidate="";loopIntent=null;
        agentBaselineUser=grantIdentity(latestUser());
      }
+     const p=o.nativeReceipt;
+     nativeReceipt=p&&typeof p.id==="string"&&p.id.length<=64&&typeof p.before==="string"&&p.before.length<=128&&
+       typeof p.text==="string"&&p.text.length<=32000&&typeof p.route==="string"&&manualDestination(p.route,location.href)&&
+       (!p.bound||p.bound===location.href)&&Number.isInteger(p.step)&&p.step>=0&&p.step<=100&&
+       (!!nextKey&&p.key===nextKey||!!nextOrch&&p.generation===nextOrch)?p:null;
      // User policy and capability are stable authority; role/status context
      // may refresh during the verified click. Freeze the intent's snapshot.
      const policy=typeof o.policy==="string"&&o.policy.length<=16001?o.policy:o.prefix+"\u0000"+o.suffix;
@@ -673,7 +694,7 @@
      if(quick?.state==="WAIT"){
        // An interrupted native callback must not permanently lock the composer.
        // Expiry retires the transaction, never clicks again or clears its draft.
-       if(Date.now()-quick.clickedAt>=(quick.exactOrchestrator?45000:12000))quick.state="UNCERTAIN";
+       if(Date.now()-quick.clickedAt>=(quick.exactOrchestrator||quick.loopStep>0?45000:12000))quick.state="UNCERTAIN";
        else return "PENDING";
      }
      const e=composer();
@@ -706,22 +727,27 @@
      quick={url:expectedUrl,revision:expectedRevision,text:msg,state:"PREPARED",before:latestMessage(),manual,token,beforeUser,beforeUserId:userId(beforeUser),beforeUserText:userText(beforeUser),accepted:false,clickedAt:0,insertionPending:!matched};
      return "PREPARED";
    }
-   window.__floatingQuickPrepare=(url,revision,text,step=0,key="")=>{
+   window.__floatingQuickPrepare=(url,revision,text,step=0,key="",receiptId="")=>{
      if(step!==0&&(!Number.isInteger(step)||step<1||step>100||key!==agentKey||!key||
          agentScope!==hookScope()||!loopInstruction||text!==wakeText()))return "STALE";
      const result=prepareMessage(url,revision,text,false);
-     if(result==="PREPARED"&&step>0){
-       quick.loopStep=step;quick.loopKey=key;quick.beforeLoopUser=grantIdentity(quick.beforeUser);quick.loopUserId="";
+     if(result==="PREPARED"){
+       quick.receiptId=receiptId;
+       if(step>0){quick.loopStep=step;quick.loopKey=key;quick.beforeLoopUser=grantIdentity(quick.beforeUser);quick.loopUserId="";}
      }
      return result;
    };
-   window.__floatingNativePrepare=(url,text,token="")=>prepareMessage(url,0,text,true,token);
+   window.__floatingNativePrepare=(url,text,token="",receiptId="")=>{
+     const result=prepareMessage(url,0,text,true,token);
+     if(result==="PREPARED")quick.receiptId=receiptId;
+     return result;
+   };
    // Orchestrator uses the ordinary empty composer, never replaces drafts.
    // A new exact user turn, not a busy indicator, confirms automated delivery.
    window.__floatingOrchestratorPrepare=(url,text,token="")=>{
      if(!orchestratorConfigured()||!token||typeof text!=="string"||text.length>4000||agentFault())return "STALE";
      const result=prepareMessage(url,0,text,true,token);
-     if(result==="PREPARED"){quick.exactOrchestrator=true;quick.beforeOrchestratorUser=grantIdentity(quick.beforeUser);}
+     if(result==="PREPARED"){quick.exactOrchestrator=true;quick.beforeOrchestratorUser=grantIdentity(quick.beforeUser);quick.receiptId=token;}
      return result;
    };
    window.__floatingNativeRelease=token=>{
@@ -788,6 +814,8 @@
      if(!button)return "WAIT_BUTTON";
      quick.state="WAIT";quick.clickedAt=Date.now();
      captureLoopIntent(quick.text);
+     // Private native bridge; no identifier is inserted into the composer.
+     if(quick.receiptId)try{post({kind:"native-send-intent",id:quick.receiptId,url:quick.url,before:grantIdentity(quick.beforeUser)});}catch(_){}
      try{dispatchVerifiedSend(e,button);}catch(_){loopIntent=null;quick.state="FAILED";return "CLICK_FAILED";}
      return "WAIT";
    };
@@ -815,6 +843,11 @@
        return "WAIT";
      }
      if(location.href!==quick.url){quick.state="UNCERTAIN";return quick.state;}
+     if(quick.loopStep>0){
+       const u=latestUser(),turn=grantIdentity(u);
+       if(turn&&turn!==quick.beforeLoopUser&&orchestratorMessageMatches(u,quick.text)){quick.state="SENT";return "SENT";}
+       return Date.now()-quick.clickedAt>=45000?"UNCERTAIN":"WAIT";
+     }
      const e=composer(),u=latestUser(),id=userId(u);
      const changed=!!u&&(id?id!==quick.beforeUserId:u!==quick.beforeUser&&userText(u)!==quick.beforeUserText);
      // A short response can already be the last message by the first poll.

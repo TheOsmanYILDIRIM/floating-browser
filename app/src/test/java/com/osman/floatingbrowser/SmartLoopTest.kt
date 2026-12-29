@@ -62,6 +62,10 @@ class SmartLoopTest{
         assertFalse(loopTeamWakeProof(loop,1,key,answer.copy(userMessageId="previous"),2))
         assertFalse(loopTeamWakeProof(loop,1,key,answer.copy(url=url+"2"),2))
         assertFalse(loopTeamWakeProof(loop.copy(status=LoopStatus.PAUSED,note="Approval required"),1,key,answer,2))
+        assertFalse(loopTeamWakeProof(loop.copy(status=LoopStatus.PAUSED,note="Paused by user"),1,key,answer,2))
+        val uncertain=loop.copy(status=LoopStatus.PAUSED,note="Agent send paused: no receipt")
+        assertTrue(loopTeamWakeProof(uncertain,1,key,answer,2))
+        assertFalse(loopTeamWakeProof(uncertain,1,key,answer,1))
     }
     @Test fun taskBadgeIsScopedToItsOwnConversation(){
         val session=Session(start=url)

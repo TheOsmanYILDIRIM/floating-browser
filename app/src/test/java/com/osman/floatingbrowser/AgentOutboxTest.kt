@@ -43,6 +43,17 @@ class AgentOutboxTest{
         assertFalse(releaseUncertainOnFreshTurn(a,url+"2","new",true))
         assertTrue(releaseUncertainOnFreshTurn(a,url,"new",true))
     }
+    @Test fun liveReceiptPinsFirstDestinationWithoutReplayOrForeignRoute(){
+        val home="https://chatgpt.com/g/g-p-test/project"
+        val proof=LiveSendReceipt("attempt",home,"natural text","private",0,"private generation")
+        assertTrue(proof.accepts(url))
+        val bound=proof.bind(url)!!
+        assertEquals(url,bound.bound)
+        assertTrue(bound.accepts(url))
+        assertFalse(bound.accepts("https://chatgpt.com/g/g-p-test/c/other"))
+        assertFalse(proof.accepts("https://chatgpt.com/g/g-p-other/c/child"))
+        assertNull(proof.bind("https://example.com"))
+    }
     @Test fun orchestratorLateFirstDeliveryUnlocksOnlyItsOwnProjectTab(){
         val home="https://chatgpt.com/g/g-p-test/project"
         val a=attempt().copy(route=home,kind="orchestrator",sourceTurn="",state=OutboxState.UNCERTAIN)

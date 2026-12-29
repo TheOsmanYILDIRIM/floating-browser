@@ -92,7 +92,7 @@ internal fun loopTeamWakeProof(run:LoopRun?,now:Long,key:String,reply:CompletedR
         !run.pending&&!run.obsolete(now)&&run.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)&&
         run.count>0&&wakeStep==run.count&&reply.revision>run.sent&&
         reply.userMessageId.isNotBlank()&&reply.userMessageId!=run.agentUserId&&!reply.truncated&&
-        (run.status==LoopStatus.RUNNING||run.protocolPaused())
+        (run.status==LoopStatus.RUNNING||run.protocolPaused()||run.sendPaused())
 
 internal fun LoopRun.awaitingAgentCommand()=agentKey.isNotEmpty()&&status==LoopStatus.RUNNING&&note in setOf("Agent waiting for setup","Agent waiting for user reply")
 

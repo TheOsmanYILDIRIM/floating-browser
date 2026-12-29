@@ -3,6 +3,17 @@ package com.osman.floatingbrowser
 /** A send is an attempt, never a window-wide success/failure. No chat text or
  * capability is retained here. An uncertain click is not a replayable queue item. */
 internal enum class OutboxState { PENDING, SENT, CONFIRMED, UNCERTAIN, DROPPED }
+/** In-memory only. A verified click can outlive the originating document.
+ * The destination is pinned once; no private text is persisted or sent to chat. */
+internal data class LiveSendReceipt(
+    val id:String,val route:String,val text:String,val key:String,val step:Int,val generation:String,
+    val before:String="",val armed:Boolean=false,val bound:String=""
+){
+    fun accepts(url:String)=if(bound.isNotBlank())bound==url else NativeChatInput.destination(route,url)
+    fun bind(url:String):LiveSendReceipt?=takeIf{accepts(url)}?.let{
+        if(url==route||bound.isNotBlank())it else it.copy(bound=url)
+    }
+}
 internal data class OutboxAttempt(
     val id:String,val root:String,val tab:String,val route:String,val kind:String,
     val sourceTurn:String,val at:Long,val state:OutboxState=OutboxState.PENDING
