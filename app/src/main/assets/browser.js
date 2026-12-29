@@ -218,7 +218,7 @@
      for(const [prefix,op] of worker)if(body.some(line=>line.startsWith(prefix)))return op;
      return "TEAM";
    }
-   let agentScanStatus="waiting";
+   let agentScanStatus="waiting",lastObservation=null;
    function scan(){
      if(url!==location.href){
        const changed=route(url)!==route(location.href);
@@ -237,7 +237,7 @@
        url=location.href;
        if(changed&&!sameTurn){busySeen=false;responseSeen=false;baseline="";completedSignature="";last="";agentCandidate="";orchestratorCandidate="";cancelReady();}
      }
-     const o=observed(),state=o.state;
+     const o=lastObservation=observed(),state=o.state;
      if(agentKey)agentScanStatus=state.toLowerCase()+":"+(!o.signature?"no-assistant":o.terminal?"terminal":"no-terminal");
      // Remember a real busy transition even if native polling misses the stop button.
      // A cleared composer and a new busy state after our one click are the same
@@ -331,10 +331,15 @@
      }
      try{window.__floatingChatTools?.cacheTick(mini,last||"UNKNOWN",limited);}catch(_){}
      const orch=orchestratorConfigured(),monitor=!!agentKey||orch;
-     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:monitor?responseEvidence().signature:"",fault:monitor?agentFault():"",draftClear:monitor?agentDraftClear():false,teamReady:!!agentKey&&agentScope===hookScope()&&!!composer()&&!composerHasAttachment(composer())&&observed().state==="IDLE"&&!busySeen&&!agentFault(),
-       orchestratorConfigured:orch,orchestratorUserId:orch?grantIdentity(latestUser()):"",
-       orchestratorAssignmentMatch:orch&&assignmentMatches(latestUser()),
-       orchestratorReady:orch&&!!composer()&&!composerHasAttachment(composer())&&observed().state==="IDLE"&&!busySeen&&!agentFault()};
+     // Reuse this synchronous scan's observation only for its read-only
+     // snapshot. Prepare/commit still independently rescan the actual DOM.
+     const observation=lastObservation||observed(),editor=monitor?composer():null;
+     const fault=monitor?agentFault(observation.state):"",user=orch?latestUser():null;
+     const ready=!!editor&&!composerHasAttachment(editor)&&observation.state==="IDLE"&&!busySeen&&!fault;
+     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:monitor?observation.signature:"",fault,draftClear:monitor?agentDraftClear(editor,fault):false,teamReady:!!agentKey&&agentScope===hookScope()&&ready,
+       orchestratorConfigured:orch,orchestratorUserId:orch?grantIdentity(user):"",
+       orchestratorAssignmentMatch:orch&&assignmentMatches(user),
+       orchestratorReady:orch&&ready};
    };
    function mediaAttachments(e){
      const links=Array.from(e?.querySelectorAll?.('a[href]')||[]);
@@ -388,19 +393,18 @@
      return null;
    }
    const draft=e=>(e?.value??e?.innerText??e?.textContent??"").trim();
-   function agentDraftClear(){
-     const e=composer();
-     if(!e)return agentFault()==="CONTEXT_LIMIT";
+   function agentDraftClear(e=composer(),fault=null){
+     if(!e)return (fault??agentFault())==="CONTEXT_LIMIT";
      const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]')||document;
      return !draft(e)&&!area.querySelector?.('[data-testid="attachment-preview"],[data-testid="file-preview"],[data-testid="upload-preview"],[data-testid="file-attachment"],[data-testid="remove-attachment"],input[type="file"][value]:not([value=""])');
    }
    window.__floatingAgentDraftClear=agentDraftClear;
-   function agentFault(){
+   function agentFault(knownState=null){
      const value=all('[role="alert"],[role="dialog"],[data-testid="conversation-error"]').map(e=>e.innerText||"").join(" ").slice(0,2000);
      if(/conversation (?:is too long|has reached|length limit)|maximum length for this conversation|sohbet.{0,40}(?:uzunluk sınır|çok uzun|maksimum uzunluk)/i.test(value))return "CONTEXT_LIMIT";
      if(/(?:usage|rate|message|daily) limit|too many requests|kullanım sınır|mesaj sınır/i.test(value))return "USAGE_LIMIT";
      if(/network error|connection lost|bağlantı hatası|ağ hatası/i.test(value))return "NETWORK";
-     if(observed().state==="ACTION")return "APPROVAL";
+     if((knownState??observed().state)==="ACTION")return "APPROVAL";
      return "";
    }
    // Only the native manual export opts into the last two rendered messages.
@@ -956,7 +960,18 @@
    const entry=recentBlobs.get(key);
    if(entry){clearTimeout(entry.timer);recentBlobs.delete(key);}
  }
+ function pruneExpiredBlobReferences(){
+   const now=Date.now();
+   let removed=0;
+   for(const [key,entry] of recentBlobs)if(now>=entry.expiresAt){dropBlob(key);removed++;}
+   return removed;
+ }
+ // Timers in minimized WebViews may be throttled. Recover only references
+ // whose existing grace period already expired; never revoke URLs, cancel a
+ // transfer or reduce the 60/15 second grace window for large files.
+ window.__floatingTrimIdleResources=()=>pruneExpiredBlobReferences();
  function retainBlob(key,blob,ms){
+   pruneExpiredBlobReferences();
    dropBlob(key);
    // Bound idle retained references by count and aggregate bytes. A single large Blob
    // is allowed, so this does not impose a maximum downloadable file size.
@@ -965,7 +980,7 @@
    while(recentBlobs.size>=8||(recentBlobs.size&&retained+blob.size>limit)){
      const oldest=recentBlobs.keys().next().value;retained-=recentBlobs.get(oldest).blob.size;dropBlob(oldest);
    }
-   const entry={blob,timer:0};recentBlobs.set(key,entry);
+   const entry={blob,timer:0,expiresAt:Date.now()+ms};recentBlobs.set(key,entry);
    entry.timer=setTimeout(()=>{if(recentBlobs.get(key)===entry)dropBlob(key);},ms);
  }
  if(bridge()&&typeof Blob==="function"&&typeof URL.createObjectURL==="function"&&typeof URL.revokeObjectURL==="function"){

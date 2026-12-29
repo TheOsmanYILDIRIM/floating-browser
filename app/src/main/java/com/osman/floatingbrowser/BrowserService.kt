@@ -551,6 +551,7 @@ class BrowserService:Service() {
         // are limited. Agents are checked separately in driveTeam.
         if(!restoring&&!liveTabCapacity().canOpenNormal){Toast.makeText(this,tr("Normal pencere sınırı: $MAX_LIVE_SESSIONS. Ajanlar ayrı sayılır.","Normal window limit: $MAX_LIVE_SESSIONS. Agents count separately."),Toast.LENGTH_SHORT).show();return null}
         AppearanceSettings.value.applyTo(s)
+        val previouslySaved=BrowserState.pending(s.id)!=null
         val w=try{BrowserWindow(s)}catch(e:Exception){
             // Saved records stay in the restore queue. A constructor failure
             // must not crash the service or replace the saved workspace.
@@ -565,7 +566,7 @@ class BrowserService:Service() {
             if(!restoring)selectWindow(s.id)
             BrowserState.store(this);notifyForeground();refreshDock();w
         }catch(e:Exception){
-            windows.remove(s.id);BrowserState.sessions.remove(s);runCatching{w.dispose()};BrowserState.store(this);refreshDock();Toast.makeText(this,tr("Pencere açılamadı","Could not open window"),Toast.LENGTH_SHORT).show();null}
+            windows.remove(s.id);BrowserState.sessions.remove(s);if(previouslySaved)BrowserState.rememberRestore(listOf(s));runCatching{w.dispose()};BrowserState.store(this);refreshDock();Toast.makeText(this,tr("Pencere açılamadı","Could not open window"),Toast.LENGTH_SHORT).show();null}
     }
     private fun remove(w:BrowserWindow){
         BrowserState.sessions.filter{it.agentParent==w.s.id}.forEach{it.agentParent="";it.agentAlias="";it.agentRole=""}
@@ -577,6 +578,15 @@ class BrowserService:Service() {
         if(replyPopupId==w.s.id)closeReplyPopup();sessionChooser?.removeCard(w.s.id);windows.remove(w.s.id);BrowserState.sessions.remove(w.s);w.dispose();BrowserState.store(this)
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
+    override fun onTrimMemory(level:Int){
+        super.onTrimMemory(level)
+        if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            windows.values.toList().forEach{it.trimIdleResources()}
+    }
+    override fun onLowMemory(){
+        super.onLowMemory()
+        windows.values.toList().forEach{it.trimIdleResources()}
+    }
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
     override fun onDestroy(){persistAgentRuntime();shuttingDown=true;PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;SmartLoops.agentRunChanged=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
@@ -1942,7 +1952,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;cancelDeferredRestoreLoad();resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();if(!preserveWakeDocument(SmartLoops.visibleRun(s),liveSendReceipt,url.orEmpty(),SystemClock.elapsedRealtime()))SmartLoops.interrupt(s.id);resetDockRead();pageEpoch++;lastPromptConfig="";if(liveSendReceipt?.accepts(url.orEmpty())!=true){liveSendReceipt=null;quickSending=false};resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;if(url!="about:blank")cancelDeferredRestoreLoad();resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();if(!preserveWakeDocument(SmartLoops.visibleRun(s),liveSendReceipt,url.orEmpty(),SystemClock.elapsedRealtime()))SmartLoops.interrupt(s.id);resetDockRead();pageEpoch++;lastPromptConfig="";if(liveSendReceipt?.accepts(url.orEmpty())!=true){liveSendReceipt=null;quickSending=false};resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         if(s.url!=url)resetDockRead()
@@ -2293,6 +2303,10 @@ class BrowserService:Service() {
                 }
             }
             call(args("begin").put("total",item.text.length)){result->if(result=="OK")next(0)else finish(result)}
+        }
+        fun trimIdleResources(){
+            if(attached&&!rendererUnresponsive&&supportedBridge(Uri.parse(web.url.orEmpty())))
+                runCatching{web.evaluateJavascript("typeof window.__floatingTrimIdleResources==='function'?window.__floatingTrimIdleResources():0",null)}
         }
         fun capturePreview():androidx.compose.ui.graphics.ImageBitmap? {
             val w=pageViewport.width;val h=pageViewport.height
@@ -2702,14 +2716,20 @@ class BrowserService:Service() {
                                         orchestratorRecoveryMessage(s)?.let{message->
                                             MenuRow("İletilemeyen mesajı kopyala",onClick={
                                                 val cm=overlayContext.getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                                // Explicit manual recovery takes ownership of an unsent root notice.
-                                                if(s.id==orchestratorRoot(s)){
-                                                    val context=orchestratorFor(s)
-                                                    val stage=context?.stage
-                                                    if(context!=null&&stage!=null&&stage.canNotify())
-                                                        orchestrators[s.id]=context.copy(stage=stage.copy(notice=OutboxState.DROPPED))
+                                                // Re-check at the actual tap: an automatic notice
+                                                // may have started while the menu was open.
+                                                if(orchestratorRecoveryMessage(s)!=message){
+                                                    close()
+                                                    orchestratorError(this@BrowserWindow,"Gönderim durumu değişti; sohbeti kontrol et.")
+                                                }else{
+                                                    if(s.id==orchestratorRoot(s)){
+                                                        val context=orchestratorFor(s)
+                                                        val stage=context?.stage
+                                                        if(context!=null&&stage!=null&&stage.canNotify())
+                                                            orchestrators[s.id]=context.copy(stage=stage.copy(notice=OutboxState.DROPPED))
+                                                    }
+                                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Görev mesajı",message));close()
                                                 }
-                                                cm.setPrimaryClip(android.content.ClipData.newPlainText("Görev mesajı",message));close()
                                             },detail="Sohbeti kontrol et; otomatik tekrar yok")
                                         }
                                         MenuRow("Smart Loop",onClick={showManager(true,3)},color=loop?.let{loopColor(it.status)}?:Accent,

@@ -1101,3 +1101,23 @@ test("role-heading-only turns expose the actual user and assistant content witho
  assert.equal(report.lastMessages.assistant.text,"Görevimi tamamladım.");
  assert.equal(report.orchestratorCompletionShape,true);
 });
+
+test("memory trim honors Blob grace even when renderer timers are throttled",()=>{
+ let now=1000,seq=0;
+ const loc={hostname:"hy3d.dev",href:"https://hy3d.dev/test",origin:"https://hy3d.dev"};
+ const w={FloatingBridge:{postMessage(){}}};w.top=w;
+ class Anchor{click(){}}
+ class PageURL extends URL{}
+ PageURL.createObjectURL=()=>"blob:"+loc.origin+"/"+(++seq);
+ PageURL.revokeObjectURL=()=>{};
+ vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:{addEventListener(){}},HTMLAnchorElement:Anchor,
+   URL:PageURL,Blob,Date:{now:()=>now},setTimeout:()=>1,clearTimeout(){}});
+ const kept=PageURL.createObjectURL(new Blob(["large file"]));
+ const revoked=PageURL.createObjectURL(new Blob(["other file"]));
+ PageURL.revokeObjectURL(revoked);
+ now=15999;assert.equal(w.__floatingTrimIdleResources(),0);
+ now=16000;assert.equal(w.__floatingTrimIdleResources(),1);
+ now=60999;assert.equal(w.__floatingTrimIdleResources(),0);
+ now=61000;assert.equal(w.__floatingTrimIdleResources(),1);
+ assert.equal(w.__floatingTrimIdleResources(),0);
+});

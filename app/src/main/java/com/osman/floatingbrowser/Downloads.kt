@@ -35,7 +35,9 @@ internal object PendingBridgeFiles {
                 val owner=MediaStore.MediaColumns.OWNER_PACKAGE_NAME
                 c.contentResolver.query(uri,arrayOf(pending,owner),null,null,null)?.use{cursor->
                     if(!cursor.moveToFirst())true
-                    else if(!canDelete(cursor.getInt(0)==1,cursor.getString(1),c.packageName))true
+                    else if(cursor.getInt(0)!=1)true
+                    else if(cursor.getString(1)==null)false
+                    else if(!canDelete(true,cursor.getString(1),c.packageName))true
                     else c.contentResolver.delete(uri,"$pending=1",null)>0
                 }?:false
             }.getOrDefault(false)

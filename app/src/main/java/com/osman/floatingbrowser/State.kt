@@ -206,7 +206,7 @@ object BrowserState {
     private val pendingRestore=linkedMapOf<String,Session>()
     internal fun rememberRestore(items:List<Session>){items.forEach{if(sessions.none{s->s.id==it.id})pendingRestore[it.id]=it}}
     internal fun restored(id:String){pendingRestore.remove(id)}
-    internal fun pending(id:String?)=pendingRestore[id]
+    internal fun pending(id:String?)=id?.let{pendingRestore[it]}
     internal fun persistedSessions()=(sessions.toList()+pendingRestore.values).distinctBy{it.id}
     var dockPosition=Position(1f,.35f)
     fun loadDock(c:Context){
