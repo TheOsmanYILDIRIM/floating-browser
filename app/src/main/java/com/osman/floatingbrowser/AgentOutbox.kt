@@ -52,16 +52,23 @@ internal class AgentOutbox(private val limit:Int=256,private val changed:()->Uni
         }
     }
 }
+// Content-only fallback identities can gain a private, document-local
+// appended-turn suffix. Losing that suffix on rehydration is not freshness.
+internal fun freshTurnIdentity(user:String,before:String):Boolean{
+    if(user.isBlank()||user==before)return false
+    val suffix=Regex("^(content:[0-9]+:[0-9a-f]+):turn:[0-9]+$")
+    fun raw(id:String)=suffix.matchEntire(id)?.groupValues?.get(1)?:id
+    return raw(user)!=raw(before)||user!=raw(user)
+}
 internal fun releaseUncertainOnFreshTurn(entry:OutboxAttempt?,url:String,userId:String,fresh:Boolean)=
-    entry!=null&&entry.state==OutboxState.UNCERTAIN&&fresh&&userId.isNotBlank()&&
-        userId!=entry.sourceTurn&&(entry.route==url||AgentProject.sameConversation(entry.route,url))
+    entry!=null&&entry.state==OutboxState.UNCERTAIN&&fresh&&freshTurnIdentity(userId,entry.sourceTurn)&&(entry.route==url||AgentProject.sameConversation(entry.route,url))
 
 /** A first assignment can be clicked on the project landing page and
  * appear only after navigation into the bound child conversation. A late
  * completed turn may unlock that exact tab without replaying the click. */
 internal fun releaseOrchestratorOnCompletedTurn(entry:OutboxAttempt?,tab:String,url:String,userId:String,fresh:Boolean)=
     entry!=null&&entry.kind=="orchestrator"&&entry.tab==tab&&entry.state==OutboxState.UNCERTAIN&&
-        fresh&&userId.isNotBlank()&&userId!=entry.sourceTurn&&
+        fresh&&freshTurnIdentity(userId,entry.sourceTurn)&&
         (AgentProject.sameConversation(entry.route,url)||NativeChatInput.destination(entry.route,url))
 
 /** One accepted command per granted user turn; a rejected revision has no

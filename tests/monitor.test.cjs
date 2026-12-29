@@ -213,8 +213,13 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  const visible=()=>[{}];
  const reply={id:"a1",getClientRects:visible,getAttribute:attrs({"data-message-role":"assistant"}),innerText:"Yeni cevap",textContent:"Yeni cevap"};
  const user={id:"u2",getClientRects:visible,getAttribute:attrs({"data-message-role":"user"}),innerText:"",textContent:""};
- let attachment=false,buttonEnabled=true,sendMode="normal",insertMode="normal",projectForm=false,submits=0,paired=false;
- const send={getClientRects:visible,get disabled(){return !buttonEnabled},getAttribute:k=>projectForm?({"data-composer-primary-action":"","type":"submit","aria-label":"Gönder"}[k]??null):({"data-testid":"composer-submit-button","aria-label":"Send message"}[k]??null),click(){clicks++;if(sendMode==="no-op")return;if(sendMode==="different"){user.innerText=user.textContent="Different";editor.innerText="";state="sent";return}if(sendMode==="hidden"){editor.innerText="";state="busy";return}if(sendMode==="silent"){editor.innerText="";state="idle";return}user.innerText=user.textContent=editor.innerText;editor.innerText="";if(sendMode==="fast"){paired=true;user.id="u-fast";reply.innerText=reply.textContent="Already answered";state="reply";return}state="sent"}};
+ let attachment=false,buttonEnabled=true,sendMode="normal",insertMode="normal",projectForm=false,submits=0,paired=false,repeatTurn=null,repeatHistory=null;
+ const send={getClientRects:visible,get disabled(){return !buttonEnabled},getAttribute:k=>projectForm?({"data-composer-primary-action":"","type":"submit","aria-label":"Gönder"}[k]??null):({"data-testid":"composer-submit-button","aria-label":"Send message"}[k]??null),click(){clicks++;if(sendMode==="no-op")return;if(sendMode==="repeat-turn"||sendMode==="replace-old"){
+   repeatTurn={...user,id:"",innerText:editor.innerText,textContent:editor.innerText,isConnected:true,compareDocumentPosition:()=>4};
+   if(sendMode==="replace-old"){user.isConnected=false;reply.isConnected=false;repeatHistory=[repeatTurn];}
+   else repeatHistory=[user,reply,repeatTurn];
+   editor.innerText="";state="sent";return
+ }if(sendMode==="different"){user.innerText=user.textContent="Different";editor.innerText="";state="sent";return}if(sendMode==="hidden"){editor.innerText="";state="busy";return}if(sendMode==="silent"){editor.innerText="";state="idle";return}user.innerText=user.textContent=editor.innerText;editor.innerText="";if(sendMode==="fast"){paired=true;user.id="u-fast";reply.innerText=reply.textContent="Already answered";state="reply";return}state="sent"}};
  const area={querySelectorAll:()=>[send],querySelector:()=>attachment?{}:null,
    getAttribute:k=>projectForm?({"data-composer-placement":"home","data-chatgpt-composer":""}[k]??null):null,
    requestSubmit(button){assert.equal(button,send);submits++;if(sendMode==="no-op")return;user.innerText=user.textContent=editor.innerText;editor.innerText="";state="sent"}};
@@ -225,7 +230,7 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  // Model a full DOM Range separately from a collapsed start/end caret.
  w.getSelection=()=>({removeAllRanges(){boundary=null;selectionTarget=null},addRange(r){selectionTarget=r.target;boundary=r.collapsed?r.start:"all"},rangeCount:selectionTarget?1:0});
  const doc={documentElement:{},title:"Test",addEventListener(name,fn){(listeners[name]??=[]).push(fn)},createRange(){return {target:null,collapsed:false,selectNodeContents(target){this.target=target;this.collapsed=false},collapse(start){this.collapsed=true;this.start=start}}},querySelectorAll(s){
-   if(s==="[data-message-role]")return state==="idle"||state==="busy"?[]:state==="sent"?[reply,user]:paired?[user,reply]:[reply];
+   if(s==="[data-message-role]")return repeatHistory|| (state==="idle"||state==="busy"?[]:state==="sent"?[reply,user]:paired?[user,reply]:[reply]);
    if(s.includes("stop-button"))return state==="busy"?[{getClientRects:visible}]:[];
    if(s.includes("prompt-textarea"))return !projectForm||s.includes('form[data-chatgpt-composer]')?[editor]:[];
    if(projectForm&&s.includes('form[data-chatgpt-composer]')&&s.includes('contenteditable'))return [editor];
@@ -244,7 +249,15 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  if(initial==="ready"){state="busy";w.__floatingPhase();state="reply";w.__floatingPhase();advance(1800);}else{state=initial;w.__floatingPhase();}
  const r=w.__floatingReadReply();
  function intent(kind,target,extra={}){let stopped=false,prevented=false;const ev={target,isTrusted:true,...extra,preventDefault(){prevented=true},stopImmediatePropagation(){stopped=true}};for(const fn of listeners[kind]||[]){fn(ev);if(stopped)break}if(!prevented&&(kind==="click"||kind==="submit"))send.click();return prevented}
- return {r,w,get editor(){return editor},pairUser(text){paired=true;user.innerText=user.textContent=text;},bubbleToggle(label="Daha fazla göster",following=""){
+ return {r,w,get editor(){return editor},pairUser(text){paired=true;user.innerText=user.textContent=text;},repeatBaseline(text){
+   paired=true;user.id="";user.innerText=user.textContent=text;user.isConnected=true;reply.isConnected=true;
+   user.compareDocumentPosition=n=>n===reply||n===repeatTurn?4:2;
+   reply.compareDocumentPosition=n=>n===repeatTurn?4:2;
+   repeatHistory=[user,reply];state="reply";w.__floatingPhase();
+ },finishRepeat(){
+   const answer={...reply,id:"new-answer",innerText:"New result\n\nGörevimi tamamladım.",textContent:"New result\n\nGörevimi tamamladım.",compareDocumentPosition:()=>2};
+   repeatHistory.push(answer);state="reply";w.__floatingPhase();advance(5000);
+ },bubbleToggle(label="Daha fazla göster",following=""){
    const node={innerText:label,textContent:label,parentNode:user,nextSibling:following?{textContent:following,nextSibling:null}:null};
    user.innerText+="\n\n"+label+following;user.textContent=user.innerText;
    user.querySelectorAll=s=>s==='button,[role="button"]'?[node]:[];
@@ -1167,4 +1180,33 @@ test("expanded assignment bubble preserves private Loop grant and orchestrator r
  const f=fixture(url);f.agentUser(msg,{"data-turn-id":"assignment"},false);f.bubbleToggle("Daha fazla göster","",true);
  f.change("AGENT_REPLY");f.setAgent(key,receipt,orch);f.tick();f.advance(5000);f.tick();
  assert.equal(f.readReply(key),null);
+});
+
+test("same assignment in ID-less reused chat confirms only a structurally appended turn",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/a",key="a".repeat(32),orch="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+ const msg="A2, exact assignment\n\n"+loopInstruction;
+ for(const mode of ["repeat-turn","replace-old","no-op"]){
+   const f=sendFixture("idle",url);
+   f.repeatBaseline(msg);
+   f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-test/c/a",prefix:"",suffix:loopInstruction,agentKey:key,loopInstruction,orchestratorKey:orch,orchestratorExpected:msg});
+   const before=f.w.__floatingSnapshot().orchestratorUserId;
+   assert.match(before,/^content:/);
+   f.setSendMode(mode);
+   assert.equal(f.w.__floatingOrchestratorPrepare(url,msg,"one"),"PREPARED");
+   assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+   if(mode==="repeat-turn"){
+     assert.equal(f.w.__floatingQuickStatus("one"),"SENT");
+     const after=f.w.__floatingSnapshot().orchestratorUserId;
+     assert.notEqual(after,before);assert.match(after,/:turn:[0-9]+$/);
+     f.finishRepeat();
+     const result=f.w.__floatingReadReply(key,msg);
+     assert.ok(result);assert.equal(result.orchestratorExpected,true);
+     assert.equal(result.orchestratorFresh,true);assert.equal(result.agentFreshUserGrant,true);
+     assert.equal(result.userMessageId,after);
+   }else{
+     assert.equal(f.w.__floatingQuickStatus("one"),"WAIT");
+     f.advance(45000);assert.equal(f.w.__floatingQuickStatus("one"),"UNCERTAIN");
+   }
+   assert.equal(f.counts().clicks,1);
+ }
 });

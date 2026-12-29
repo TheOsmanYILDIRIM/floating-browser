@@ -78,7 +78,7 @@ internal data class OrchestratorWorker(
     val state:AgentWork=AgentWork.OPENING,val note:String="",val online:Boolean=true,
     val assignmentTurn:String=""
 ){
-    fun freshTurn(user:String)=baselineKnown&&user.isNotBlank()&&user!=baseline
+    fun freshTurn(user:String)=baselineKnown&&freshTurnIdentity(user,baseline)
     // Unrelated fresh turns cannot establish a task. Once the task is observed,
     // later manual guidance/loop replies in the same bound conversation may deliver it.
     fun acceptsDelivery(user:String,exactAssignment:Boolean,fresh:Boolean)=

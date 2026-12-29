@@ -93,22 +93,65 @@
        (user.compareDocumentPosition&&!(user.compareDocumentPosition(assistant)&4)))return {id:"",fresh:false,expected:false};
      const id=grantIdentity(user);
      const receipt=nativeReceiptEvidence(user);
-     return {id,fresh:!!id&&(id!==orchestratorBaseline||!!receipt&&receipt.generation===orchestratorKey),
+     return {id,fresh:!!id&&(freshIdentity(id,orchestratorBaseline)||!!receipt&&receipt.generation===orchestratorKey),
        expected:!!id&&!!expected&&orchestratorMessageMatches(user,expected)};
    }
    // Do not depend on one ChatGPT DOM generation. A stable message/turn ID
    // is preferred; a deterministic content identity is a conservative
    // fallback (identical ID-less turns cannot launch twice).
-   function grantIdentity(user){
+   const localTurnIds=new WeakMap();
+   let localTurnSequence=0;
+   const rawTurnId=id=>String(id||"").replace(/^(content:\d+:[0-9a-f]+):turn:[0-9]+$/,"$1");
+   // A document replacement must not turn a previously proven local alias
+   // back into a new turn merely because its content-only identity returned.
+   function freshIdentity(id,before){
+     return !!id&&id!==before&&(rawTurnId(id)!==rawTurnId(before)||id!==rawTurnId(id));
+   }
+   function rawGrantIdentity(user){
      if(!user)return "";
      const turn=user.closest?.('[data-message-id],[data-turn-id],article[data-turn],section[data-turn]');
      const inner=user.querySelector?.('[data-message-id]');
+     const unit=user.closest?.('[data-chatgpt-search-unit-key]')?.getAttribute?.("data-chatgpt-search-unit-key")||
+       user.getAttribute?.("data-chatgpt-search-unit-key");
      const id=user.getAttribute?.("data-message-id")||inner?.getAttribute?.("data-message-id")||
-       turn?.getAttribute?.("data-message-id")||user.getAttribute?.("data-turn-id")||turn?.getAttribute?.("data-turn-id")||user.id||turn?.id;
+       turn?.getAttribute?.("data-message-id")||user.getAttribute?.("data-turn-id")||turn?.getAttribute?.("data-turn-id")||
+       (unit&&/^.+:user$/.test(unit)?"unit:"+unit:"")||user.id||turn?.id;
      if(id)return String(id).slice(0,128);
-     const value=userText(user);if(!value)return "";
+     const variants=bubbleTextVariants(messageBody(user));
+     const value=String(variants.at(-1)||userText(user)).replace(/\s+/g," ").trim();if(!value)return "";
      let hash=2166136261;for(let i=0;i<value.length;i++)hash=Math.imul(hash^value.charCodeAt(i),16777619);
      return "content:"+value.length+":"+(hash>>>0).toString(16);
+   }
+   function orderedSeparate(a,b){
+     if(!a||!b||a===b||a.isConnected!==true||b.isConnected!==true||
+        !visible(a)||!visible(b)||a.contains?.(b)||b.contains?.(a))return false;
+     const order=a.compareDocumentPosition?.(b)||0;
+     return !!(order&4)&&!(order&25);
+   }
+   function grantIdentity(user){
+     const raw=rawGrantIdentity(user);
+     if(!raw.startsWith("content:"))return raw;
+     const cached=localTurnIds.get(user);
+     if(cached?.url===location.href&&cached.raw===raw)return cached.id;
+     // When IDs are unavailable, two identical assignments (or wake texts)
+     // have the same content hash. Prove an appended turn using the actual
+     // pre-click user AND assistant still in this same document, in order.
+     // A rehydrated/replaced old bubble, detached anchor, or mere BUSY never
+     // suffices. No message text, marker, or nonce is added to the chat.
+     const q=quick;
+     const intent=q&&["WAIT","SENT","UNCERTAIN"].includes(q.state)&&
+       (q.exactOrchestrator||q.loopStep>0)&&q.url===location.href?
+       {user:q.beforeUser,assistant:q.before,raw:q.beforeRawIdentity,text:q.text}:
+       loopIntent?.url===location.href?loopIntent.anchor:null;
+     if(intent&&intent.raw===raw&&rawGrantIdentity(intent.user)===raw&&
+        role(intent.user)==="user"&&role(intent.assistant)==="assistant"&&
+        orderedSeparate(intent.user,intent.assistant)&&orderedSeparate(intent.assistant,user)&&
+        orchestratorMessageMatches(user,intent.text)){
+       const id=raw+":turn:"+(++localTurnSequence);
+       localTurnIds.set(user,{url:location.href,raw,id});
+       return id;
+     }
+     return raw;
    }
    // Authority stays in the currently configured WebView, never in a chat
    // capability string. The natural instruction is not a transferable key.
@@ -117,7 +160,7 @@
    // Matching is read-only; an absent or different user turn never proves a send.
    function nativeReceiptEvidence(user=latestUser()){
      const p=nativeReceipt,id=grantIdentity(user);
-     return !!p&&!!id&&id!==p.before&&manualDestination(p.route,location.href)&&
+     return !!p&&freshIdentity(id,p.before)&&manualDestination(p.route,location.href)&&
        (!p.bound||p.bound===location.href)&&orchestratorMessageMatches(user,p.text)?p:null;
    }
    window.__floatingReceiptStatus=id=>nativeReceipt?.id===id&&nativeReceiptEvidence()?"SENT":"WAIT";
@@ -127,8 +170,10 @@
    // Record a locally observed send intent. Hydrated historical messages,
    // even if they contain the same natural instruction, have no such proof.
    function captureLoopIntent(text){
+     const user=latestUser();
      loopIntent=agentKey&&agentScope===hookScope()&&hasLoopInstruction(text)&&flatLoop(text)!==flatLoop(wakeText())
-       ?{key:agentKey,url:location.href,text,before:grantIdentity(latestUser()),userId:""}:null;
+       ?{key:agentKey,url:location.href,text,before:grantIdentity(user),userId:"",
+         anchor:{user,assistant:latestMessage(),raw:rawGrantIdentity(user),text}}:null;
    }
    function agentEvidence(key){
      if(!/^[a-f0-9]{32}$/.test(key)||key!==agentKey||agentScope!==hookScope()||!loopInstruction)
@@ -148,17 +193,17 @@
      const receipt=nativeReceiptEvidence(user);
      const localWake=!!id&&isWake&&quick?.loopKey===key&&quick.url===location.href&&
        ["WAIT","SENT","UNCERTAIN"].includes(quick.state)&&Number.isInteger(quick.loopStep)&&quick.loopStep>0&&
-       id!==quick.beforeLoopUser&&(!quick.loopUserId||quick.loopUserId===id)&&
+       freshIdentity(id,quick.beforeLoopUser)&&(!quick.loopUserId||quick.loopUserId===id)&&
        orchestratorMessageMatches(user,quick.text);
      if(localWake)quick.loopUserId=id;
      const restoredWake=!!receipt&&receipt.key===key&&receipt.step>0&&flatLoop(receipt.text)===flatLoop(wakeText());
      const localGrant=!!id&&!isWake&&loopIntent?.key===key&&route(loopIntent.url)===route(location.href)&&
-       id!==loopIntent.before&&(!loopIntent.userId||loopIntent.userId===id)&&
+       freshIdentity(id,loopIntent.before)&&(!loopIntent.userId||loopIntent.userId===id)&&
        texts.some(hasLoopInstruction)&&orchestratorMessageMatches(user,loopIntent.text);
      if(localGrant)loopIntent.userId=id;
      const restoredGrant=!!receipt&&receipt.key===key&&receipt.step===0&&hasLoopInstruction(receipt.text)&&
        flatLoop(receipt.text)!==flatLoop(wakeText());
-     const allowed=!!id&&id!==agentBlockedUser;
+     const allowed=freshIdentity(id,agentBlockedUser);
      const grant=allowed&&(localGrant||restoredGrant),continuation=allowed&&(localWake||restoredWake);
      return {grant,continuation,native:allowed&&(restoredGrant||restoredWake),kind:!id?"no-id":continuation?"wake":grant?"matched":"no-grant",id,teamHeader:"",wakeStep:continuation?(localWake?quick.loopStep:receipt.step):-1};
    }
@@ -289,7 +334,7 @@
        // response is sufficient; arbitrary prose is not.
        const text=replyText(latestMessage()),finalLine=text.trimEnd().split(/\r?\n/).at(-1)||"";
        const command=relayTextAllowed(latestMessage())&&!!relayBody(text);
-       if((ev.grant||ev.continuation)&&(ev.id!==agentBaselineUser||ev.native)&&(o.terminal||state==="IDLE"&&command)){
+       if((ev.grant||ev.continuation)&&(freshIdentity(ev.id,agentBaselineUser)||ev.native)&&(o.terminal||state==="IDLE"&&command)){
          const candidate=ev.id+":"+o.signature+":"+finalLine;
          agentScanStatus+=":settling";
          if(agentCandidate!==candidate){agentCandidate=candidate;agentCandidateSince=Date.now();}
@@ -448,6 +493,10 @@
      const report={schema:2,revision,phase:observed().state,grant:grant.grant,grantKind:grant.kind,wakeStep:grant.wakeStep??-1,
        deliveryHeaderPresent:!!grant.teamHeader,command:op,replyLength:value.length,
        userPresent:!!user,userIdPresent:!!grantIdentity(user),userLength:user?userText(user).length:0,
+       identityKind:grantIdentity(user).includes(":turn:")?"local-appended":rawGrantIdentity(user).startsWith("content:")?"content-only":user?"dom-id":"none",
+       samePriorContent:!!quick&&!!user&&rawGrantIdentity(user)===quick.beforeRawIdentity,
+       priorUserConnected:quick?.beforeUser?.isConnected===true,priorAssistantConnected:quick?.before?.isConnected===true,
+       receiptArmed:!!nativeReceipt,
        orchestratorFresh:orch.fresh,orchestratorExpected:orch.expected,orchestratorSafe:orchestratorSafe(latest),
        orchestratorCompletionShape:orchestratorShape(value),receiptMatched:!!nativeReceiptEvidence(user),
        composerPresent:!!c,draftPresent:!!c&&!!draft(c),fault:agentFault(),nodes,truncated:clipped||stack.length>0||nodes.length>=limit};
@@ -791,7 +840,7 @@
      // Multiline ProseMirror paragraphs and a false execCommand result can
      // still contain the exact intended text. The commit rechecks it before clicking.
      if(!matched&&!inserted&&!draft(e))return "INSERT_FAILED";
-     quick={url:expectedUrl,revision:expectedRevision,text:msg,state:"PREPARED",before:latestMessage(),manual,token,beforeUser,beforeUserId:userId(beforeUser),beforeUserText:userText(beforeUser),accepted:false,clickedAt:0,insertionPending:!matched};
+     quick={url:expectedUrl,revision:expectedRevision,text:msg,state:"PREPARED",before:latestMessage(),manual,token,beforeUser,beforeRawIdentity:rawGrantIdentity(beforeUser),beforeUserId:userId(beforeUser),beforeUserText:userText(beforeUser),accepted:false,clickedAt:0,insertionPending:!matched};
      return "PREPARED";
    }
    window.__floatingQuickPrepare=(url,revision,text,step=0,key="",receiptId="")=>{
@@ -895,7 +944,7 @@
        const changed=!!u&&(id? id!==quick.beforeUserId : u!==quick.beforeUser&&userText(u)!==quick.beforeUserText);
        if(quick.exactOrchestrator){
          const turn=grantIdentity(u);
-         if(turn&&turn!==quick.beforeOrchestratorUser&&orchestratorMessageMatches(u,quick.text)){quick.state="SENT";return "SENT";}
+         if(freshIdentity(turn,quick.beforeOrchestratorUser)&&orchestratorMessageMatches(u,quick.text)){quick.state="SENT";return "SENT";}
          return Date.now()-quick.clickedAt>=45000?"UNCERTAIN":"WAIT";
        }
        if(changed&&nativeDraftMatches(messageBody(u)||u,quick.text)){quick.state="SENT";return "SENT";}
@@ -912,7 +961,7 @@
      if(location.href!==quick.url){quick.state="UNCERTAIN";return quick.state;}
      if(quick.loopStep>0){
        const u=latestUser(),turn=grantIdentity(u);
-       if(turn&&turn!==quick.beforeLoopUser&&orchestratorMessageMatches(u,quick.text)){quick.state="SENT";return "SENT";}
+       if(freshIdentity(turn,quick.beforeLoopUser)&&orchestratorMessageMatches(u,quick.text)){quick.state="SENT";return "SENT";}
        return Date.now()-quick.clickedAt>=45000?"UNCERTAIN":"WAIT";
      }
      const e=composer(),u=latestUser(),id=userId(u);

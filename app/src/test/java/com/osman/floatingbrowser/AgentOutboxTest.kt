@@ -66,6 +66,17 @@ class AgentOutboxTest{
         assertFalse(releaseOrchestratorOnCompletedTurn(next,"child",url,"new",true))
         assertTrue(releaseOrchestratorOnCompletedTurn(next,"child",url,"second",true))
     }
+    @Test fun losingLocalAppendedTurnIdentityCannotUnlockAnOldMessage(){
+        val raw="content:718:abcdef"
+        val first="$raw:turn:1"
+        val second="$raw:turn:2"
+        assertTrue(freshTurnIdentity(first,raw))
+        assertTrue(freshTurnIdentity(second,first))
+        assertFalse(freshTurnIdentity(raw,first))
+        assertFalse(freshTurnIdentity(first,first))
+        assertFalse(releaseUncertainOnFreshTurn(attempt().copy(sourceTurn=first,state=OutboxState.UNCERTAIN),url,raw,true))
+        assertTrue(releaseUncertainOnFreshTurn(attempt().copy(sourceTurn=first,state=OutboxState.UNCERTAIN),url,second,true))
+    }
     @org.junit.Test fun relayBatchPreservesWholeMessagesAndBudget(){
         org.junit.Assert.assertEquals(3,relayBatchCount(listOf("A1","A2","A3"),10))
         org.junit.Assert.assertEquals(2,relayBatchCount(listOf("A1","A2","A3"),9))
