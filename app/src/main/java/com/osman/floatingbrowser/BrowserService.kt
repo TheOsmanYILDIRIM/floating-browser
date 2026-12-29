@@ -1178,7 +1178,7 @@ class BrowserService:Service() {
             }.take(3) else emptyList()
             val role=if(s.agentParent.isNotBlank())s.agentAlias.ifBlank{"Alt ajan"} else null
             val active=if(forDelivery)null else AgentLoopProtocol.compactActiveHook(SmartLoops.visibleRun(s),SystemClock.elapsedRealtime())
-            if(active!=null)return "\n\n"+active+"\n"+AgentTeamProtocol.compactHook(role,children,includeState=false)
+            if(active!=null)return "\n\n"+active+"\n"+AgentTeamProtocol.compactHook(role,children,includeState=false,includeProtocol=false)
             return "\n\n[FB_CAP:"+agentCapabilityKey+"]\n"+AgentTeamProtocol.compactHook(role,children,includeState=false)
         }
         internal var historyBusy by mutableStateOf(false)
@@ -1866,7 +1866,7 @@ class BrowserService:Service() {
                         val answer=CompletedReply(url,revision,rawText,o.optBoolean("truncated"),
                             (0 until minOf(a?.length()?:0,12)).map{a!!.optString(it).take(160)},o.optString("userMessageId").take(128))
                         val wakeProof=loopTeamWakeProof(run,SystemClock.elapsedRealtime(),grantKey,answer,o.optInt("wakeStep",-1))
-                        relayBatch=if(!answer.truncated)RelayProtocol.parse(rawText,s.agentParent.isNotBlank()) else null
+                        relayBatch=if(!answer.truncated&&o.optBoolean("relaySafe"))RelayProtocol.parse(rawText,s.agentParent.isNotBlank()) else null
                         // One parse, one verified turn; the internal loop token is never read from model prose.
                         if(fresh||helpGrant||eventGrant||wakeProof)
                             relayLoopText=RelayProtocol.canonical(relayBatch,grantKey,run?.count)
@@ -1924,7 +1924,7 @@ class BrowserService:Service() {
                         reply.userMessageId.isNotBlank()&&!commandLedger.full()&&!SmartLoops.active(s.id)&&teamOnline&&teamFault().isBlank()
                     if(verifiedWorker&&worker!=null&&liveTeam!=null)updateWorker(liveTeam.root,worker.copy(lastReply=teamReplyCheckpoint(tail)))
                     val diagnostic=when{
-                        loopOwnsReply&&teamCommand==null->"loop:continuation"
+                        loopOwnsReply&&teamCommand==null->if(relayLoopText!=null)"loop:continuation" else if(RelayProtocol.hasEnvelope(reply.text))"relay:invalid-envelope" else "loop:command-missing"
                         liveTeam!=null&&!teamRouteAllowsSend(liveTeam,s.id,url,false)&&
                             !(teamCommand?.op=="DONE"&&worker?.lateDoneAllowed(url)==true)->"team:tab-not-bound"
                         worker!=null&&observedHeader.isNotBlank()&&observedHeader==lastTeamDeliveryHeader&&pendingDelivery!=null->{readRevision=-1;"team:delivery-proof-pending"}

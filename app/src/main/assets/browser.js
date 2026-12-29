@@ -117,6 +117,14 @@
      if(!body.length||body.length>12||body.some(x=>x!==x.trim()||/^(?:\x60{3}|~~~)/.test(x)))return null;
      return body;
    }
+   // Rendered Markdown removes fence characters; inspect actual DOM provenance.
+   // Commands in code or quoted blocks are never authorized as relay requests.
+   function relayTextAllowed(e){
+     return !Array.from(e?.querySelectorAll?.("pre,blockquote,code")||[]).some(node=>{
+       const text=node.innerText||node.textContent||"";
+       return text.includes(relayBegin)||text.includes(relayEnd);
+     });
+   }
    function relayDiagnostic(text){
      const body=relayBody(text);
      if(!body)return "NONE";
@@ -194,7 +202,7 @@
        const text=replyText(latestMessage()),finalLine=text.trimEnd().split(/\r?\n/).at(-1)||"";
        // Old command formats are not executable. Legacy READY is recognized
        // only as identity evidence by the separate nonce-bound handshake.
-       const command=!!relayBody(text)||["Hazırım, görevimi bekliyorum.","FB READY","[FB_TEAM:"+agentKey+":READY:{}]"].includes(finalLine);
+       const command=(relayTextAllowed(latestMessage())&&!!relayBody(text))||["Hazırım, görevimi bekliyorum.","FB READY","[FB_TEAM:"+agentKey+":READY:{}]"].includes(finalLine);
        // Missing status is diagnostic only; native also checks the exact delivery nonce.
        const delivered=!!ev.grant&&!!ev.teamHeader&&/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href));
        if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser&&(o.terminal||state==="IDLE"&&(command||delivered))){
@@ -304,7 +312,7 @@
      if(!text)return null;
      const user=latestUser(),grant=agentEvidence(agentKey);
      const userMessageId=String(user?.getAttribute?.("data-message-id")||grant.id||"").slice(0,128);
-     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200)};
+     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,relaySafe:relayTextAllowed(e),attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200)};
    };
    window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
      scan();
@@ -774,7 +782,7 @@
        }
      }
      const latest=latestMessage("assistant"),value=latest?replyText(latest):"";
-     const op=relayDiagnostic(value);
+     const op=relayTextAllowed(latest) ? relayDiagnostic(value) : "NONE";
      const grant=agentEvidence(agentKey),c=composer();
      return {schema:1,revision,phase:observed().state,grant:grant.grant,grantKind:grant.kind,wakeStep:grant.wakeStep??-1,
        deliveryHeaderPresent:!!grant.teamHeader,command:op,replyLength:value.length,
@@ -1106,7 +1114,7 @@
    window.__floatingReceiptPrepare=(url,rev,text,token,header,help=false,wakeStep=-1,wakeUser="")=>{
      if(!agentKey||agentScope!==hookScope()||!sameReply(url,rev)||!(help===true?url===location.href&&manualRoute(url):sameProjectChat(url,location.href))||
         !/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9-]{36}$/.test(header||"")||
-        typeof text!=="string"||!text.startsWith(header+"\n")||(help===true?!text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")||!(relayBody(replyText(latestMessage()))?.length===1&&relayBody(replyText(latestMessage()))[0]===relayHelp):text.includes("[FB_CAP:"))||
+        typeof text!=="string"||!text.startsWith(header+"\n")||(help===true?!text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")||!(relayTextAllowed(latestMessage())&&relayBody(replyText(latestMessage()))?.length===1&&relayBody(replyText(latestMessage()))[0]===relayHelp):text.includes("[FB_CAP:"))||
         !token||agentFault()||deliveryUser(header))return "STALE";
      const ev=agentEvidence(agentKey);
      const wakeReceipt=!help&&Number.isInteger(wakeStep)&&wakeStep>0&&!!wakeUser&&ev.continuation&&ev.wakeStep===wakeStep&&ev.id===wakeUser;

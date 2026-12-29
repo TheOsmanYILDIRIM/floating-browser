@@ -318,145 +318,15 @@ internal data class AgentDeliveryTicket(val source:String,val project:String,val
     val attemptId get()=header.substringAfterLast(' ')
     fun accepts(url:String,now:Long)=now<deadline&&(if(help)source==url&&NativeChatInput.allowed(url) else AgentProject.sameConversation(source,url)&&AgentProject.fromChat(url)==project)
 }
-internal fun compactControlLine(text:String):String?{
-    val lines=text.trimEnd().lines()
-    val last=lines.lastOrNull()?:return null
-    if(!last.startsWith("FB ")||last.length>3500||lines.count{it.startsWith("FB ")}!=1||
-        lines.any{it.startsWith("[FB_TEAM:")||it.startsWith("[FB_START:")||it.startsWith("[FB_AGENT:")}||
-        lines.dropLast(1).count{it.trimStart().startsWith("\u0060\u0060\u0060")||it.trimStart().startsWith("~~~")}%2!=0)return null
-    return last
-}
+// Internal command values are produced only by RelayProtocol or the verified
+// identity handshake. No legacy model-output parser remains here.
 internal object AgentTeamProtocol {
-    private val keyPattern=Regex("[a-f0-9]{32}")
     private val aliases=setOf("A1","A2","A3")
-    private val ops=setOf("PLAN","READY","WAKE","SIGNAL","WAIT","DONE","STOP","BLOCKED","INSPECT","RECOVER","HANDOFF","CLOSE","REASON","DELETE","RENAME")
     data class Command(val op:String,val data:JSONObject)
-    fun parse(text:String,key:String):Command?{
-        if(!keyPattern.matches(key))return null
-        val lines=text.trimEnd().lines()
-        val prefix="[FB_TEAM:"+key+":"
-        val last=lines.lastOrNull()?:return null
-        if(last.length>3500||!last.startsWith(prefix)||!last.endsWith("]")||
-            lines.count{it.startsWith("[FB_TEAM:")}!=1||lines.any{it.startsWith("[FB_START:")||it.startsWith("[FB_AGENT:")||it.startsWith("FB ")}||
-            lines.dropLast(1).count{it.trimStart().startsWith("\u0060\u0060\u0060")||it.trimStart().startsWith("~~~")}%2!=0)return null
-        val raw=last.removePrefix(prefix).dropLast(1)
-        val op=raw.substringBefore(":")
-        if(op !in ops||!raw.contains(":"))return null
-        val payload=raw.substringAfter(":")
-        return runCatching{val reader=org.json.JSONTokener(payload);val data=reader.nextValue() as JSONObject;require(reader.nextClean()=='\u0000');Command(op,data)}.getOrNull()
-    }
-    // IDs stay internal. Normalize only whitespace, Unicode composition and case.
-    // No fuzzy or partial matching; ambiguous names fail closed.
-    private fun roleKey(value:String)=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFC).replace(Regex("[\\s\\p{Z}]+")," ").trim()
-    private fun sameRole(a:String,b:String)=roleKey(a).equals(roleKey(b),ignoreCase=true)
-    // Unique role names resolve within this team.
-    // A narrow Turkish command grammar, never general natural-language execution.
-    // Convert to the same compact protocol and keep all existing grant/state checks.
-    private fun naturalCandidate(line:String):Boolean =
-        Regex("""^(?:A[123], |A[123]['’](?:e|ye|in|nin) |A[123] bitince |Görevimi tamamladım, sonuç:|Şimdilik bekliyorum:|Devam edemiyorum:|Sana bir bilgi ileteyim:|Görevimi durduruyorum:|Sonuçları bekliyorum\.$|Tamamlanan sekmeleri kapat\.$|Tüm görevleri durdur\.$|Ajanların durumunu bildir\.$|Bütün görevler tamamlandı\.$)""").containsMatchIn(line)
-    private fun naturalCompact(text:String,workers:List<AgentWorker>,isWorker:Boolean):String?{
-        val lines=text.trimEnd().lines()
-        val last=lines.lastOrNull()?:return null
-        if(last.length>3500||!naturalCandidate(last)||lines.count{naturalCandidate(it)}!=1||
-            lines.any{it.startsWith("FB ")||it.startsWith("[FB_TEAM:")||it.startsWith("[FB_START:")||it.startsWith("[FB_AGENT:")}||
-            lines.dropLast(1).count{it.trimStart().startsWith("\u0060\u0060\u0060")||it.trimStart().startsWith("~~~")}%2!=0)return null
-        if(isWorker){
-            val forms=mapOf("Görevimi tamamladım, sonuç: " to "DONE","Şimdilik bekliyorum: " to "WAIT",
-                "Devam edemiyorum: " to "BLOCKED","Sana bir bilgi ileteyim: " to "SIGNAL","Görevimi durduruyorum: " to "STOP")
-            val form=forms.entries.singleOrNull{last.startsWith(it.key)}?:return null
-            val note=last.removePrefix(form.key).trim()
-            return if(note.isNotEmpty())"FB "+form.value+" "+note else null
-        }
-        val direct=mapOf("Sonuçları bekliyorum." to "WAIT","Tamamlanan sekmeleri kapat." to "CLOSE",
-            "Tüm görevleri durdur." to "STOP","Ajanların durumunu bildir." to "LIST","Bütün görevler tamamlandı." to "DONE")
-        direct[last]?.let{return "FB "+it}
-        fun role(id:String):String?=workers.filter{it.assignment.id==id}.singleOrNull()?.assignment?.role
-        Regex("""(A[123])['’](?:e|ye) şunu yaz: (.+)""").matchEntire(last)?.let{
-            val target=role(it.groupValues[1])?:return null
-            return "FB SEND "+target+" | "+it.groupValues[2]
-        }
-        Regex("""(A[123])['’](?:in|nin) sekmesini kapat\.""").matchEntire(last)?.let{
-            return "FB CLOSE "+(role(it.groupValues[1])?:return null)
-        }
-        Regex("""(A[123]) bitince cevabını bana ilet\.""").matchEntire(last)?.let{
-            return if(role(it.groupValues[1])!=null)"FB WAIT" else null
-        }
-        // A1, sen ...; A2, A1 bitince sen ... (one atomic plan).
-        val pieces=last.split(Regex(""";\s*(?=A[123], )"""))
-        if(pieces.size !in 1..3)return null
-        val entries=org.json.JSONArray()
-        for((index,piece) in pieces.withIndex()){
-            val match=Regex("""(A[123]), (?:(A[123]) bitince )?sen (.+)""").matchEntire(piece)?:return null
-            val (id,after,task)=match.destructured
-            if(id!="A"+(index+1)||task.isBlank()||task.length>500)return null
-            val entry=org.json.JSONArray().put(id).put(task)
-            if(after.isNotEmpty())entry.put(JSONObject().put("after",org.json.JSONArray().put(after)))
-            entries.put(entry)
-        }
-        return "FB OPEN "+entries.toString()
-    }
-    fun parseCompact(text:String,workers:List<AgentWorker>,isWorker:Boolean):Command?{
-        val line=compactControlLine(text)?:naturalCompact(text,workers,isWorker)?:return null
-        val raw=line.removePrefix("FB ")
-        val op=raw.substringBefore(" ")
-        val arg=raw.substringAfter(" ","").trim()
-        fun command(name:String,data:JSONObject=JSONObject())=Command(name,data)
-        if(op=="HELP"&&arg.isEmpty())return command("HELP")
-        if(op=="READY"&&arg.isEmpty()&&isWorker)return command("READY")
-        if(op=="OPEN"&&!isWorker)return runCatching{
-            val reader=org.json.JSONTokener(arg)
-            val entries=reader.nextValue() as org.json.JSONArray
-            require(reader.nextClean()=='\u0000'&&entries.length() in 1..3)
-            val roles=(0 until entries.length()).map{i->
-                val entry=entries.getJSONArray(i)
-                require(entry.length() in 2..3)
-                entry.getString(0).trim().also{require(it.length in 1..48&&'|' !in it&&it.none{ch->ch.isISOControl()})}
-            }
-            require(roles.indices.none{i->(0 until i).any{j->sameRole(roles[i],roles[j])}})
-            val list=org.json.JSONArray()
-            for(i in roles.indices){
-                val entry=entries.getJSONArray(i)
-                val opts=if(entry.length()==3)entry.getJSONObject(2) else JSONObject()
-                require(opts.keys().asSequence().all{it in setOf("ref","after","delay","reason","loop")})
-                require(!opts.has("loop")||opts.opt("loop") is Boolean)
-                val after=if(opts.has("after"))opts.getJSONArray("after") else org.json.JSONArray()
-                val deps=org.json.JSONArray()
-                for(k in 0 until after.length()){
-                    val index=roles.indexOfFirst{sameRole(it,after.getString(k))};require(index>=0)
-                    deps.put("A"+(index+1))
-                }
-                list.put(JSONObject().put("id","A"+(i+1)).put("role",roles[i]).put("task",entry.getString(1))
-                    .put("ref",opts.optString("ref","")).put("after",deps)
-                    .put("delaySeconds",opts.opt("delay")?:0).put("reasoning",opts.opt("reason")?:"inherit").put("allowLoop",opts.opt("loop")?:false))
-            }
-            command("PLAN",JSONObject().put("agents",list)).also{require(plan(it)!=null)}
-        }.getOrNull()
-        if(isWorker){
-            if(op !in setOf("DONE","WAIT","BLOCKED","SIGNAL","STOP"))return null
-            val note=arg.ifBlank{text.trimEnd().lines().dropLast(1).joinToString("\n").trim().takeLast(500)}
-            return command(op,JSONObject().put("note",note.take(500)))
-        }
-        if(op=="LIST"&&arg.isEmpty())return command("INSPECT",JSONObject().put("kind","TABS"))
-        if(op in setOf("WAIT","DONE","STOP","CLOSE")&&arg.isEmpty())return command(op)
-        val name=arg.substringBefore("|").trim()
-        val detail=arg.substringAfter("|","").trim()
-        val target=workers.filter{sameRole(it.assignment.role,name)}.singleOrNull()?:return null
-        val data=JSONObject().put("id",target.assignment.id)
-        return when(op){
-            "INSPECT"->command(op,data.put("kind",detail.ifBlank{"STATUS"}.uppercase()))
-            "SEND"->command("WAKE",data.put("note",detail.take(500)))
-            "STOP","CLOSE"->if(detail.isEmpty())command(op,data) else null
-            "HANDOFF","RECOVER"->command(op,data.put("note",detail.take(500)))
-            "REASON"->if(detail in agentReasoningLevels)command(op,data.put("level",detail)) else null
-            "RENAME"->command(op,data.put("title",detail)).takeIf{title(it)!=null}
-            "DELETE"->if(detail=="delete")command(op,data.put("confirm","delete")) else null
-            else->null
-        }
-    }
     fun help(worker:Boolean,project:Boolean)=RelayProtocol.fullHelp(worker,project)
-    fun compactHook(workerRole:String?,children:List<Pair<String,String>>,includeState:Boolean=true):String{
+    fun compactHook(workerRole:String?,children:List<Pair<String,String>>,includeState:Boolean=true,includeProtocol:Boolean=true):String{
         val list=children.take(3).joinToString(", "){(role,state)->agentRoleLabel(role)+(if(includeState)" ("+state.take(20)+")" else "")}
-        return "Floating Browser aracı uygulaması isteklerini iletir. "+(if(workerRole!=null)"Sen "+agentRoleLabel(workerRole)+". "+RelayProtocol.workerHelp() else "Sen ana sohbettesin. Ajanların: "+list+". "+RelayProtocol.rootHelp())+" "+RelayProtocol.envelope()+" "+RelayProtocol.loopHelp()+" Ayrıntı: "+RelayProtocol.HELP
+        return "Floating Browser aracı uygulaması isteklerini iletir. "+(if(workerRole!=null)"Sen "+agentRoleLabel(workerRole)+". "+RelayProtocol.workerHelp() else "Sen ana sohbettesin. Ajanların: "+list+". "+RelayProtocol.rootHelp())+(if(includeProtocol)" "+RelayProtocol.envelope()+" "+RelayProtocol.loopHelp() else "")+" Ayrıntı: "+RelayProtocol.HELP
     }
     private fun validRef(value:String):Boolean{
         if(value.isEmpty())return true

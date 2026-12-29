@@ -5,7 +5,17 @@ import org.junit.Test
 
 class SmartAgentsTest {
     private val key="0123456789abcdef0123456789abcdef"
-    private fun parse(op:String,payload:String="{}")=AgentTeamProtocol.parse("[FB_TEAM:$key:$op:$payload]",key)
+    // Build internal state-machine fixtures directly; public syntax is tested
+    // through RelayProtocol, not retired wire parsers.
+    private fun parse(op:String,payload:String="{}")=runCatching{
+        val reader=org.json.JSONTokener(payload)
+        val data=reader.nextValue() as org.json.JSONObject
+        require(reader.nextClean()=='\u0000')
+        AgentTeamProtocol.Command(op,data)
+    }.getOrNull()
+    private fun request(vararg lines:String,worker:Boolean=false)=
+        RelayProtocol.parse((listOf(RelayProtocol.BEGIN)+lines.toList()+RelayProtocol.END).joinToString("\n"),worker)
+    private fun command(vararg lines:String,worker:Boolean=false)=request(*lines,worker=worker)?.commands?.singleOrNull()
     private fun plan(payload:String)=parse("PLAN",payload)?.let{AgentTeamProtocol.plan(it)}
     @Test fun agentVisualStageIsDisplayOnlyAndPrioritizesActualOperations(){
         assertEquals(AgentVisualStage.VERIFY,agentVisualStage(Phase.BUSY,verifying=true))
@@ -156,15 +166,15 @@ class SmartAgentsTest {
         assertEquals(full,localTabCapacity(switched))
     }
 
-    @Test fun onlyOneFinalKeyedCommandAndStrictJson(){
-        assertEquals("READY",parse("READY")?.op)
-        assertNull(AgentTeamProtocol.parse("[FB_TEAM:$key:READY:{}]","ffffffffffffffffffffffffffffffff"))
-        assertNull(AgentTeamProtocol.parse("[FB_TEAM:$key:READY:{}]\nmore",key))
-        assertNull(AgentTeamProtocol.parse("~~~\n[FB_TEAM:$key:READY:{}]",key))
-        assertNull(AgentTeamProtocol.parse("[FB_TEAM:$key:READY:{}]\n[FB_TEAM:$key:DONE:{}]",key))
-        assertNull(AgentTeamProtocol.parse("[FB_START:$key:WAKE:10]\n[FB_TEAM:$key:READY:{}]",key))
-        assertNull(parse("READY","{}garbage"))
-        assertNull(parse("UNKNOWN"))
+    @Test fun retiredWireCommandsNeverReachTheStateMachine(){
+        assertNull(RelayProtocol.parse("[FB_TEAM:$key:READY:{}]",true))
+        assertNull(RelayProtocol.parse("[FB_TEAM:$key:DONE:{}]",true))
+        assertNull(RelayProtocol.parse("[FB_START:$key:WAKE:10]",false))
+        assertNull(request("FB READY",worker=true))
+        assertNull(request("[FB_TEAM:$key:DONE:{}]",worker=true))
+        assertNull(request("FB OPEN [[\"Work\",\"Verify\"]]"))
+        assertNull(request("UNKNOWN"))
+        assertEquals("DONE",command("Sonucumu ana sohbete ilet: doğrulandı",worker=true)?.op)
     }
     @Test fun rootNavigationSuspendsWithoutRetiringAndCanonicalRouteStaysBound(){
         val root="https://chatgpt.com/g/g-p-test/c/root"
@@ -181,11 +191,11 @@ class SmartAgentsTest {
         assertFalse(teamRouteAllowsSend(t,"root",root+"-other",false))
     }
     @Test fun teamLoopOptInIsExplicitAndStrict(){
-        val default=AgentTeamProtocol.parseCompact("""FB OPEN [["Work","Verify"]]""",emptyList(),false)!!
-        val opted=AgentTeamProtocol.parseCompact("""FB OPEN [["Work","Verify",{"loop":true}]]""",emptyList(),false)!!
+        val default=command("A1'e yeni sohbet aç ve şunu yapıştır: Verify")!!
+        val opted=command("A1'e yeni sohbet aç, takip et ve şunu yapıştır: Verify")!!
         assertFalse(AgentTeamProtocol.plan(default)!!.single().allowLoop)
         assertTrue(AgentTeamProtocol.plan(opted)!!.single().allowLoop)
-        assertNull(AgentTeamProtocol.parseCompact("""FB OPEN [["Work","Verify",{"loop":"true"}]]""",emptyList(),false))
+        assertNull(command("A1'e yeni sohbet aç, takip: true ve şunu yapıştır: Verify"))
         assertFalse(AgentTeamProtocol.compactHook(null,listOf("Work" to "WAITING"),includeState=false).contains("WAITING"))
     }
     @Test fun transientBlockCanAcceptOnlyBoundLateDoneAndDoesNotReleaseDependenciesEarly(){
@@ -325,50 +335,54 @@ class SmartAgentsTest {
         assertTrue(childPrompt.contains("Başka ajan veya alt sekme açma yetkin yok"))
     }
 
-    @Test fun compactPlanUsesRoleNamesAndKeepsGroupBoundaries(){
-        val cmd=AgentTeamProtocol.parseCompact("""FB OPEN [["Code","implement"],["Test","check",{"after":["Code"],"reason":"high"}]]""",emptyList(),false)!!
+    @Test fun relayPlanKeepsStableAliasesAndGroupBoundaries(){
+        val cmd=command("A1'e yeni sohbet aç ve şunu yapıştır: implement","A2'ye yeni sohbet aç ve şunu yapıştır: check",
+            "A1'in görev başlığını belirle: Code","A2'nin görev başlığını belirle: Test",
+            "A2'nin önce bitmesini beklediği ajanlar: A1","A2'nin başlangıç düşünme düzeyini ayarla: high")!!
         val assignments=AgentTeamProtocol.plan(cmd)!!
         assertEquals(setOf("A1"),assignments.last().after)
         assertEquals("high",assignments.last().reasoning)
-        val workers=assignments.map{AgentWorker(it)}
-        assertEquals("A2",AgentTeamProtocol.target(AgentTeamProtocol.parseCompact("FB INSPECT Test | UI",workers,false)!!))
-        assertNull(AgentTeamProtocol.parseCompact("FB INSPECT Foreign",workers,false))
-        assertNull(AgentTeamProtocol.parseCompact("FB DELETE Test",workers,false))
-        assertNull(AgentTeamProtocol.parseCompact("FB DELETE Test | delete",workers+workers.last(),false))
-        assertNull(AgentTeamProtocol.parseCompact("FB OPEN [[\"X\",\"a\"],[\"X\",\"b\"]]",emptyList(),false))
-        assertNull(AgentTeamProtocol.parseCompact("FB OPEN [[\"X\",\"a\"]]",emptyList(),true))
-        assertNull(AgentTeamProtocol.parseCompact("~~~\nFB HELP",emptyList(),false))
-        assertNull(AgentTeamProtocol.parseCompact("FB HELP\nFB LIST",emptyList(),false))
-        assertEquals("HELP",AgentTeamProtocol.parseCompact("FB HELP",emptyList(),false)!!.op)
+        assertEquals(listOf("Code","Test"),assignments.map{it.role})
+        val root="https://chatgpt.com/g/g-p-test/c/root"
+        val team=AgentTeam("root",root,AgentProject.fromChat(root)!!,1000,assignments.map{AgentWorker(it)})
+        assertTrue(team.allows("root",root,command("A2'nin arayüz durumunu bana ilet.")!!))
+        assertFalse(team.allows("root",root,command("A3'ün arayüz durumunu bana ilet.")!!))
+        assertNull(command("A2'nin sohbetini sil."))
+        assertNull(command("A1'e yeni sohbet aç ve şunu yapıştır: a","A1'e yeni sohbet aç ve şunu yapıştır: b"))
+        assertNull(command("A1'e yeni sohbet aç ve şunu yapıştır: a",worker=true))
+        assertNull(RelayProtocol.parse("~~~\n"+RelayProtocol.BEGIN+"\n"+RelayProtocol.HELP+"\n"+RelayProtocol.END,false))
+        assertNull(request(RelayProtocol.HELP,"Ajanların durumunu bildir."))
+        assertEquals("HELP",command(RelayProtocol.HELP)!!.op)
         val hook=AgentTeamProtocol.compactHook(null,listOf("Code" to "WORKING"))
         assertTrue(hook.contains(RelayProtocol.HELP)&&hook.contains("Code"))
         assertFalse(hook.contains("FB OPEN"));assertTrue(hook.contains("A1"))
         assertTrue(hook.length<AgentTeamProtocol.prompt(key).length)
+        val roleOnly=AgentTeamProtocol.compactHook(null,listOf("A1" to "WORKING"),includeProtocol=false)
+        assertFalse(roleOnly.contains(RelayProtocol.BEGIN))
+        assertTrue(roleOnly.contains("A1'e yeni sohbet aç"))
     }
 
     @Test fun naturalTeamCommandsKeepExistingPlanAndScope(){
-        val plan=AgentTeamProtocol.parseCompact("A1, sen kodu incele; A2, A1 bitince sen doğrula",emptyList(),false)!!
+        val plan=command("A1'e yeni sohbet aç ve şunu yapıştır: kodu incele","A2'ye yeni sohbet aç ve şunu yapıştır: doğrula",
+            "A2'nin önce bitmesini beklediği ajanlar: A1")!!
         val assignments=AgentTeamProtocol.plan(plan)!!
         assertEquals(listOf("A1","A2"),assignments.map{it.role})
         assertEquals(setOf("A1"),assignments[1].after)
-        val workers=assignments.map{AgentWorker(it)}
-        val send=AgentTeamProtocol.parseCompact("A2'ye şunu yaz: Sonucu kontrol et.",workers,false)!!
+        val send=command("A2'ye şunu yapıştır: Sonucu kontrol et.")!!
         assertEquals("WAKE",send.op)
         assertEquals("A2",AgentTeamProtocol.target(send))
         assertEquals("Sonucu kontrol et.",AgentTeamProtocol.note(send))
-        assertEquals("WAIT",AgentTeamProtocol.parseCompact("A2 bitince cevabını bana ilet.",workers,false)!!.op)
-        assertEquals("CLOSE",AgentTeamProtocol.parseCompact("A1'in sekmesini kapat.",workers,false)!!.op)
-        assertEquals("DONE",AgentTeamProtocol.parseCompact("Görevimi tamamladım, sonuç: kanıt",workers,true)!!.op)
-        assertEquals("WAIT",AgentTeamProtocol.parseCompact("Şimdilik bekliyorum: dış sonuç",workers,true)!!.op)
-        assertNull(AgentTeamProtocol.parseCompact("A3'e şunu yaz: x",workers,false))
-        assertNull(AgentTeamProtocol.parseCompact("A1, sen x",workers,true))
-        assertNull(AgentTeamProtocol.parseCompact("A2, sen x",emptyList(),false))
-        assertNull(AgentTeamProtocol.parseCompact("A1, A2 bitince sen x; A2, A1 bitince sen y",emptyList(),false))
-        assertNull(AgentTeamProtocol.parseCompact("~~~\nA1, sen x",workers,false))
-        assertNull(AgentTeamProtocol.parseCompact("A1, sen x\nA1'e şunu yaz: y",workers,false))
-        assertNull(AgentTeamProtocol.parseCompact("FB WAIT\nA1'e şunu yaz: y",workers,false))
-        assertNull(AgentTeamProtocol.parseCompact("A1'e şunu yaz: x",workers,true))
-        assertNull(AgentTeamProtocol.parseCompact("Görevimi tamamladım, sonuç: kanıt",workers,false))
+        assertEquals("WAIT",command("A2 bitince cevabını bana ilet.")!!.op)
+        assertEquals("CLOSE",command("A1'in sekmesini kapat.")!!.op)
+        assertEquals("DONE",command("Sonucumu ana sohbete ilet: kanıt",worker=true)!!.op)
+        assertEquals("WAIT",command("Ana sohbete beklediğimi söyle: dış sonuç",worker=true)!!.op)
+        assertNull(command("A4'e şunu yapıştır: x"))
+        assertNull(command("A1'e yeni sohbet aç ve şunu yapıştır: x",worker=true))
+        assertNull(command("A1'e yeni sohbet aç ve şunu yapıştır: x","A2'ye yeni sohbet aç ve şunu yapıştır: y",
+            "A1'in önce bitmesini beklediği ajanlar: A2","A2'nin önce bitmesini beklediği ajanlar: A1"))
+        assertNull(command("A1'e şunu yapıştır: x",worker=true))
+        assertNull(command("Sonucumu ana sohbete ilet: kanıt"))
+        assertNull(RelayProtocol.parse("FB WAIT\nA1'e şunu yapıştır: y",false))
     }
     @Test fun wakeStateRequiresConfirmedDelivery(){
         assertEquals(AgentWork.WAITING,confirmedWakeState(AgentWork.WAITING,false))
@@ -376,15 +390,14 @@ class SmartAgentsTest {
         assertEquals(AgentWork.BLOCKED,confirmedWakeState(AgentWork.BLOCKED,true))
         assertEquals(AgentWork.DONE,confirmedWakeState(AgentWork.DONE,true))
     }
-    @Test fun compactSendResolvesCurrentRoleAfterHandoffAndRejectsAmbiguity(){
+    @Test fun relaySendResolvesStableAliasAfterHandoffAndRejectsForeignTarget(){
         val role="GPU optimizasyonu"
         val project="https://chatgpt.com/g/g-p-test/project"
         val rootUrl=project.removeSuffix("/project")+"/c/root"
         val oldUrl=project.removeSuffix("/project")+"/c/old"
         val newUrl=project.removeSuffix("/project")+"/c/new-worker"
         val w=AgentWorker(AgentAssignment("A2",role,"Measure GPU","",emptySet()),"worker",AgentWork.WORKING,oldUrl=oldUrl,boundUrl=newUrl)
-        val text="FB SEND GPU optimizasyonu | Beyin kanonik görev yolu tasks/tamu-topdown-bootstrap.md. Mevcut görevi kullan."
-        val cmd=AgentTeamProtocol.parseCompact(text,listOf(w),false)!!
+        val cmd=command("A2'ye şunu yapıştır: Beyin kanonik görev yolu tasks/tamu-topdown-bootstrap.md. Mevcut görevi kullan.")!!
         assertEquals("WAKE",cmd.op)
         assertEquals("A2",AgentTeamProtocol.target(cmd))
         assertTrue(AgentTeamProtocol.note(cmd).startsWith("Beyin kanonik"))
@@ -392,11 +405,9 @@ class SmartAgentsTest {
         assertTrue(team.allows("root",rootUrl,cmd))
         assertTrue(teamRouteAllowsSend(team,"worker",newUrl,false))
         assertFalse(teamRouteAllowsSend(team,"worker",oldUrl,false))
-        assertEquals("A2",AgentTeamProtocol.target(AgentTeamProtocol.parseCompact("FB SEND gpu\u00a0  optimizasyonu | test",listOf(w),false)!!))
-        assertNull(AgentTeamProtocol.parseCompact("FB SEND GPU | test",listOf(w),false))
-        assertNull(AgentTeamProtocol.parseCompact("FB SEND GPU optimizasyonu | test",listOf(w,w.copy(assignment=w.assignment.copy(id="A3",role="gpu optimizasyonu"))),false))
+        assertFalse(team.allows("root",rootUrl,command("A3'e şunu yapıştır: test")!!))
+        assertNull(command("GPU optimizasyonu'na şunu yapıştır: test"))
         assertFalse(team.copy(workers=listOf(w.copy(state=AgentWork.BLOCKED))).allows("root",rootUrl,cmd))
-        assertNull(AgentTeamProtocol.parseCompact("""FB OPEN [["GPU","a"],["gpu","b"]]""",emptyList(),false))
     }
 
     @Test fun parallelPlanAcceptsExactMarkdownGithubSelfLinksOnly(){

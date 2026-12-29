@@ -138,17 +138,7 @@ internal object AgentLoopProtocol {
         val converted=(lines.dropLast(1)+("[FB_AGENT:"+key+":0:WAKE:"+last.removePrefix(prefix))).joinToString("\n")
         return parse(converted,key,0)?.takeIf{it.action=="WAKE"}
     }
-    // Native verifies the current grant or exact wake step before translation.
-    fun compact(text:String,key:String,step:Int?):String?{
-        val line=compactControlLine(text)?:return null
-        if(!line.startsWith("FB LOOP "))return null
-        val value=line.removePrefix("FB LOOP ")
-        val seconds=value.toLongOrNull()?.takeIf{it in MIN_SECONDS..MAX_SECONDS&&it.toString()==value}
-        val action=if(seconds!=null)"WAKE:"+seconds else when(value){"DONE"->"DONE";"STOP"->"STOP";"ASK"->"NEED_USER";else->return null}
-        if(step==null&&seconds==null)return null
-        val canonical=if(step==null)"[FB_START:"+key+":"+action+"]" else "[FB_AGENT:"+key+":"+step+":"+action+"]"
-        return (text.trimEnd().lines().dropLast(1)+canonical).joinToString("\n")
-    }
+    // Only RelayProtocol translates model output to the private scheduler format.
     fun compactActiveHook(run:LoopRun?,now:Long):String?{
         if(run==null||run.agentKey.isEmpty()||run.status !in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)||run.obsolete(now))return null
         if(run.status==LoopStatus.PAUSED&&!run.waitingForUser()&&!run.recoverablePause())return when(run.note){
@@ -167,14 +157,8 @@ internal object AgentLoopProtocol {
         run?.takeIf{it.agentKey.isNotEmpty()&&!it.obsolete(now)&&(it.status==LoopStatus.RUNNING||it.waitingForUser()||it.recoverablePause())}?.agentKey?:capability
     fun compactSetupPrompt(key:String,maxRuns:Int,maxDuration:Long)=
         capability(key)+" Kalan sınır: "+maxRuns+" uyanma / "+(maxDuration/60000)+" dk."
-    fun activeHook(run:LoopRun?,now:Long):String?{
-        if(run==null||run.agentKey.isEmpty()||run.status !in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED))return null
-        if(run.status==LoopStatus.PAUSED&&!run.waitingForUser()&&!run.protocolPaused()||now>=run.deadline)
-            return "Smart Loop duraklatıldı veya süresi doldu. Yeni otomatik komut verme; kullanıcı Sürdür veya Durdur seçsin."
-        return capability(run.agentKey)+" Şu anki adım numarası "+run.count+"."
-    }
     fun wakeMessage(key:String,step:Int)= "[FB_WAKE:"+key+":"+step+"] İstediğin süre geçti. Önceki yetkili işi kontrol et. "+RelayProtocol.envelope()+" "+RelayProtocol.loopHelp()
-    fun prompt(key:String,maxRuns:Int,maxDuration:Long,step:Int=0)=compactSetupPrompt(key,maxRuns,maxDuration)+" Şu anki adım numarası "+step+"."
+
 }
 internal fun resumeAfterAgentUser(run:LoopRun,now:Long):LoopRun =
     if(!run.waitingForUser()||run.pending||now>=run.deadline)run else run.copy(status=LoopStatus.RUNNING,due=now,agentWaiting=false,waitStarted=null,note="Agent waiting for user reply")

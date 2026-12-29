@@ -4,7 +4,7 @@ const vm=require('node:vm');
 const fs=require('node:fs');
 const source=fs.readFileSync('app/src/main/assets/browser.js','utf8');
 function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=undefined){
- let state='IDLE',now=0,next=1,observer,periodic,agentUser=null,agentResponse=null;
+ let state='IDLE',now=0,next=1,observer,periodic,agentUser=null,agentResponse=null,quotedRelay=false;
  const timers=new Map(),out=[],mediaErrors=[];
  const el={getClientRects:()=>[{}],innerText:'network error'};
  const loc={hostname:'chatgpt.com',href:initialUrl,origin:'https://chatgpt.com'};
@@ -15,7 +15,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
   document:{documentElement:{},addEventListener(){},querySelectorAll(s){
    if(s==='[data-message-author-role]'&&agentUser&&['AGENT_REPLY','AGENT_REPLY_NO_TERMINAL','AGENT_TEAM_REPLY'].includes(state)){
      const response=agentResponse??(state==='AGENT_TEAM_REPLY'?'Hazırım, görevimi bekliyorum.':'Working\nSenden şunları istiyorum:\n10 saniye sonra bana tekrar yaz.\nİsteklerim bu kadar.');
-     return [agentUser,{...el,innerText:response,textContent:response,getAttribute:k=>k==='data-message-author-role'?'assistant':k==='data-message-id'?'assistant-new':null,closest:()=>({querySelector:()=>state==='AGENT_REPLY'?el:null})}];
+     return [agentUser,{...el,innerText:response,textContent:response,querySelectorAll:s=>s==="pre,blockquote,code"&&quotedRelay?[{innerText:response}]:[],getAttribute:k=>k==='data-message-author-role'?'assistant':k==='data-message-id'?'assistant-new':null,closest:()=>({querySelector:()=>state==='AGENT_REPLY'?el:null})}];
    }
    if(s.includes('stop-button'))return state==='BUSY'?[el]:[];
    if(s==='[role="alert"]')return state==='ERROR'?[el]:[];
@@ -32,7 +32,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,diagnostics:()=>w.__floatingDiagnostics(),scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
+ return{out,loc,mediaErrors,diagnostics:()=>w.__floatingDiagnostics(),scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},quoteRelay(v){quotedRelay=v},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
 test('diagnostic export reports command type without transcript or capability',()=>{
  const f=fixture(),key='0123456789abcdef0123456789abcdef';
@@ -142,6 +142,16 @@ test('compact loop reply reports only matching wake step',()=>{
  f.agentResponse('Senden şunları istiyorum: 60 saniye sonra bana tekrar yaz. İsteklerim bu kadar.');f.change('AGENT_REPLY_NO_TERMINAL');f.advance(4500);f.tick();
  const reply=f.readReply(key);assert.equal(reply.wakeStep,7);assert.equal(reply.agentFreshUserGrant,false);
  assert.equal(f.readReply('ffffffffffffffffffffffffffffffff').wakeStep,-1);
+});
+test('rendered code or quoted envelope cannot authorize a natural loop',()=>{
+ const key='0123456789abcdef0123456789abcdef',f=fixture();
+ f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+']',{'data-turn-id':'quote'});
+ f.agentResponse('Senden şunları istiyorum:\n60 saniye sonra bana tekrar yaz.\nİsteklerim bu kadar.');
+ f.quoteRelay(true);f.change('AGENT_REPLY_NO_TERMINAL');f.advance(5000);f.tick();
+ assert.equal(f.readReply(key),null);
+ f.change('AGENT_REPLY');f.advance(1800);f.tick();
+ assert.equal(f.readReply(key).relaySafe,false);
+ assert.equal(f.diagnostics().command,'NONE');
 });
 test('retired command text cannot recover a no-terminal reply',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();

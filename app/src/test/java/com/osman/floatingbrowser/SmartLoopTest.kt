@@ -2,14 +2,17 @@ package com.osman.floatingbrowser
 import org.junit.Assert.*
 import org.junit.Test
 class SmartLoopTest{
-    @Test fun shortLoopCommandsNormalizeOnlyWithCurrentContext(){
+    private fun relay(text:String,key:String,step:Int?)=
+        RelayProtocol.canonical(RelayProtocol.parse(RelayProtocol.BEGIN+"\n"+text+"\n"+RelayProtocol.END,false),key,step)
+    @Test fun naturalLoopCommandsNormalizeOnlyWithCurrentContext(){
         val k="0123456789abcdef0123456789abcdef"
-        val start=AgentLoopProtocol.compact("FB LOOP 60",k,null)!!
+        val start=relay("60 saniye sonra bana tekrar yaz.",k,null)!!
         assertEquals(60L,AgentLoopProtocol.parseStart(start,k)!!.seconds)
-        assertEquals("NEED_USER",AgentLoopProtocol.parse(AgentLoopProtocol.compact("FB LOOP ASK",k,2)!!,k,2)!!.action)
-        assertNull(AgentLoopProtocol.compact("FB LOOP DONE",k,null))
-        assertNull(AgentLoopProtocol.compact("FB LOOP 9",k,2))
-        assertNull(AgentLoopProtocol.compact("FB HELP\nFB LOOP 60",k,2))
+        assertEquals("NEED_USER",AgentLoopProtocol.parse(relay("Yanıtımı bekle.",k,2)!!,k,2)!!.action)
+        assertNull(relay("Döngüyü tamamla.",k,null))
+        assertNull(relay("9 saniye sonra bana tekrar yaz.",k,2))
+        assertNull(relay("FB HELP\nFB LOOP 60",k,2))
+        assertNull(relay("FB LOOP 60",k,null))
     }
     private val url="https://chatgpt.com/c/abc"
     private fun spec(trigger:LoopTrigger=LoopTrigger.after_reply,until:String="^DONE$")=LoopSpec("Task","Continue",trigger,5000,until,60000,3)
@@ -50,7 +53,7 @@ class SmartLoopTest{
         assertNull(AgentLoopProtocol.parse(cmd+"\n"+cmd,k,0))
         assertNull(AgentLoopProtocol.parse(cmd.replace("45]","1]"),k,0))
         assertNull(AgentLoopProtocol.parse(cmd.replace("45]","3601]"),k,0))
-        assertTrue(AgentLoopProtocol.prompt(k,3,120000,2).contains("Şu anki adım numarası 2"))
+        assertTrue(AgentLoopProtocol.compactSetupPrompt(k,3,120000).contains("3 uyanma / 2 dk"))
         assertTrue(AgentLoopProtocol.wakeMessage(k,2).startsWith("[FB_WAKE:"+k+":2]"))
     }
     @Test fun manualRunAndHookUseOneKeyAndStopRestoresFreshStart(){
@@ -58,13 +61,13 @@ class SmartLoopTest{
         val key="ffffffffffffffffffffffffffffffff"
         val active=run().copy(agentKey=key,note="Agent waiting for setup",deadline=120000)
         assertEquals(key,AgentLoopProtocol.commandKey(cap,active))
-        val hook=AgentLoopProtocol.activeHook(active,1000)!!
+        val hook=AgentLoopProtocol.compactActiveHook(active,1000)!!
         assertTrue(hook.contains("[FB_CAP:"+key+"]"))
         assertTrue(hook.contains(RelayProtocol.LOOP))
         assertFalse(hook.contains(cap))
         assertFalse(hook.contains("[FB_START:"))
         assertFalse(hook.contains("[FB_TEAM:"))
-        assertTrue(AgentLoopProtocol.prompt(key,3,120000).startsWith("[FB_CAP:"+key+"]"))
+        assertTrue(AgentLoopProtocol.compactSetupPrompt(key,3,120000).startsWith("[FB_CAP:"+key+"]"))
         val wrong=reply(1,"[FB_START:"+cap+":WAKE:10]")
         assertEquals(active,loopDecision(active,1000,Phase.READY,wrong).run)
         val correct=reply(2,"[FB_AGENT:"+key+":0:WAKE:10]")
@@ -73,15 +76,15 @@ class SmartLoopTest{
         assertEquals(11000L,scheduled.due)
         val stopped=scheduled.copy(status=LoopStatus.STOPPED)
         assertEquals(cap,AgentLoopProtocol.commandKey(cap,stopped))
-        assertNull(AgentLoopProtocol.activeHook(stopped,2000))
+        assertNull(AgentLoopProtocol.compactActiveHook(stopped,2000))
         assertFalse(loopDecision(stopped,11000,Phase.READY,correct).send)
         assertNull(AgentLoopProtocol.parseStart(correct.text,cap))
         assertEquals(10L,AgentLoopProtocol.parseStart("[FB_START:"+cap+":WAKE:10]",cap)?.seconds)
         val paused=active.copy(status=LoopStatus.PAUSED,note="Paused by user")
-        assertFalse(AgentLoopProtocol.activeHook(paused,1000)!!.contains("[FB_AGENT:"))
+        assertFalse(AgentLoopProtocol.compactActiveHook(paused,1000)!!.contains("[FB_AGENT:"))
         val needsUser=active.copy(status=LoopStatus.PAUSED,note="Agent needs user")
         assertEquals(key,AgentLoopProtocol.commandKey(cap,needsUser))
-        assertTrue(AgentLoopProtocol.activeHook(needsUser,1000)!!.contains(key))
+        assertTrue(AgentLoopProtocol.compactActiveHook(needsUser,1000)!!.contains(key))
     }
     @Test fun mixedProtocolCommandsCannotScheduleWake(){
         val k="0123456789abcdef0123456789abcdef"
@@ -139,7 +142,7 @@ class SmartLoopTest{
         val paused=loopDecision(r,1000,Phase.READY,bad).run
         assertTrue(paused.protocolPaused())
         assertEquals(k,AgentLoopProtocol.commandKey("other",paused))
-        assertTrue(AgentLoopProtocol.activeHook(paused,1000)!!.contains(RelayProtocol.LOOP))
+        assertTrue(AgentLoopProtocol.compactActiveHook(paused,1000)!!.contains(RelayProtocol.LOOP))
         val wake=reply(3,"[FB_AGENT:"+k+":1:WAKE:10]").copy(userMessageId="new")
         assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake).run)
         assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake.copy(userMessageId="old"),true).run)
@@ -157,7 +160,7 @@ class SmartLoopTest{
         assertTrue(paused.sendPaused());assertEquals(3,paused.count)
         assertTrue(AgentLoopProtocol.compactActiveHook(paused,2000)!!.contains("Otomatik duraklama"))
         assertFalse(AgentLoopProtocol.compactActiveHook(paused,2000)!!.contains("Sürdür seçilmeden"))
-        val next=reply(2,AgentLoopProtocol.compact("FB LOOP 30",k,3)!!).copy(userMessageId="new")
+        val next=reply(2,relay("30 saniye sonra bana tekrar yaz.",k,3)!!).copy(userMessageId="new")
         assertEquals(paused,loopDecision(paused,2000,Phase.READY,next).run)
         assertEquals(paused,loopDecision(paused,2000,Phase.READY,next.copy(userMessageId="old"),true).run)
         val resumed=loopDecision(paused,2000,Phase.READY,next,true)
