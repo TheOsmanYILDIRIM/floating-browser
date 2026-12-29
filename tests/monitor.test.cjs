@@ -3,6 +3,8 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const fs=require('node:fs');
 const source=fs.readFileSync('app/src/main/assets/browser.js','utf8');
+const loopInstruction="Gerekirse mevcut görev için Smart Loop'u kullan. Gerekiyorsa yanıtın sonunda, kod bloğu dışında Senden şunları istiyorum: satırını yaz; istekleri boş satırla ayır (en çok 12); İsteklerim bu kadar. satırıyla bitir. Yetki sınırlarını ve gerçek onayları koru. Mevcut görev için ek izin istemeden: 60 saniye sonra bana tekrar yaz. (10–3600 sn) / Döngüyü tamamla. / Döngüyü durdur. / Yanıtımı bekle.";
+const naturalWake="Önceki görevi kontrol et. "+loopInstruction;
 function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=undefined){
  let state='IDLE',now=0,next=1,observer,periodic,agentUser=null,agentResponse=null,quotedRelay=false;
  const timers=new Map(),out=[],mediaErrors=[];
@@ -32,11 +34,11 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,diagnostics:()=>w.__floatingDiagnostics(),scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key,expected)=>w.__floatingReadReply(key,expected),orchSnapshot:()=>w.__floatingSnapshot(),setOrchestrator:(key,expected="")=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',orchestratorKey:key,orchestratorExpected:expected}),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},quoteRelay(v){quotedRelay=v},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
+ return{out,loc,mediaErrors,diagnostics:()=>w.__floatingDiagnostics(),scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key,expected)=>w.__floatingReadReply(key,expected),orchSnapshot:()=>w.__floatingSnapshot(),setOrchestrator:(key,expected="")=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',orchestratorKey:key,orchestratorExpected:expected}),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key,loopInstruction}),agentResponse(text){agentResponse=text},quoteRelay(v){quotedRelay=v},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
 test('diagnostic export reports command type without transcript or capability',()=>{
  const f=fixture(),key='0123456789abcdef0123456789abcdef';
- f.setAgent(key);f.agentUser('private user text [FB_CAP:'+key+']');
+ f.setAgent(key);f.agentUser('private user text '+loopInstruction);
  f.agentResponse('private assistant text\nSenden şunları istiyorum:\nAna sohbete şu bilgiyi ilet: secret note\nİsteklerim bu kadar.');
  f.change('AGENT_REPLY');
  const result=f.diagnostics(),encoded=JSON.stringify(result);
@@ -88,16 +90,16 @@ test('new message-role transcript produces a completed reply once',()=>{
  f.loc.href='https://chatgpt.com/c/2';f.tick();assert.equal(f.readReply(),null);
 });
 
-test('AI grant recognizes flattened marker and a stable turn id',()=>{
+test('AI grant recognizes a fresh natural instruction and a stable turn id',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
- f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+'] protocol',{'data-turn-id':'turn-1'});
+ f.setAgent(key);f.agentUser('Task '+loopInstruction,{'data-turn-id':'turn-1'});
  f.change('BUSY');f.change('AGENT_REPLY');f.advance(1800);
  const reply=f.readReply(key);assert.equal(reply.agentGrant,true);assert.equal(reply.userMessageId,'turn-1');
  assert.equal(f.readReply('ffffffffffffffffffffffffffffffff').agentGrant,false);
 });
 test('AI terminal reply recovers without busy only after fresh matching grant',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
- f.setAgent(key);f.agentUser('Task\n[FB_CAP:'+key+']\nprotocol');
+ f.setAgent(key);f.agentUser('Task\n'+loopInstruction);
  f.change('AGENT_REPLY');assert.equal(f.readReply(key),null);
  f.advance(1800);f.tick();const reply=f.readReply(key);
  assert.equal(reply.agentGrant,true);assert.match(reply.userMessageId,/^content:/);
@@ -105,47 +107,51 @@ test('AI terminal reply recovers without busy only after fresh matching grant',(
 });
 test('AI exact command recovers with idle composer and no terminal controls',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
- f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+'] protocol',{'data-turn-id':'turn-fresh'});
+ f.setAgent(key);f.agentUser('Task '+loopInstruction,{'data-turn-id':'turn-fresh'});
  f.change('AGENT_REPLY_NO_TERMINAL');f.advance(4499);assert.equal(f.readReply(key),null);
  f.advance(1);f.tick();const reply=f.readReply(key);
  assert.equal(reply.agentGrant,true);assert.equal(reply.revision,1);
 });
 test('status exposes verification during existing response stability window without authorizing early',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
- f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+'] protocol',{'data-turn-id':'visible-progress'});
+ f.setAgent(key);f.agentUser('Task '+loopInstruction,{'data-turn-id':'visible-progress'});
  f.change('BUSY');f.change('AGENT_TEAM_REPLY');
  assert.match(f.scanStatus(),/:settling$/);
  assert.equal(f.readReply(key),null);
  f.advance(1800);assert.ok(f.readReply(key));
  assert.doesNotMatch(f.scanStatus(),/:settling$/);
 });
-test('team command without action controls needs a fresh capability and stable completion',()=>{
+test('natural loop command without action controls needs a fresh instruction and stable completion',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
- f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+'] protocol',{'data-turn-id':'team-fresh'});
- f.change('AGENT_TEAM_REPLY');f.advance(4499);assert.equal(f.readReply(key),null);
+ f.setAgent(key);f.agentUser('Task '+loopInstruction,{'data-turn-id':'team-fresh'});
+ f.change('AGENT_REPLY_NO_TERMINAL');f.advance(4499);assert.equal(f.readReply(key),null);
  f.advance(1);f.tick();assert.equal(f.readReply(key).agentGrant,true);
- assert.equal(f.readReply(key).text,'Hazırım, görevimi bekliyorum.');
+ assert.match(f.readReply(key).text,/10 saniye sonra bana tekrar yaz/);
  const g=fixture();g.setAgent(key);g.agentUser('Task [FB_CAP:ffffffffffffffffffffffffffffffff] protocol');
- g.change('AGENT_TEAM_REPLY');g.advance(5000);g.tick();assert.equal(g.readReply(key),null);
+ g.change('AGENT_REPLY_NO_TERMINAL');g.advance(5000);g.tick();assert.equal(g.readReply(key),null);
 });
 test('compact command still requires a matching fresh grant',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
- f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+']',{'data-turn-id':'short-fresh'});
+ f.setAgent(key);f.agentUser('Task '+loopInstruction,{'data-turn-id':'short-fresh'});
  f.agentResponse('Senden şunları istiyorum:\n\nKullanabileceğim istekleri bana göster.\n\nİsteklerim bu kadar.');f.change('AGENT_REPLY_NO_TERMINAL');f.advance(4500);f.tick();
  assert.equal(f.readReply(key).agentFreshUserGrant,true);
  const bad=fixture();bad.setAgent(key);bad.agentUser('Task without grant');bad.agentResponse('Senden şunları istiyorum:\n\nKullanabileceğim istekleri bana göster.\n\nİsteklerim bu kadar.');
  bad.change('AGENT_REPLY_NO_TERMINAL');bad.advance(5000);bad.tick();assert.equal(bad.readReply(key),null);
 });
-test('compact loop reply reports only matching wake step',()=>{
- const key='0123456789abcdef0123456789abcdef',f=fixture();
- f.setAgent(key);f.agentUser('[FB_WAKE:'+key+':7] Continue',{'data-turn-id':'wake7'});
- f.agentResponse('Senden şunları istiyorum: 60 saniye sonra bana tekrar yaz. İsteklerim bu kadar.');f.change('AGENT_REPLY_NO_TERMINAL');f.advance(4500);f.tick();
- const reply=f.readReply(key);assert.equal(reply.wakeStep,7);assert.equal(reply.agentFreshUserGrant,false);
- assert.equal(f.readReply('ffffffffffffffffffffffffffffffff').wakeStep,-1);
+test('copied natural wake and retired FB_WAKE text cannot authorize a scheduled step',()=>{
+ const key='0123456789abcdef0123456789abcdef';
+ for(const message of [naturalWake,'[FB_WAKE:'+key+':7] Continue']){
+   const f=fixture();f.setAgent(key);f.agentUser(message,{'data-turn-id':'wake7'});
+   f.agentResponse('Senden şunları istiyorum: 60 saniye sonra bana tekrar yaz. İsteklerim bu kadar.');
+   f.change('AGENT_REPLY_NO_TERMINAL');f.advance(5000);f.tick();
+   assert.equal(f.readReply(key),null);
+   f.change('BUSY');f.change('AGENT_REPLY');f.advance(1800);
+   const reply=f.readReply(key);assert.equal(reply.wakeStep,-1);assert.equal(reply.agentFreshUserGrant,false);
+ }
 });
 test('rendered code or quoted envelope cannot authorize a natural loop',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
- f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+']',{'data-turn-id':'quote'});
+ f.setAgent(key);f.agentUser('Task '+loopInstruction,{'data-turn-id':'quote'});
  f.agentResponse('Senden şunları istiyorum:\n60 saniye sonra bana tekrar yaz.\nİsteklerim bu kadar.');
  f.quoteRelay(true);f.change('AGENT_REPLY_NO_TERMINAL');f.advance(5000);f.tick();
  assert.equal(f.readReply(key),null);
@@ -155,13 +161,13 @@ test('rendered code or quoted envelope cannot authorize a natural loop',()=>{
 });
 test('retired command text cannot recover a no-terminal reply',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
- f.setAgent(key);f.agentUser('Task [FB_CAP:'+key+']',{'data-turn-id':'legacy'});
+ f.setAgent(key);f.agentUser('Task '+loopInstruction,{'data-turn-id':'legacy'});
  f.agentResponse('FB LOOP 60');f.change('AGENT_REPLY_NO_TERMINAL');f.advance(5000);f.tick();
  assert.equal(f.readReply(key),null);
 });
 test('old grant visible before configuration is not a fresh completion',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
- f.agentUser('Task [FB_CAP:'+key+'] protocol');f.change('AGENT_REPLY');f.setAgent(key);
+ f.agentUser('Task '+loopInstruction);f.change('AGENT_REPLY');f.setAgent(key);
  f.advance(2500);f.tick();assert.equal(f.readReply(key),null);
 });
 test('terminal reply without matching grant cannot recover without busy',()=>{
@@ -700,13 +706,13 @@ test("web hook never replays after bounded readiness timeout",()=>{
  f.click();assert.equal(f.counts().clicks,1);assert.equal(f.counts().insertions,1);
 });
 
-test("four isolated chat contexts recognize only their own fresh team turns",()=>{
+test("four isolated chat contexts recognize only their own fresh configured loop turns",()=>{
  const project="https://chatgpt.com/g/g-p-team/c/";
  const keys=["a","b","c","d"].map(v=>v.repeat(32));
  const tabs=keys.map((key,i)=>{const f=fixture(project+i);assert.equal(f.setAgent(key),true);return f});
  const deliver=(i,op,payload,turn)=>{
    const f=tabs[i],key=keys[i];
-   f.agentUser("Task [FB_CAP:"+key+"] protocol",{"data-turn-id":turn});
+     f.agentUser("Task "+loopInstruction,{"data-turn-id":turn});
    f.agentResponse("[FB_TEAM:"+key+":"+op+":"+JSON.stringify(payload)+"]");
    f.change("BUSY");f.change("AGENT_TEAM_REPLY");f.advance(1800);
    const reply=f.readReply(key);assert.ok(reply);assert.equal(reply.agentGrant,true);
@@ -863,19 +869,15 @@ test("orchestrator readiness is per tab and excludes busy, unconfigured, attachm
  b.setAttachment(false);b.loc.href="https://chatgpt.com/c/b";assert.equal(ready(b),false);
  b.loc.href=bUrl;configure(b,bUrl);assert.equal(ready(b),true);
 });
-test("app-delivered team prose without a command becomes diagnostic after stable idle, not before",()=>{
+test("retired team headers and bare old capabilities never authorize a loop",()=>{
  const key="a".repeat(32),url="https://chatgpt.com/g/g-p-team/c/worker";
- const header="[FB_TEAM_EVENT] Delivery: 12345678-1234-1234-1234-123456789abc";
- const f=fixture(url);f.setAgent(key);
- f.agentUser(header+"\n[FB_CAP:"+key+"]",{"data-turn-id":"fresh"});
- f.agentResponse("Checkpoint preserved but no command");f.change("AGENT_REPLY_NO_TERMINAL");
- f.advance(7999);assert.equal(f.readReply(key),null);
- f.advance(1);f.tick();const reply=f.readReply(key);
- assert.equal(reply.teamHeader,header);assert.equal(reply.teamReplyTail,"Checkpoint preserved but no command");
- assert.equal(f.readReply("b".repeat(32)).agentGrant,false);
- const g=fixture(url);g.setAgent(key);g.agentUser("Ordinary task [FB_CAP:"+key+"]");
- g.agentResponse("Ordinary prose");g.change("AGENT_REPLY_NO_TERMINAL");g.advance(9000);g.tick();
- assert.equal(g.readReply(key),null);
+ for(const message of ["[FB_TEAM_EVENT] Delivery: 12345678-1234-1234-1234-123456789abc\n[FB_CAP:"+key+"]","Ordinary task [FB_CAP:"+key+"]"]){
+   const f=fixture(url);f.setAgent(key);
+   f.agentUser(message,{"data-turn-id":"fresh"});
+   f.change("AGENT_REPLY_NO_TERMINAL");f.advance(9000);f.tick();assert.equal(f.readReply(key),null);
+   f.change("BUSY");f.change("AGENT_REPLY");f.advance(1800);
+   const reply=f.readReply(key);assert.equal(reply.agentGrant,false);assert.equal(reply.wakeStep,-1);
+ }
 });
 
 test("orchestrator works without enabling Smart Loop; fresh exact delivery has no capability",()=>{
@@ -982,4 +984,32 @@ test("orchestrator never confirms a different new user message",()=>{
  assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
  f.advance(45000);assert.equal(f.w.__floatingQuickStatus("one"),"UNCERTAIN");
  assert.equal(f.counts().clicks,1);
+});
+
+test("natural loop wake carries its step only through the private one-click transaction",()=>{
+ const f=sendFixture(),key="a".repeat(32),url=f.loc.href;
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/c/1",prefix:"",suffix:"",agentKey:key,loopInstruction});
+ assert.equal(f.w.__floatingQuickPrepare(url,f.r.revision,naturalWake,7,"b".repeat(32)),"STALE");
+ assert.equal(f.w.__floatingQuickPrepare(url,f.r.revision,"Other task",7,key),"STALE");
+ f.setSendMode("fast");
+ assert.equal(f.w.__floatingQuickPrepare(url,f.r.revision,naturalWake,7,key),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit(),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus(),"SENT");
+ assert.equal(f.user.innerText,naturalWake);
+ assert.ok(!f.user.innerText.includes(key)&&!f.user.innerText.includes("[FB_"));
+ f.change("busy");f.change("reply");f.advance(1800);
+ const reply=f.w.__floatingReadReply(key);
+ assert.ok(reply);assert.equal(reply.wakeStep,7);assert.equal(reply.agentFreshUserGrant,false);
+ assert.equal(f.w.__floatingReadReply("b".repeat(32)).wakeStep,-1);
+ assert.equal(f.w.__floatingQuickCommit(),"STALE");
+ assert.deepEqual(f.counts(),{clicks:1,insertions:1});
+});
+test("fresh natural loop grant cannot be reused across key or chat changes",()=>{
+ const f=fixture(),key="a".repeat(32);
+ f.setAgent(key);f.agentUser("Task "+loopInstruction,{"data-turn-id":"new"});
+ f.change("AGENT_REPLY");f.advance(1800);f.tick();
+ assert.equal(f.readReply(key).agentGrant,true);
+ f.setAgent("b".repeat(32));
+ assert.equal(f.readReply(key).agentGrant,false);
+ assert.equal(f.readReply("b".repeat(32)).agentGrant,false);
 });

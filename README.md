@@ -84,7 +84,7 @@ Native multiline sends verify the editor's exact plain text (including explicit 
 
 ## 0-Orkestratör
 
-Enable **0-Orkestratör** in an existing ChatGPT project conversation's menu. The root and its A1–A3 child tabs receive only a short role instruction pointing to the shared [communication rules](https://github.com/TheOsmanYILDIRIM/agy-vault/blob/main/docs/FLOATING_BROWSER_ORCHESTRATOR.md). Smart Loop is independent and its switch is unchanged.
+Enable **0-Orkestratör** in an existing ChatGPT project conversation's menu. The root and its A1–A3 child tabs receive only a short role instruction pointing to the shared [communication rules](https://github.com/TheOsmanYILDIRIM/agy-vault/blob/main/docs/FLOATING_BROWSER_ORCHESTRATOR.md). Smart Loop is independent and its switch is unchanged. All automatic chat messages use natural language; the per-WebView loop key, wake step and delivery proofs remain private to the app and are never inserted into chat text. Historical capability/wake tags no longer authorize a new loop.
 
 The coordinator records actual tasks, dependencies, status and evidence in each project's own GitHub repository. The vault holds shared rules only. The browser does not maintain a second task graph, poll GitHub, relay ongoing conversation messages or ask for identity handshakes. One explicit stage dispatch references up to three distinct GitHub issues or Markdown task records in the same repository. Existing same-project tabs are reused when safe; otherwise a new child is opened within the existing capacity. The app sends one ordinary assignment message per slot. When every slot reports completion, it sends one ordinary completion notice to the root. The coordinator verifies the project records before distributing another stage.
 

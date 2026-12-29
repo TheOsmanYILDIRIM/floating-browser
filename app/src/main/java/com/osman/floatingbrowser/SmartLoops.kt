@@ -149,15 +149,17 @@ internal object AgentLoopProtocol {
         val context=if(run.recoverablePause())"Otomatik duraklama; sen durdurmadın. Yeni yetkili kullanıcı mesajında mevcut işi kontrol et; eski gönderimi tekrarlama. Kalan bütçeyle devam edebilirsin."
             else if(run.waitingForUser())"Kullanıcı yanıtı bekleniyor; gerçek onay varsa yanıtından sonra devam et."
             else "Döngü etkin."
-        return "[FB_CAP:"+run.agentKey+"]\nFloating Browser · "+context+" "+RelayProtocol.envelope()+" "+RelayProtocol.loopHelp()
+        return "Smart Loop: "+context+" "+instruction()
     }
-    fun capability(key:String)="[FB_CAP:"+key+"]\nFloating Browser · Smart Loop. "+RelayProtocol.envelope()+" "+RelayProtocol.loopHelp()
+    // Keys remain private to the app, never part of a ChatGPT message.
+    fun instruction()="Gerekirse mevcut görev için Smart Loop'u kullan. "+RelayProtocol.envelope()+" "+RelayProtocol.loopHelp()
+    fun capability(key:String)=instruction()
     // One authoritative command key for a live run; a stopped run never accepts a WAKE.
     fun commandKey(capability:String,run:LoopRun?,now:Long=Long.MIN_VALUE):String=
         run?.takeIf{it.agentKey.isNotEmpty()&&!it.obsolete(now)&&(it.status==LoopStatus.RUNNING||it.waitingForUser()||it.recoverablePause())}?.agentKey?:capability
     fun compactSetupPrompt(key:String,maxRuns:Int,maxDuration:Long)=
         capability(key)+" Kalan sınır: "+maxRuns+" uyanma / "+(maxDuration/60000)+" dk."
-    fun wakeMessage(key:String,step:Int)= "[FB_WAKE:"+key+":"+step+"] Önceki görevi kontrol et. "+RelayProtocol.envelope()+" "+RelayProtocol.loopHelp()
+    fun wakeMessage(key:String,step:Int)="Önceki görevi kontrol et. "+instruction()
 
 }
 internal fun resumeAfterAgentUser(run:LoopRun,now:Long):LoopRun =

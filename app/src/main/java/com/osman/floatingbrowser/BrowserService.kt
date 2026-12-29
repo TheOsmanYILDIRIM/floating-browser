@@ -949,9 +949,10 @@ class BrowserService:Service() {
                 done(tr("Hook ile mesaj geçersiz.","Message with hook is invalid."));return
             } else message
             if(prepared.length>4000){done(tr("Hook ile mesaj çok uzun; normal yazma alanını kullan.","Message with hook too long; use the normal composer."));return}
-            sendPreparedMessage(reply.url,prepared,reply.revision,loopGuard,onAttemptState=onAttemptState,done=done)
+            val wakeStep=if(loopGuard!=null)SmartLoops.visibleRun(s)?.takeIf{it.pending&&it.agentKey.isNotBlank()}?.count?.plus(1)?:0 else 0
+            sendPreparedMessage(reply.url,prepared,reply.revision,loopGuard,onAttemptState=onAttemptState,loopWakeStep=wakeStep,done=done)
         }
-        private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,evidence:((Boolean)->Unit)?=null,outboxId:String?=null,onAttemptState:((OutboxState)->Unit)?=null,done:(String)->Unit){
+        private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,evidence:((Boolean)->Unit)?=null,outboxId:String?=null,onAttemptState:((OutboxState)->Unit)?=null,loopWakeStep:Int=0,done:(String)->Unit){
             val v=web;val epoch=pageEpoch
             val agentSend=SmartLoops.active(s.id)||outboxId!=null
             val attempt=outboxId?:if(agentSend)java.util.UUID.randomUUID().toString() else null
@@ -1044,7 +1045,7 @@ class BrowserService:Service() {
                 "typeof window.__floatingOrchestratorPrepare==='function'?window.__floatingOrchestratorPrepare("+JSONObject.quote(url)+","+JSONObject.quote(message)+","+arg+"):'STALE'"
             else if(revision==null)
                 "typeof window.__floatingNativePrepare==='function'?window.__floatingNativePrepare("+JSONObject.quote(url)+","+JSONObject.quote(message)+","+arg+"):'STALE'"
-            else "typeof window.__floatingQuickPrepare==='function'?window.__floatingQuickPrepare("+JSONObject.quote(url)+","+revision+","+JSONObject.quote(message)+"):'STALE'"
+            else "typeof window.__floatingQuickPrepare==='function'?window.__floatingQuickPrepare("+JSONObject.quote(url)+","+revision+","+JSONObject.quote(message)+","+loopWakeStep+","+JSONObject.quote(if(loopWakeStep>0)agentCommandKey() else "")+"):'STALE'"
             // Bounded even if the renderer stops returning evaluateJavascript callbacks.
             val expiry=Runnable{if(!finished)finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))}
             watchdog=expiry;root.postDelayed(expiry,if(outboxId!=null)65000L else if(revision==null)18000L else 12000L)
@@ -1094,6 +1095,7 @@ class BrowserService:Service() {
             val plan=runCatching{PromptHooks.plan(url,agentSuffix())}.getOrElse{return}
             val config=JSONObject().put("scope",scope).put("prefix",plan.prefix).put("suffix",plan.suffix)
                 .put("policy",userPlan.prefix+"\u0000"+userPlan.suffix).put("agentKey",agentCommandKey())
+                .put("loopInstruction",if(SmartLoops.agentEnabled)AgentLoopProtocol.instruction() else "")
                 .put("orchestratorKey",orchestratorFor(s)?.generation.orEmpty())
                 .put("orchestratorExpected",orchestratorFor(s)?.stage?.worker(s.id)?.expected.orEmpty()).toString()
             if(!force&&config==lastPromptConfig)return

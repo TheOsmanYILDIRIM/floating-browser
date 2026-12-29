@@ -82,24 +82,34 @@
      let hash=2166136261;for(let i=0;i<value.length;i++)hash=Math.imul(hash^value.charCodeAt(i),16777619);
      return "content:"+value.length+":"+(hash>>>0).toString(16);
    }
+   // Authority stays in the currently configured WebView, never in a chat
+   // capability string. The natural instruction is not a transferable key.
+   let loopInstruction="";
+   const flatLoop=s=>String(s??"").replace(/\s+/g," ").trim();
+   const hasLoopInstruction=text=>!!loopInstruction&&flatLoop(text).includes(flatLoop(loopInstruction));
+   const wakeText=()=> "Önceki görevi kontrol et. "+loopInstruction;
    function agentEvidence(key){
-     if(!/^[a-f0-9]{32}$/.test(key))return {grant:false,kind:"disabled",id:""};
-     const user=latestUser();if(!user)return {grant:false,kind:"no-user",id:""};
+     if(!/^[a-f0-9]{32}$/.test(key)||key!==agentKey||agentScope!==hookScope()||!loopInstruction)
+       return {grant:false,kind:"disabled",id:"",wakeStep:-1};
+     const user=latestUser();if(!user)return {grant:false,kind:"no-user",id:"",wakeStep:-1};
      const assistant=latestMessage();
-     // An older assistant answer cannot authorize a newly inserted user turn.
      if(!assistant||role(assistant)!=="assistant"||
         (user.compareDocumentPosition&&!(user.compareDocumentPosition(assistant)&4)))
-       return {grant:false,kind:"no-paired-reply",id:""};
+       return {grant:false,kind:"no-paired-reply",id:"",wakeStep:-1};
      const id=grantIdentity(user);
-     const marker="[FB_CAP:"+key+"]";
-     const wake="[FB_WAKE:"+key+":";
      const body=messageBody(user);
      const texts=[body?.innerText,body?.textContent,user.innerText,user.textContent].filter(v=>typeof v==="string");
-     const grant=texts.some(v=>v.split(/\s+/).includes(marker));
-     const continuation=texts.some(v=>v.trimStart().startsWith(wake));
-     const wakeStep=texts.map(v=>v.trimStart().startsWith(wake)?/^([0-9]{1,3})\]/.exec(v.trimStart().slice(wake.length))?.[1]:null).find(v=>v!=null);
-     const teamHeader=grant?texts.map(v=>v.trimStart().match(/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?=\s|$)/)?.[0]).find(Boolean)||"":"";
-     return {grant:grant&&!!id,continuation:continuation&&!!id,kind:!id?"no-id":grant?"matched":continuation?"wake":"no-grant",id,teamHeader,wakeStep:wakeStep==null?-1:Number(wakeStep)};
+     const isWake=texts.some(v=>flatLoop(v)===flatLoop(wakeText()));
+     // Only the exact, new user turn from this WebView's verified one-click
+     // transaction can carry a scheduled step. Repeated natural wake text
+     // and a previously observed user turn do not prove another send.
+     const continuation=!!id&&isWake&&quick?.loopKey===key&&quick.url===location.href&&
+       ["WAIT","SENT","UNCERTAIN"].includes(quick.state)&&Number.isInteger(quick.loopStep)&&quick.loopStep>0&&
+       id!==quick.beforeLoopUser&&(!quick.loopUserId||quick.loopUserId===id)&&
+       orchestratorMessageMatches(user,quick.text);
+     if(continuation)quick.loopUserId=id;
+     const grant=!!id&&id!==agentBaselineUser&&!isWake&&texts.some(hasLoopInstruction);
+     return {grant,continuation,kind:!id?"no-id":continuation?"wake":grant?"matched":"no-grant",id,teamHeader:"",wakeStep:continuation?quick.loopStep:-1};
    }
    function responseEvidence(){
      const e=latestMessage();
@@ -166,7 +176,7 @@
        // Preserve a fresh capability through the verified first send's project-home redirect.
        if(changed&&destination&&agentScope===location.hostname+route(url)&&quick?.manual&&
           quick.url===url&&["WAIT","SENT"].includes(quick.state)&&
-          quick.text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")){
+          hasLoopInstruction(quick.text)){
          agentScope=hookScope();
        }
        if(changed&&destination&&orchestratorScope===location.hostname+route(url)&&quick?.manual&&
@@ -227,16 +237,12 @@
        // an exact final protocol line plus a fresh grant and 4.5s stable
        // response is sufficient; arbitrary prose is not.
        const text=replyText(latestMessage()),finalLine=text.trimEnd().split(/\r?\n/).at(-1)||"";
-       // Old command formats are not executable. Legacy READY is recognized
-       // only as identity evidence by the separate nonce-bound handshake.
-       const command=(relayTextAllowed(latestMessage())&&!!relayBody(text))||["Hazırım, görevimi bekliyorum.","FB READY","[FB_TEAM:"+agentKey+":READY:{}]"].includes(finalLine);
-       // Missing status is diagnostic only; native also checks the exact delivery nonce.
-       const delivered=!!ev.grant&&!!ev.teamHeader&&/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href));
-       if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser&&(o.terminal||state==="IDLE"&&(command||delivered))){
+       const command=relayTextAllowed(latestMessage())&&!!relayBody(text);
+       if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser&&(o.terminal||state==="IDLE"&&command)){
          const candidate=ev.id+":"+o.signature+":"+finalLine;
          agentScanStatus+=":settling";
          if(agentCandidate!==candidate){agentCandidate=candidate;agentCandidateSince=Date.now();}
-         else if(Date.now()-agentCandidateSince>=(o.terminal?1800:command?4500:8000)){
+         else if(Date.now()-agentCandidateSince>=(o.terminal?1800:4500)){
            completedSignature=o.signature;baseline=o.signature;revision++;agentCandidate="";agentScanStatus="ready";publish("READY");return;
          }
          return;
@@ -473,6 +479,7 @@
    window.__floatingSetPromptHook=o=>{
      if(!o||o.scope!==hookScope()||typeof o.prefix!=="string"||typeof o.suffix!=="string"||o.prefix.length+o.suffix.length>16000)return false;
      const nextKey=/^[a-f0-9]{32}$/.test(o.agentKey||"")?o.agentKey:"";
+     const nextInstruction=nextKey&&typeof o.loopInstruction==="string"&&o.loopInstruction.length<=2000?o.loopInstruction:"";
      const nextOrch=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(o.orchestratorKey||"")?o.orchestratorKey:"";
      if(nextOrch===orchestratorKey&&orchestratorKey&&orchestratorScope!==o.scope)scan();
      if(nextOrch!==orchestratorKey||orchestratorScope!==o.scope){
@@ -483,8 +490,8 @@
      // A native configuration refresh may precede the first scan after a
      // project-home redirect. Preserve the verified first-send transition.
      if(nextKey===agentKey&&agentKey&&agentScope!==o.scope)scan();
-     if(nextKey!==agentKey||agentScope!==o.scope){
-       agentKey=nextKey;agentScope=o.scope;agentCandidate="";
+     if(nextKey!==agentKey||agentScope!==o.scope||nextInstruction!==loopInstruction){
+       agentKey=nextKey;agentScope=o.scope;loopInstruction=nextInstruction;agentCandidate="";
        agentBaselineUser=grantIdentity(latestUser());
      }
      // User policy and capability are stable authority; role/status context
@@ -688,7 +695,15 @@
      quick={url:expectedUrl,revision:expectedRevision,text:msg,state:"PREPARED",before:latestMessage(),manual,token,beforeUser,beforeUserId:userId(beforeUser),beforeUserText:userText(beforeUser),accepted:false,clickedAt:0,insertionPending:!matched};
      return "PREPARED";
    }
-   window.__floatingQuickPrepare=(url,revision,text)=>prepareMessage(url,revision,text,false);
+   window.__floatingQuickPrepare=(url,revision,text,step=0,key="")=>{
+     if(step!==0&&(!Number.isInteger(step)||step<1||step>100||key!==agentKey||!key||
+         agentScope!==hookScope()||!loopInstruction||text!==wakeText()))return "STALE";
+     const result=prepareMessage(url,revision,text,false);
+     if(result==="PREPARED"&&step>0){
+       quick.loopStep=step;quick.loopKey=key;quick.beforeLoopUser=grantIdentity(quick.beforeUser);quick.loopUserId="";
+     }
+     return result;
+   };
    window.__floatingNativePrepare=(url,text,token="")=>prepareMessage(url,0,text,true,token);
    // Orchestrator uses the ordinary empty composer, never replaces drafts.
    // A new exact user turn, not a busy indicator, confirms automated delivery.

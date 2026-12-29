@@ -30,6 +30,8 @@ class OrchestratorProtocolTest {
         assertTrue(msg.contains(a.reference))
         assertTrue(msg.contains(OrchestratorProtocol.RULES))
         assertFalse(msg.contains("[FB_"))
+        assertEquals(1,Regex(Regex.escape(a.reference)).findAll(msg).count())
+        assertEquals(1,Regex(Regex.escape(OrchestratorProtocol.RULES)).findAll(msg).count())
         assertFalse(OrchestratorProtocol.rolePrompt("0").contains("A1'e"))
         assertEquals("A1 ve A2 görevlerini tamamladı. Proje reposundaki sonuçları kontrol et.",OrchestratorProtocol.completionMessage(listOf("A1","A2")))
     }

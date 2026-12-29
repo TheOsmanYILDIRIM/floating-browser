@@ -87,7 +87,9 @@ class SmartLoopTest{
         assertNull(AgentLoopProtocol.parse(cmd.replace("45]","1]"),k,0))
         assertNull(AgentLoopProtocol.parse(cmd.replace("45]","3601]"),k,0))
         assertTrue(AgentLoopProtocol.compactSetupPrompt(k,3,120000).contains("3 uyanma / 2 dk"))
-        assertTrue(AgentLoopProtocol.wakeMessage(k,2).startsWith("[FB_WAKE:"+k+":2]"))
+        assertTrue(AgentLoopProtocol.wakeMessage(k,2).startsWith("Önceki görevi kontrol et. "))
+        assertEquals(AgentLoopProtocol.wakeMessage(k,2),AgentLoopProtocol.wakeMessage("f".repeat(32),3))
+        assertFalse(AgentLoopProtocol.wakeMessage(k,2).contains("[FB_"))
     }
     @Test fun manualRunAndHookUseOneKeyAndStopRestoresFreshStart(){
         val cap="0123456789abcdef0123456789abcdef"
@@ -95,12 +97,15 @@ class SmartLoopTest{
         val active=run().copy(agentKey=key,note="Agent waiting for setup",deadline=120000)
         assertEquals(key,AgentLoopProtocol.commandKey(cap,active))
         val hook=AgentLoopProtocol.compactActiveHook(active,1000)!!
-        assertTrue(hook.contains("[FB_CAP:"+key+"]"))
+        assertTrue(hook.contains(AgentLoopProtocol.instruction()))
+        assertFalse(hook.contains(key))
+        assertFalse(hook.contains("[FB_"))
         assertTrue(hook.contains(RelayProtocol.LOOP))
         assertFalse(hook.contains(cap))
         assertFalse(hook.contains("[FB_START:"))
         assertFalse(hook.contains("[FB_TEAM:"))
-        assertTrue(AgentLoopProtocol.compactSetupPrompt(key,3,120000).startsWith("[FB_CAP:"+key+"]"))
+        assertTrue(AgentLoopProtocol.compactSetupPrompt(key,3,120000).startsWith(AgentLoopProtocol.instruction()))
+        assertFalse(AgentLoopProtocol.compactSetupPrompt(key,3,120000).contains(key))
         val wrong=reply(1,"[FB_START:"+cap+":WAKE:10]")
         assertEquals(active,loopDecision(active,1000,Phase.READY,wrong).run)
         val correct=reply(2,"[FB_AGENT:"+key+":0:WAKE:10]")
@@ -117,7 +122,8 @@ class SmartLoopTest{
         assertFalse(AgentLoopProtocol.compactActiveHook(paused,1000)!!.contains("[FB_AGENT:"))
         val needsUser=active.copy(status=LoopStatus.PAUSED,note="Agent needs user")
         assertEquals(key,AgentLoopProtocol.commandKey(cap,needsUser))
-        assertTrue(AgentLoopProtocol.compactActiveHook(needsUser,1000)!!.contains(key))
+        assertTrue(AgentLoopProtocol.compactActiveHook(needsUser,1000)!!.contains(AgentLoopProtocol.instruction()))
+        assertFalse(AgentLoopProtocol.compactActiveHook(needsUser,1000)!!.contains(key))
     }
     @Test fun mixedProtocolCommandsCannotScheduleWake(){
         val k="0123456789abcdef0123456789abcdef"
@@ -142,7 +148,9 @@ class SmartLoopTest{
         assertNull(AgentLoopProtocol.parseStart(start+"\n"+start,k))
         assertNull(AgentLoopProtocol.parseStart(start.replace("10]","9]"),k))
         assertNull(AgentLoopProtocol.parseStart("[FB_AGENT:"+k+":0:WAKE:10]",k))
-        assertTrue(AgentLoopProtocol.capability(k).startsWith("[FB_CAP:"+k+"]"))
+        assertEquals(AgentLoopProtocol.instruction(),AgentLoopProtocol.capability(k))
+        assertFalse(AgentLoopProtocol.capability(k).contains(k))
+        assertFalse(AgentLoopProtocol.capability(k).contains("[FB_"))
     }
     @Test fun aiStopIsNotTaskCompletion(){
         val k="0123456789abcdef0123456789abcdef"
