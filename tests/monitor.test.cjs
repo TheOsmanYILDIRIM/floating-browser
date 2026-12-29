@@ -1131,7 +1131,8 @@ test("memory trim honors Blob grace even when renderer timers are throttled",()=
 });
 
 test("long assignment bubble with real Turkish expand button confirms exact clicked turn",()=>{
- const f=sendFixture("idle"),url=f.loc.href,msg="A2, şu görevi yürüt: https://github.com/owner/repo/issues/4\n\n"+loopInstruction;
+ const f=sendFixture("idle","https://chatgpt.com/g/g-p-test/c/a"),url=f.loc.href,msg="A2, şu görevi yürüt: https://github.com/owner/repo/issues/4\n\n"+loopInstruction;
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-test/c/a",prefix:"",suffix:"",orchestratorKey:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"});
  assert.equal(f.w.__floatingOrchestratorPrepare(url,msg,"one"),"PREPARED");
  assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
  f.bubbleToggle();
@@ -1140,8 +1141,9 @@ test("long assignment bubble with real Turkish expand button confirms exact clic
 });
 test("literal or nonterminal show more text cannot prove a different assignment",()=>{
  for(const mode of ["literal","nonterminal","changed"]){
-   const f=sendFixture("idle"),url=f.loc.href,msg="A2, exact assignment";
-   assert.equal(f.w.__floatingOrchestratorPrepare(url,msg,"one"),"PREPARED");
+   const f=sendFixture("idle","https://chatgpt.com/g/g-p-test/c/a"),url=f.loc.href,msg="A2, exact assignment";
+   f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-test/c/a",prefix:"",suffix:"",orchestratorKey:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"});
+ assert.equal(f.w.__floatingOrchestratorPrepare(url,msg,"one"),"PREPARED");
    assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
    if(mode==="literal")f.user.innerText=f.user.textContent=msg+"\n\nDaha fazla göster";
    else if(mode==="nonterminal")f.bubbleToggle("Daha fazla göster"," extra text");
