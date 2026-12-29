@@ -180,7 +180,12 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
 @Composable private fun RunCard(session:Session?,run:LoopRun,id:String,onNotice:(String)->Unit){
     val context=androidx.compose.ui.platform.LocalContext.current
     var clock by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
-    LaunchedEffect(run.token,run.status){while(run.status==LoopStatus.RUNNING){clock=SystemClock.elapsedRealtime();delay(1000)}}
+    LaunchedEffect(run.token,run.status,run.deadline){
+        clock=SystemClock.elapsedRealtime()
+        while(run.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)&&clock<run.deadline){
+            delay(1000);clock=SystemClock.elapsedRealtime()
+        }
+    }
     Surface(color=Panel,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
         Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
             Text(run.spec.name,fontWeight=FontWeight.SemiBold)

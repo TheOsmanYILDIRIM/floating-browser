@@ -1041,14 +1041,14 @@ test("natural loop wake carries its step only through the private one-click tran
  assert.equal(f.w.__floatingQuickPrepare(url,f.r.revision,naturalWake,7,"b".repeat(32)),"STALE");
  assert.equal(f.w.__floatingQuickPrepare(url,f.r.revision,"Other task",7,key),"STALE");
  f.setSendMode("fast");
- assert.equal(f.w.__floatingQuickPrepare(url,f.r.revision,naturalWake,7,key),"PREPARED");
+ assert.equal(f.w.__floatingQuickPrepare(url,f.r.revision,naturalWake,1001,key),"PREPARED");
  assert.equal(f.w.__floatingQuickCommit(),"WAIT");
  assert.equal(f.w.__floatingQuickStatus(),"SENT");
  assert.equal(f.user.innerText,naturalWake);
  assert.ok(!f.user.innerText.includes(key)&&!f.user.innerText.includes("[FB_"));
  f.change("busy");f.change("reply");f.advance(1800);
  const reply=f.w.__floatingReadReply(key);
- assert.ok(reply);assert.equal(reply.wakeStep,7);assert.equal(reply.agentFreshUserGrant,false);
+ assert.ok(reply);assert.equal(reply.wakeStep,1001);assert.equal(reply.agentFreshUserGrant,false);
  assert.equal(f.w.__floatingReadReply("b".repeat(32)).wakeStep,-1);
  assert.equal(f.w.__floatingQuickCommit(),"STALE");
  assert.deepEqual(f.counts(),{clicks:1,insertions:1});

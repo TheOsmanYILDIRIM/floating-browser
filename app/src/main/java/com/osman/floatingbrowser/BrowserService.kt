@@ -978,6 +978,11 @@ class BrowserService:Service() {
             if(replyPopupId==s.id)closeReplyPopup()
         }
         private fun tickLoop(revision:Int,url:String){
+            // The user may extend time while this native panel is still open.
+            // Wait without consuming a send attempt; never bypass a real approval.
+            val activeRun=SmartLoops.visibleRun(s)
+            if(managerOpen&&s.phase==Phase.READY&&activeRun?.agentKey?.isNotBlank()==true&&
+                SystemClock.elapsedRealtime()<activeRun.deadline)return
             val reply=completedReply?.takeIf{it.revision==revision&&it.url==url}
             val internalReply=if(SmartLoops.visibleRun(s)?.agentKey?.isNotBlank()==true)reply?.copy(text=verifiedRelayLoopText.orEmpty()) else reply
             SmartLoops.tick(s.id,url,s.phase,internalReply,completedReplyFreshGrant||completedReplyWakeProof){message,guard,done->
