@@ -32,7 +32,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,diagnostics:()=>w.__floatingDiagnostics(),scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},quoteRelay(v){quotedRelay=v},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
+ return{out,loc,mediaErrors,diagnostics:()=>w.__floatingDiagnostics(),scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key,expected)=>w.__floatingReadReply(key,expected),orchSnapshot:()=>w.__floatingSnapshot(),setOrchestrator:(key,expected="")=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',orchestratorKey:key,orchestratorExpected:expected}),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},quoteRelay(v){quotedRelay=v},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
 test('diagnostic export reports command type without transcript or capability',()=>{
  const f=fixture(),key='0123456789abcdef0123456789abcdef';
@@ -1455,4 +1455,52 @@ test("project history removal requires a stable before list and preserved exact 
  ids=["worker","peer","another"];assert.equal(snapshot(),"WAITING");
  ids=["worker","root"];assert.equal(snapshot(),"WAITING");
  loc.href=origin+"/";assert.equal(snapshot(before),"UNSAFE");
+});
+
+test("orchestrator works without enabling Smart Loop; fresh exact delivery has no capability",()=>{
+ const f=fixture("https://chatgpt.com/g/g-p-test/c/root"),key="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+ assert.equal(f.setOrchestrator(key),true);
+ f.agentUser("Yeni görevleri dağıt",{"data-turn-id":"new-user"});
+ f.agentResponse("Ajanlara görev ver:\n\nA1'e şu görevi ver: https://github.com/owner/repo/issues/1\n\nGörev dağılımı bu kadar.");
+ f.change("AGENT_REPLY_NO_TERMINAL");
+ f.advance(4500);f.tick();
+ const reply=f.readReply();
+ assert.equal(reply.orchestratorFresh,true);
+ assert.equal(reply.orchestratorSafe,true);
+ assert.equal(reply.agentGrant,false);
+ assert.equal(reply.userMessageId,"new-user");
+ assert.equal(f.orchSnapshot().orchestratorConfigured,true);
+ assert.equal(f.readReply().revision,reply.revision);
+});
+test("orchestrator activation does not revive historical replies or quoted completion",()=>{
+ const f=fixture("https://chatgpt.com/g/g-p-test/c/root"),key="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+ f.agentUser("old request",{"data-turn-id":"old"});
+ f.agentResponse("Görevimi tamamladım.");
+ f.change("AGENT_REPLY");f.setOrchestrator(key);f.advance(5000);f.tick();
+ assert.equal(f.readReply(),null);
+ f.agentUser("manual repair",{"data-turn-id":"fresh"});
+ f.quoteRelay(true);f.change("AGENT_REPLY");f.advance(1800);f.tick();
+ const reply=f.readReply();
+ assert.equal(reply.orchestratorFresh,true);
+ assert.equal(reply.orchestratorSafe,false);
+});
+test("orchestrator scope and toggle are independent from the loop capability",()=>{
+ const f=fixture("https://chatgpt.com/g/g-p-test/c/root"),key="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+ f.setOrchestrator(key);
+ assert.equal(f.orchSnapshot().orchestratorConfigured,true);
+ f.loc.href="https://chatgpt.com/g/g-p-test/c/foreign";f.tick();
+ assert.equal(f.orchSnapshot().orchestratorConfigured,false);
+ f.setOrchestrator(key);assert.equal(f.orchSnapshot().orchestratorConfigured,true);
+ f.setOrchestrator("");assert.equal(f.orchSnapshot().orchestratorConfigured,false);
+});
+test("exact orchestrator assignment can recover a first reply after document reload",()=>{
+ const f=fixture("https://chatgpt.com/g/g-p-test/c/child"),key="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+ const expected="A1, şu görevi yürüt: https://github.com/owner/repo/issues/1";
+ f.agentUser(expected,{"data-turn-id":"assignment"});
+ f.agentResponse("Görevimi tamamladım.");
+ f.change("AGENT_REPLY");
+ f.setOrchestrator(key,expected);
+ f.advance(1800);f.tick();
+ assert.equal(f.readReply("",expected).orchestratorExpected,true);
+ assert.equal(f.readReply("",expected+" changed").orchestratorExpected,false);
 });

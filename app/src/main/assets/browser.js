@@ -45,6 +45,27 @@
      return e?.querySelector?.('[data-markdown-text-style],.markdown,[data-bubble-text]')||e;
    }
    let completedSignature="",revision=0,quick=null,agentKey="",agentScope="",agentBaselineUser="",agentCandidate="",agentCandidateSince=0;
+   // Orchestrator is explicitly enabled per chat. These values never enter a chat message.
+   let orchestratorKey="",orchestratorScope="",orchestratorBaseline="",orchestratorExpected="",orchestratorCandidate="",orchestratorSince=0;
+   function orchestratorConfigured(){return !!orchestratorKey&&orchestratorScope===hookScope();}
+   const orchestratorMarkers=["Ajanlara görev ver:","Görev dağılımı bu kadar.","Görevimi tamamladım."];
+   function orchestratorSafe(e){
+     return !Array.from(e?.querySelectorAll?.("pre,blockquote,code")||[]).some(n=>
+       orchestratorMarkers.some(marker=>(n.innerText||n.textContent||"").includes(marker)));
+   }
+   function orchestratorShape(text){
+     const lines=text.trimEnd().split(/\r?\n/);
+     return lines.includes(orchestratorMarkers[0])&&lines.at(-1)===orchestratorMarkers[1]||
+       lines.includes(orchestratorMarkers[2])&&(lines.at(-1)===orchestratorMarkers[2]||lines.at(-1)==="İsteklerim bu kadar.");
+   }
+   function orchestratorEvidence(expected=orchestratorExpected){
+     if(!orchestratorConfigured())return {id:"",fresh:false,expected:false};
+     const user=latestUser(),assistant=latestMessage();
+     if(!user||!assistant||role(assistant)!=="assistant"||
+       (user.compareDocumentPosition&&!(user.compareDocumentPosition(assistant)&4)))return {id:"",fresh:false,expected:false};
+     const id=grantIdentity(user);
+     return {id,fresh:!!id&&id!==orchestratorBaseline,expected:!!id&&!!expected&&nativeDraftMatches(messageBody(user)||user,expected)};
+   }
    // Do not depend on one ChatGPT DOM generation. A stable message/turn ID
    // is preferred; a deterministic content identity is a conservative
    // fallback (identical ID-less turns cannot launch twice).
@@ -146,8 +167,12 @@
           quick.text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")){
          agentScope=hookScope();
        }
+       if(changed&&destination&&orchestratorScope===location.hostname+route(url)&&quick?.manual&&
+          quick.url===url&&["WAIT","SENT"].includes(quick.state)){
+         orchestratorScope=hookScope();
+       }
        url=location.href;
-       if(changed&&!sameTurn){busySeen=false;responseSeen=false;baseline="";completedSignature="";last="";agentCandidate="";cancelReady();}
+       if(changed&&!sameTurn){busySeen=false;responseSeen=false;baseline="";completedSignature="";last="";agentCandidate="";orchestratorCandidate="";cancelReady();}
      }
      const o=observed(),state=o.state;
      if(agentKey)agentScanStatus=state.toLowerCase()+":"+(!o.signature?"no-assistant":o.terminal?"terminal":"no-terminal");
@@ -160,13 +185,13 @@
        if(editor&&!draft(editor)&&!contradictory)quick.accepted=true;
      }
      if(state==="BUSY"){
-       agentCandidate="";
+       agentCandidate="";orchestratorCandidate="";
        if(!busySeen){busySeen=true;responseSeen=false;completedSignature="";}
        if(o.signature&&o.signature!==baseline)responseSeen=true;
        cancelReady();publish("BUSY");return;
      }
-     if(state==="ERROR"){agentCandidate="";agentBaselineUser=grantIdentity(latestUser());busySeen=false;responseSeen=false;cancelReady();publish("ERROR");return;}
-     if(state==="ACTION"){agentCandidate="";agentBaselineUser=grantIdentity(latestUser());cancelReady();publish("ACTION");return;}
+     if(state==="ERROR"){agentCandidate="";orchestratorCandidate="";agentBaselineUser=grantIdentity(latestUser());busySeen=false;responseSeen=false;cancelReady();publish("ERROR");return;}
+     if(state==="ACTION"){agentCandidate="";orchestratorCandidate="";agentBaselineUser=grantIdentity(latestUser());cancelReady();publish("ACTION");return;}
      if(busySeen&&o.signature&&o.signature!==baseline)responseSeen=true;
      const fallback=state==="UNKNOWN"&&responseSeen&&!!o.signature;
      if(busySeen&&(state==="IDLE"||fallback)){
@@ -216,6 +241,22 @@
        }
      }
      agentCandidate="";
+     // Fast completed replies in the explicitly selected orchestration chat.
+     // The activation baseline excludes historical replies; exact assignment
+     // evidence allows a first project message to survive a renderer reload.
+     if(!busySeen&&(state==="IDLE"||state==="UNKNOWN")&&o.signature&&o.signature!==completedSignature&&orchestratorConfigured()){
+       const ev=orchestratorEvidence(),e=latestMessage(),text=replyText(e);
+       const command=orchestratorSafe(e)&&orchestratorShape(text);
+       if((ev.fresh||ev.expected)&&(o.terminal||state==="IDLE"&&command)){
+         const candidate=ev.id+":"+o.signature;
+         if(orchestratorCandidate!==candidate){orchestratorCandidate=candidate;orchestratorSince=Date.now();}
+         else if(Date.now()-orchestratorSince>=(o.terminal?1800:4500)){
+           completedSignature=o.signature;baseline=o.signature;revision++;orchestratorCandidate="";publish("READY");return;
+         }
+         return;
+       }
+     }
+     orchestratorCandidate="";
      if(last==="READY"&&(state==="IDLE"||state==="UNKNOWN"))return;
      if(!busySeen&&state==="IDLE")baseline=o.signature;
      publish(state);
@@ -276,7 +317,10 @@
        if(label)title=label;
      }
      try{window.__floatingChatTools?.cacheTick(mini,last||"UNKNOWN",limited);}catch(_){}
-     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:agentKey?responseEvidence().signature:"",fault:agentKey?agentFault():"",draftClear:agentKey?agentDraftClear():false,teamReady:!!agentKey&&agentScope===hookScope()&&!!composer()&&!composerHasAttachment(composer())&&observed().state==="IDLE"&&!busySeen&&!agentFault(),identity:identityEvidence(identity),delivery:deliveryEvidence(delivery)};
+     const orch=orchestratorConfigured(),monitor=!!agentKey||orch;
+     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:monitor?responseEvidence().signature:"",fault:monitor?agentFault():"",draftClear:monitor?agentDraftClear():false,teamReady:!!agentKey&&agentScope===hookScope()&&!!composer()&&!composerHasAttachment(composer())&&observed().state==="IDLE"&&!busySeen&&!agentFault(),identity:identityEvidence(identity),delivery:deliveryEvidence(delivery),
+       orchestratorConfigured:orch,orchestratorUserId:orch?grantIdentity(latestUser()):"",
+       orchestratorReady:orch&&!!composer()&&!composerHasAttachment(composer())&&observed().state==="IDLE"&&!busySeen&&!agentFault()};
    };
    function mediaAttachments(e){
      const links=Array.from(e?.querySelectorAll?.('a[href]')||[]);
@@ -302,17 +346,17 @@
      // A soft Markdown break is sometimes flattened by innerText. Recover
      // actual text-node newlines only if the complete visible text is equivalent.
      const flat=x=>x.replace(/\s+/g," ").trim();
-     return (!relayBody(visible)&&relayBody(raw)&&flat(raw)===flat(visible)?raw:visible).trim();
+     return ((!relayBody(visible)&&relayBody(raw)||!orchestratorShape(visible)&&orchestratorShape(raw))&&flat(raw)===flat(visible)?raw:visible).trim();
    }
-   window.__floatingReadReply=(agentKey="")=>{
+   window.__floatingReadReply=(agentKey="",expected="")=>{
      scan();
      const e=latestMessage(),ev=responseEvidence();
      if(last!=="READY"||!completedSignature||ev.signature!==completedSignature||role(e)!=="assistant")return null;
      const text=replyText(e);
      if(!text)return null;
-     const user=latestUser(),grant=agentEvidence(agentKey);
-     const userMessageId=String(user?.getAttribute?.("data-message-id")||grant.id||"").slice(0,128);
-     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,relaySafe:relayTextAllowed(e),attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200)};
+     const user=latestUser(),grant=agentEvidence(agentKey),orch=orchestratorEvidence(expected);
+     const userMessageId=String(user?.getAttribute?.("data-message-id")||grant.id||orch.id||"").slice(0,128);
+     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,relaySafe:relayTextAllowed(e),attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200),orchestratorFresh:orch.fresh,orchestratorExpected:orch.expected,orchestratorSafe:orchestratorSafe(e)};
    };
    window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
      scan();
@@ -881,6 +925,13 @@
    window.__floatingSetPromptHook=o=>{
      if(!o||o.scope!==hookScope()||typeof o.prefix!=="string"||typeof o.suffix!=="string"||o.prefix.length+o.suffix.length>16000)return false;
      const nextKey=/^[a-f0-9]{32}$/.test(o.agentKey||"")?o.agentKey:"";
+     const nextOrch=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(o.orchestratorKey||"")?o.orchestratorKey:"";
+     if(nextOrch===orchestratorKey&&orchestratorKey&&orchestratorScope!==o.scope)scan();
+     if(nextOrch!==orchestratorKey||orchestratorScope!==o.scope){
+       orchestratorKey=nextOrch;orchestratorScope=o.scope;orchestratorCandidate="";
+       orchestratorBaseline=grantIdentity(latestUser());
+     }
+     orchestratorExpected=typeof o.orchestratorExpected==="string"?o.orchestratorExpected.slice(0,4000):"";
      // A native configuration refresh may precede the first scan after a
      // project-home redirect. Preserve the verified first-send transition.
      if(nextKey===agentKey&&agentKey&&agentScope!==o.scope)scan();
@@ -891,12 +942,12 @@
      // User policy and capability are stable authority; role/status context
      // may refresh during the verified click. Freeze the intent's snapshot.
      const policy=typeof o.policy==="string"&&o.policy.length<=16001?o.policy:o.prefix+"\u0000"+o.suffix;
-     if(promptHook?.scope===o.scope&&promptHook.prefix===o.prefix&&promptHook.suffix===o.suffix&&promptHook.key===nextKey&&promptHook.policy===policy)return true;
-     promptHook=o.prefix||o.suffix?{scope:o.scope,prefix:o.prefix,suffix:o.suffix,key:nextKey,policy}:null;
+     if(promptHook?.scope===o.scope&&promptHook.prefix===o.prefix&&promptHook.suffix===o.suffix&&promptHook.key===nextKey&&promptHook.orchestratorKey===nextOrch&&promptHook.policy===policy)return true;
+     promptHook=o.prefix||o.suffix?{scope:o.scope,prefix:o.prefix,suffix:o.suffix,key:nextKey,orchestratorKey:nextOrch,policy}:null;
      return true;
    };
    const currentHook=()=>promptHook?.scope===hookScope()?promptHook:null;
-   const sameHookAuthority=(a,b)=>!!a&&!!b&&a.scope===b.scope&&a.key===b.key&&a.policy===b.policy;
+   const sameHookAuthority=(a,b)=>!!a&&!!b&&a.scope===b.scope&&a.key===b.key&&a.orchestratorKey===b.orchestratorKey&&a.policy===b.policy;
    const hookError=reason=>{try{post({kind:"prompt-hook-error",url:location.href,reason});}catch(_){}};
    const stopIntent=ev=>{ev.preventDefault();ev.stopImmediatePropagation?.();};
    function hookInsert(e,text,start){

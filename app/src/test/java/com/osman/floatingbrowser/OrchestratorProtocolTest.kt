@@ -1,0 +1,65 @@
+package com.osman.floatingbrowser
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class OrchestratorProtocolTest {
+    private val root="https://chatgpt.com/g/g-p-test/c/root"
+    private val project="https://chatgpt.com/g/g-p-test/project"
+    private val a=OrchestratorProtocol.Assignment("A1","https://github.com/owner/repo/issues/1")
+    private val b=OrchestratorProtocol.Assignment("A2","https://github.com/owner/repo/blob/main/tasks/2.md")
+    private fun frame(vararg lines:String)=listOf(OrchestratorProtocol.BEGIN,*lines,OrchestratorProtocol.END).joinToString("\n\n")
+
+    @Test fun parsesOnlyProjectReferencesInACompleteFinalFrame(){
+        val plan=frame("A1'e şu görevi ver: "+a.reference,"A2'ye şu görevi ver: "+b.reference)
+        assertEquals(listOf(a,b),OrchestratorProtocol.parse(plan))
+        assertEquals(listOf(a),OrchestratorProtocol.parse(frame("A1'e şu görevi ver: "+a.reference).replace("\n\n"," ")))
+        assertNull(OrchestratorProtocol.parse(plan+"\nprose"))
+        assertNull(OrchestratorProtocol.parse("~~~\n"+plan))
+        assertNull(OrchestratorProtocol.parse(frame("A1'e şu görevi ver: "+a.reference,"A1'e şu görevi ver: "+b.reference)))
+        assertNull(OrchestratorProtocol.parse(frame("A1'e şu görevi ver: "+a.reference,"A2'ye şu görevi ver: "+a.reference)))
+        assertNull(OrchestratorProtocol.parse(frame("A1'e şu görevi ver: https://github.com/owner/repo/issues/1","A2'ye şu görevi ver: https://github.com/owner/foreign/issues/2")))
+        assertNull(OrchestratorProtocol.parse(frame("A1'e şu görevi ver: https://github.com/TheOsmanYILDIRIM/agy-vault/issues/1")))
+        assertNull(OrchestratorProtocol.parse(frame("A1'e şu görevi ver: https://github.com.evil.test/owner/repo/issues/1")))
+        assertNull(OrchestratorProtocol.parse(frame("A1'e şu görevi ver: https://github.com/owner/repo/issues/1?x=2")))
+        assertNull(OrchestratorProtocol.parse(frame("A1'e şu görevi ver: https://github.com/owner/repo/blob/main/../task.md")))
+    }
+
+    @Test fun rolesAndMessagesAreNaturalAndReferenceOnly(){
+        val msg=OrchestratorProtocol.assignmentMessage(a)
+        assertTrue(msg.contains(a.reference))
+        assertTrue(msg.contains(OrchestratorProtocol.RULES))
+        assertFalse(msg.contains("[FB_"))
+        assertFalse(OrchestratorProtocol.rolePrompt("0").contains("A1'e"))
+        assertEquals("A1 ve A2 görevlerini tamamladı. Proje reposundaki sonuçları kontrol et.",OrchestratorProtocol.completionMessage(listOf("A1","A2")))
+    }
+
+    @Test fun deliveryIsNotAnExampleOrAProgressReport(){
+        assertTrue(OrchestratorProtocol.workerDone("Kanıtlar kaydedildi.\n\nGörevimi tamamladım."))
+        assertFalse(OrchestratorProtocol.workerDone("Görevimi tamamladım.\nFakat testler sürüyor."))
+        assertFalse(OrchestratorProtocol.workerDone("~~~\nGörevimi tamamladım."))
+        assertFalse(OrchestratorProtocol.workerDone("> Görevimi tamamladım."))
+        val terminal="Görevimi tamamladım.\n\n"+RelayProtocol.BEGIN+"\nDöngüyü tamamla.\n"+RelayProtocol.END
+        assertTrue(OrchestratorProtocol.workerDone(terminal))
+        assertFalse(OrchestratorProtocol.workerDone(terminal.replace("Döngüyü tamamla.","10 saniye sonra bana tekrar yaz.")))
+    }
+
+    @Test fun stagesDoNotWakeCoordinatorUntilAllDeliverAndNeverReplayNotice(){
+        val first=OrchestratorWorker(a,tab="tab1",baseline="old",baselineKnown=true,state=AgentWork.WORKING)
+        val second=OrchestratorWorker(b,tab="tab2",baselineKnown=true,state=AgentWork.BLOCKED)
+        val stage=OrchestratorStage("wave1",listOf(first,second))
+        val session=OrchestratorSession(root,project,"generation",stage,setOf("user1"))
+        assertTrue(session.active(root));assertFalse(session.active("https://chatgpt.com/g/g-p-test/c/other"))
+        assertFalse(session.canStart("user2"));assertFalse(stage.canNotify())
+        assertFalse(first.freshTurn("old"));assertTrue(first.freshTurn("new"))
+        val partial=stage.replace(first.copy(state=AgentWork.DONE))
+        assertFalse(partial.canNotify())
+        val finished=partial.replace(second.copy(state=AgentWork.DONE))
+        assertTrue(finished.canNotify())
+        for(state in OutboxState.values())assertFalse(finished.copy(notice=state).canNotify())
+        assertTrue(session.copy(stage=finished).canStart("user2"))
+        assertFalse(session.copy(stage=finished).canStart("user1"))
+        assertFalse(session.copy(stage=finished).canStart(""))
+        assertFalse(OrchestratorWorker(a).freshTurn("new"))
+    }
+}

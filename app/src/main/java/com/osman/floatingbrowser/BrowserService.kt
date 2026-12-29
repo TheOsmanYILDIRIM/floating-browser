@@ -2470,7 +2470,7 @@ class BrowserService:Service() {
                             TextButton(onClick={selectWindow(groupId)},contentPadding=PaddingValues(horizontal=6.dp)){
                                 AgentStripLabel((if(groupId==s.id)"● " else "")+"0",rootStage,11)
                             }
-                            if(group!=null)TextButton(onClick={windows[groupId]?.let(::toggleOrchestrator)},contentPadding=PaddingValues(horizontal=5.dp)){Text("■",color=Color(0xFFFF7585),fontSize=12.sp)}
+                            if(group!=null)TextButton(onClick={windows[groupId]?.let{toggleOrchestrator(it)}},contentPadding=PaddingValues(horizontal=5.dp)){Text("■",color=Color(0xFFFF7585),fontSize=12.sp)}
                             children.forEach{child->
                                 val w=group?.stage?.worker(child.id)
                                 val stage=if(w==null)AgentVisualStage.STOPPED else windows[child.id]?.visualAgentStage(group,w)?:agentWorkVisual(w.state)
