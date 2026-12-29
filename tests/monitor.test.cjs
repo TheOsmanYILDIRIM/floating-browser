@@ -59,6 +59,10 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
      editor.innerText="";
    }
    agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};
+ },bubbleToggle(label="Daha fazla göster",following="",wrongLink=false){
+   const node={innerText:label,textContent:label,parentNode:agentUser,nextSibling:following?{textContent:following,nextSibling:null}:null};
+   agentUser.innerText+="\n\n"+label+following;agentUser.textContent=agentUser.innerText;
+   agentUser.querySelectorAll=s=>s==='button,[role="button"]'?[node]:s==="a[href]"&&wrongLink?[{innerText:"https://github.com/owner/repo/issues/4",getAttribute:()=>"https://github.com/owner/repo/issues/5"}]:[];
  },prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
 test('diagnostic export reports command type without transcript or capability',()=>{
@@ -240,7 +244,11 @@ function sendFixture(initial="ready",initialUrl="https://chatgpt.com/c/1"){
  if(initial==="ready"){state="busy";w.__floatingPhase();state="reply";w.__floatingPhase();advance(1800);}else{state=initial;w.__floatingPhase();}
  const r=w.__floatingReadReply();
  function intent(kind,target,extra={}){let stopped=false,prevented=false;const ev={target,isTrusted:true,...extra,preventDefault(){prevented=true},stopImmediatePropagation(){stopped=true}};for(const fn of listeners[kind]||[]){fn(ev);if(stopped)break}if(!prevented&&(kind==="click"||kind==="submit"))send.click();return prevented}
- return {r,w,get editor(){return editor},pairUser(text){paired=true;user.innerText=user.textContent=text;},replaceEditor(text=editor.innerText){editor={...editor,innerText:text,childNodes:undefined}},errors,loc,user,setProjectForm(v){projectForm=v},submissions:()=>submits,click:()=>intent("click",send),submit:()=>intent("submit",area,{submitter:send}),key:(extra={})=>intent("keydown",editor,{key:"Enter",...extra}),setAttachment(v){attachment=v},setButton(v){buttonEnabled=v},setSendMode(v){sendMode=v},setInsertMode(v){insertMode=v},change(v){state=v;w.__floatingPhase()},advance,counts:()=>({clicks,insertions}),prepare:(msg)=>w.__floatingQuickPrepare(loc.href,r.revision,msg)};
+ return {r,w,get editor(){return editor},pairUser(text){paired=true;user.innerText=user.textContent=text;},bubbleToggle(label="Daha fazla göster",following=""){
+   const node={innerText:label,textContent:label,parentNode:user,nextSibling:following?{textContent:following,nextSibling:null}:null};
+   user.innerText+="\n\n"+label+following;user.textContent=user.innerText;
+   user.querySelectorAll=s=>s==='button,[role="button"]'?[node]:[];
+ },replaceEditor(text=editor.innerText){editor={...editor,innerText:text,childNodes:undefined}},errors,loc,user,setProjectForm(v){projectForm=v},submissions:()=>submits,click:()=>intent("click",send),submit:()=>intent("submit",area,{submitter:send}),key:(extra={})=>intent("keydown",editor,{key:"Enter",...extra}),setAttachment(v){attachment=v},setButton(v){buttonEnabled=v},setSendMode(v){sendMode=v},setInsertMode(v){insertMode=v},change(v){state=v;w.__floatingPhase()},advance,counts:()=>({clicks,insertions}),prepare:(msg)=>w.__floatingQuickPrepare(loc.href,r.revision,msg)};
 }
 test("quick send verifies exact draft and clicks only once",()=>{
  const f=sendFixture();assert.equal(f.r.text,"Yeni cevap");assert.equal(f.prepare("Devam et"),"PREPARED");
@@ -1120,4 +1128,41 @@ test("memory trim honors Blob grace even when renderer timers are throttled",()=
  now=60999;assert.equal(w.__floatingTrimIdleResources(),0);
  now=61000;assert.equal(w.__floatingTrimIdleResources(),1);
  assert.equal(w.__floatingTrimIdleResources(),0);
+});
+
+test("long assignment bubble with real Turkish expand button confirms exact clicked turn",()=>{
+ const f=sendFixture("idle"),url=f.loc.href,msg="A2, şu görevi yürüt: https://github.com/owner/repo/issues/4\n\n"+loopInstruction;
+ assert.equal(f.w.__floatingOrchestratorPrepare(url,msg,"one"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+ f.bubbleToggle();
+ assert.equal(f.w.__floatingQuickStatus("one"),"SENT");
+ assert.equal(f.counts().clicks,1);
+});
+test("literal or nonterminal show more text cannot prove a different assignment",()=>{
+ for(const mode of ["literal","nonterminal","changed"]){
+   const f=sendFixture("idle"),url=f.loc.href,msg="A2, exact assignment";
+   assert.equal(f.w.__floatingOrchestratorPrepare(url,msg,"one"),"PREPARED");
+   assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+   if(mode==="literal")f.user.innerText=f.user.textContent=msg+"\n\nDaha fazla göster";
+   else if(mode==="nonterminal")f.bubbleToggle("Daha fazla göster"," extra text");
+   else{f.user.innerText=f.user.textContent="A3, different assignment";f.bubbleToggle();}
+   assert.equal(f.w.__floatingQuickStatus("one"),"WAIT");
+   f.advance(45000);assert.equal(f.w.__floatingQuickStatus("one"),"UNCERTAIN");assert.equal(f.counts().clicks,1);
+ }
+});
+test("expanded assignment bubble preserves private Loop grant and orchestrator receipt after navigation",()=>{
+ const key="a".repeat(32),orch="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",home="https://chatgpt.com/g/g-p-test/project",url="https://chatgpt.com/g/g-p-test/c/child";
+ const msg="A2, şu görevi yürüt: https://github.com/owner/repo/issues/4\n\n"+loopInstruction;
+ const receipt={id:"private-attempt",route:home,bound:url,before:"",text:msg,key,step:0,generation:orch};
+ for(const label of ["Daha fazla göster","Show less"]){
+   const f=fixture(url);f.agentUser(msg,{"data-turn-id":"assignment"},false);f.bubbleToggle(label);
+   f.agentResponse("Senden şunları istiyorum:\n60 saniye sonra bana tekrar yaz.\nİsteklerim bu kadar.");
+   f.change("AGENT_REPLY");f.setAgent(key,receipt,orch);f.tick();f.advance(5000);f.tick();
+   const reply=f.readReply(key,msg);
+   assert.ok(reply);assert.equal(reply.agentFreshUserGrant,true);assert.equal(reply.orchestratorFresh,true);
+   assert.equal(reply.orchestratorExpected,true);assert.equal(reply.nativeReceiptId,receipt.id);
+ }
+ const f=fixture(url);f.agentUser(msg,{"data-turn-id":"assignment"},false);f.bubbleToggle("Daha fazla göster","",true);
+ f.change("AGENT_REPLY");f.setAgent(key,receipt,orch);f.tick();f.advance(5000);f.tick();
+ assert.equal(f.readReply(key),null);
 });

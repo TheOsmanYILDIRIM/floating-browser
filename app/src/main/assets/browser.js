@@ -141,7 +141,7 @@
      const id=grantIdentity(user);
      const body=messageBody(user);
      const texts=[body?.innerText,body?.textContent,user.innerText,user.textContent].filter(v=>typeof v==="string");
-     const isWake=texts.some(v=>flatLoop(v)===flatLoop(wakeText()));
+     const isWake=bubbleTextVariants(body).some(v=>flatLoop(v)===flatLoop(wakeText()));
      // Only the exact, new user turn from this WebView's verified one-click
      // transaction can carry a scheduled step. Repeated natural wake text
      // and a previously observed user turn do not prove another send.
@@ -507,6 +507,32 @@
      const plain=editorPlainText(editor);
      return plain!==null&&nativeText(plain)===value;
    }
+   // A long ChatGPT user bubble can include its own expand/collapse control
+   // in innerText (e.g. "Daha fazla göster"). Only remove a real, terminal
+   // UI control, never strip those words from user-authored text.
+   function bubbleTextVariants(body){
+     if(!body)return [];
+     const raw=[body.innerText,body.textContent].filter(v=>typeof v==="string");
+     const controls=Array.from(body.querySelectorAll?.('button,[role="button"]')||[]).filter(n=>{
+       const label=nativeText(n.innerText||n.textContent||"");
+       if(!/^(show more|show less|daha fazla göster|daha az göster)$/i.test(label))return false;
+       // No meaningful sibling content may follow the control inside this bubble.
+       let p=n;
+       while(p&&p!==body){
+         for(let s=p.nextSibling;s;s=s.nextSibling)if(nativeText(s.textContent))return false;
+         p=p.parentNode;
+       }
+       return p===body;
+     });
+     if(controls.length!==1)return raw;
+     const label=nativeText(controls[0].innerText||controls[0].textContent||"");
+     const flat=s=>nativeText(s).replace(/\s+/g," ");
+     for(const value of raw.slice()){
+       const v=flat(value);
+       if(v.endsWith(" "+label))raw.push(v.slice(0,-label.length).trimEnd());
+     }
+     return raw;
+   }
    // Sent bubbles may render the same paragraphs with different line breaks.
    // Compare the entire message; never infer acceptance from a busy button alone.
    function orchestratorMessageMatches(user,expected){
@@ -518,7 +544,7 @@
        const label=nativeText(a.innerText||a.textContent||"");
        return /^https?:\/\//i.test(label)&&label!==(a.getAttribute?.("href")||a.href);
      }))return false;
-     return nativeDraftMatches(body,expected)||[body.innerText,body.textContent].some(v=>typeof v==="string"&&flat(v)===flat(expected));
+     return nativeDraftMatches(body,expected)||bubbleTextVariants(body).some(v=>flat(v)===flat(expected));
    }
    function sendButton(e){
      const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]');
