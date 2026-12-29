@@ -1146,25 +1146,49 @@ class BrowserService:Service() {
                 done(error)
             }
             fun status(raw:String?)=runCatching{org.json.JSONTokener(raw?:"null").nextValue() as? String}.getOrNull().orEmpty()
-            fun evaluate(code:String,callback:(String)->Unit){
+            fun evaluate(code:String,recoverRead:((String)->Unit)?=null,callback:(String)->Unit){
                 if(finished)return
-                if(!current()){finish(tr("Sohbet değişti. Mesajı sohbetten kontrol et.","Chat changed. Check the message in the chat."));return}
+                fun failed(reason:String){
+                    if(finished)return
+                    diagnostic(s.id,"send_read_failure",reason)
+                    if(recoverRead!=null)recoverRead(reason)
+                    else finish(tr("Gönderim doğrulanamadı. Sohbeti kontrol et.","Send not confirmed. Check the chat."))
+                }
+                if(!current()){failed("ROUTE_CHANGED");return}
                 runCatching{v.evaluateJavascript(code){raw->
-                    if(!finished){if(current())callback(status(raw))else finish(tr("Sohbet değişti. Mesajı sohbetten kontrol et.","Chat changed. Check the message in the chat."))}
-                }}.onFailure{finish(tr("Gönderim doğrulanamadı. Sohbeti kontrol et.","Send not confirmed. Check the chat."))}
+                    if(!finished){if(current())callback(status(raw))else failed("CALLBACK_ROUTE_CHANGED")}
+                }}.onFailure{failed("JS_READ_FAILED")}
             }
+            fun canWaitForReceipt()=tracked&&clicked&&trackedConfirmationWait(confirmationStarted,SystemClock.elapsedRealtime(),attached,v===web)
             val confirm=object:Runnable{
+                private fun retryRead(reason:String){
+                    if(finished)return
+                    diagnostic(s.id,"send_confirm",reason)
+                    if(canWaitForReceipt()){
+                        teamSendDiagnostic="confirm: WAIT"
+                        root.postDelayed(this,300)
+                    }else{
+                        diagnostic(s.id,"send_confirm","CONFIRM_WINDOW_ENDED")
+                        finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))
+                    }
+                }
                 override fun run(){
+                    if(finished)return
+                    if(tracked&&!current()){retryRead("ROUTE_WAIT");return}
                     val statusCode=if(tracked)
                         "(typeof window.__floatingReceiptStatus==='function'&&window.__floatingReceiptStatus("+JSONObject.quote(receiptId)+")==='SENT')?'SENT':(typeof window.__floatingQuickStatus==='function'?window.__floatingQuickStatus("+arg+"):'WAIT')"
                     else "window.__floatingQuickStatus("+arg+")"
-                    evaluate(statusCode){rawState->
+                    evaluate(statusCode,if(tracked)({reason:String->retryRead(reason)}) else null){rawState->
                         val state=if(tracked&&rawState in setOf("STALE","")&&receiptRoute())"WAIT" else rawState
                         teamSendDiagnostic="confirm: "+state.take(40)
                         diagnostic(s.id,"send_confirm",state)
                         when {
                             state=="SENT"->finish("")
-                            state=="WAIT"&&(if(tracked)SystemClock.elapsedRealtime()-confirmationStarted<45000L else SystemClock.elapsedRealtime()-started<(if(revision==null)15000L else 9000L))->root.postDelayed(this,300)
+                            // For tracked sends even a transient STALE/empty/
+                            // UNCERTAIN result cannot shorten the native window.
+                            // There is no call to prepare or commit here.
+                            tracked->retryRead("RECEIPT_WAIT")
+                            state=="WAIT"&&SystemClock.elapsedRealtime()-started<(if(revision==null)15000L else 9000L)->root.postDelayed(this,300)
                             else->finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))
                         }
                     }
@@ -1181,7 +1205,18 @@ class BrowserService:Service() {
                     if(attempt!=null)agentOutbox.transition(attempt,OutboxState.SENT)
                     onAttemptState?.invoke(OutboxState.SENT)
                     teamSendDiagnostic="commit: sending"
-                    evaluate("window.__floatingQuickCommit("+arg+")"){state->
+                    evaluate("window.__floatingQuickCommit("+arg+")",if(tracked)({reason:String->
+                        // The commit may already have clicked before its
+                        // callback crossed a document transition. Never click
+                        // again on an ambiguous callback.
+                        if(canWaitForReceipt()){
+                            diagnostic(s.id,"send_confirm","COMMIT_CALLBACK_WAIT")
+                            root.postDelayed(confirm,300)
+                        }else{
+                            diagnostic(s.id,"send_confirm",reason)
+                            finish(tr("Gönderim doğrulanamadı. Sohbeti kontrol et.","Send not confirmed. Check the chat."))
+                        }
+                    })else null){state->
                         teamSendDiagnostic="commit: "+state.take(40)
                         diagnostic(s.id,"send_commit",state)
                         if(state in setOf("WAIT_BUTTON","WAIT_INSERT","STALE")){clicked=false;confirmationStarted=0L}
@@ -1204,7 +1239,10 @@ class BrowserService:Service() {
                 "typeof window.__floatingNativePrepare==='function'?window.__floatingNativePrepare("+JSONObject.quote(url)+","+JSONObject.quote(message)+","+arg+"):'STALE'"
             else "typeof window.__floatingQuickPrepare==='function'?window.__floatingQuickPrepare("+JSONObject.quote(url)+","+revision+","+JSONObject.quote(message)+","+loopWakeStep+","+JSONObject.quote(if(loopWakeStep>0)agentCommandKey() else "")+","+JSONObject.quote(receiptId)+"):'STALE'"
             // Bounded even if the renderer stops returning evaluateJavascript callbacks.
-            val expiry=Runnable{if(!finished)finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))}
+            val expiry=Runnable{if(!finished){
+                diagnostic(s.id,"send_confirm","WATCHDOG_EXPIRED")
+                finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))
+            }}
             watchdog=expiry;root.postDelayed(expiry,if(tracked)65000L else if(revision==null)18000L else 12000L)
             if(guard!=null&&!guard()){finish(tr("Gönderim durduruldu; web taslağını kontrol et.","Send stopped; check the web draft."));return}
             evaluate(prepare){state->

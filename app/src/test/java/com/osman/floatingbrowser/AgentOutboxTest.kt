@@ -66,6 +66,15 @@ class AgentOutboxTest{
         assertFalse(releaseOrchestratorOnCompletedTurn(next,"child",url,"new",true))
         assertTrue(releaseOrchestratorOnCompletedTurn(next,"child",url,"second",true))
     }
+    @Test fun trackedConfirmationDoesNotEndEarlyOnTransientReadFailure(){
+        val clicked=1000L
+        for(elapsed in listOf(0L,3670L,7923L,25949L,44999L))
+            assertTrue(trackedConfirmationWait(clicked,clicked+elapsed,true,true))
+        assertFalse(trackedConfirmationWait(clicked,clicked+45000L,true,true))
+        assertFalse(trackedConfirmationWait(clicked,clicked+1000L,false,true))
+        assertFalse(trackedConfirmationWait(clicked,clicked+1000L,true,false))
+        assertFalse(trackedConfirmationWait(0L,1000L,true,true))
+    }
     @Test fun losingLocalAppendedTurnIdentityCannotUnlockAnOldMessage(){
         val raw="content:718:abcdef"
         val first="$raw:turn:1"
