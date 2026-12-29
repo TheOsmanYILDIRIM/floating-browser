@@ -1979,7 +1979,10 @@ class BrowserService:Service() {
                 root.removeCallbacks(timeout)
                 if(ticket!=replyReadTicket)return@evaluateJavascript
                 agentReplyReading=false
-                if(!attached||v!==web||pageEpoch!=epoch||v.url!=url||s.phase!=Phase.READY)return@evaluateJavascript
+                if(!attached||v!==web||pageEpoch!=epoch||v.url!=url||s.phase!=Phase.READY){
+                    if(attached&&v===web&&pageEpoch==epoch&&readRevision==revision)readRevision=-1
+                    return@evaluateJavascript
+                }
                 val reply=runCatching{
                     val o=JSONObject(raw?:"null")
                     if(o.optString("url")!=url||o.optInt("revision")!=revision)null
@@ -1998,7 +2001,27 @@ class BrowserService:Service() {
                 completedReply=reply
                 val natural=runCatching{JSONObject(raw?:"null")}.getOrNull()
                 val started=SmartLoops.observeNatural(s,reply,natural?.optBoolean("freshLoopTurn")==true,natural?.optBoolean("naturalWake")==true)
-                if(started)Toast.makeText(this@BrowserService,"Loop: "+NaturalLoopProposal.seconds(reply.text)+" saniye",Toast.LENGTH_SHORT).show()
+                val seconds=NaturalLoopProposal.seconds(reply.text)
+                if(seconds!=null){
+                    val status=if(started)"scheduled" else when{
+                        SmartLoops.v2Blocks(s.id)->"old_delivery_unresolved"
+                        natural?.optBoolean("freshLoopTurn")!=true->"not_fresh"
+                        reply.truncated->"truncated"
+                        reply.userMessageId.isBlank()->"missing_turn"
+                        reply.url!=s.url->"route_mismatch"
+                        else->"timer_not_started"
+                    }
+                    SmartLoops.agentDiagnostics[s.id]="loop:"+status
+                    diagnostic(s.id,"loop",status)
+                    Toast.makeText(this@BrowserService,if(started)"Loop: $seconds saniye" else "Loop kurulamadı: "+when(status){
+                        "old_delivery_unresolved"->"eski gönderim belirsiz"
+                        "not_fresh"->"yeni yanıt doğrulanamadı"
+                        "missing_turn"->"sohbet mesajı tanınamadı"
+                        "route_mismatch"->"sohbet adresi değişti"
+                        "truncated"->"yanıt eksik okundu"
+                        else->"mevcut zamanlayıcı veya takip kaydı"
+                    },if(started)Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+                }
                 ProjectTrackStore.observe(this@BrowserService,s.id,reply.url,reply.userMessageId,reply.text,reply.truncated)
                 verifiedRelayLoopText=null
                 completedReplyFreshGrant=false
@@ -3818,6 +3841,7 @@ class BrowserService:Service() {
                                     MenuRow(tr("Prompt ve Hook araçları","Prompt and hook tools"),onClick={openPromptHooks()},arrow=true,detail=PromptHooks.displayName(s.url))
                                     MenuRow("Compact",onClick={close();openChatCompact()},detail=tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),arrow=true)
                                     MenuRow(tr("Tanıla","Diagnostics"),onClick={close();exportGroupDiagnostics(this@BrowserWindow)},detail=tr("Downloads · tek JSON · sohbet metni ve oturum bilgileri hariç","Downloads · single JSON · excludes chat text and credentials"))
+                                    SmartLoops.agentDiagnostics[s.id]?.takeIf{it.startsWith("loop:")}?.let{Text(it,fontSize=11.sp,color=Muted)}
                                     MenuRow(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),onClick={close();nativeEnabled=!nativeEnabled;closeNativeComposer()})
                                     if(contextTransfer.available(SystemClock.elapsedRealtime())!=null)MenuRow(tr("Bağlamı yapıştır","Paste context"),onClick={close();pasteChatContext()})
                                 }

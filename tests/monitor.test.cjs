@@ -1506,3 +1506,10 @@ test("V2 preserves Markdown soft breaks and quote/code boundaries",()=>{
  test("Independent timer sees empty composer without legacy key and sends once",()=>{
  const f=sendFixture();assert.equal(f.w.__floatingSnapshot().draftClear,true);f.setAttachment(true);assert.equal(f.w.__floatingSnapshot().draftClear,false);f.setAttachment(false);const msg="Floating Browser zamanlayıcısı: İstenen süre doldu. Önceki yetkili işi kontrol et.";assert.equal(f.prepare(msg),"PREPARED");assert.equal(f.w.__floatingQuickCommit(),"WAIT");assert.equal(f.w.__floatingQuickStatus(),"SENT");assert.equal(f.counts().clicks,1);
  });
+
+ test("Natural timer recovers fresh duration when terminal controls are absent",()=>{
+ const f=fixture();f.agentUser("Yeni görev",{"data-message-id":"natural-no-terminal"});f.agentResponse("20 saniye sonra tekrar kontrol edelim.");f.change("AGENT_REPLY_NO_TERMINAL");f.advance(4499);assert.equal(f.readReply(),null);f.advance(1);f.tick();assert.equal(f.readReply().freshLoopTurn,true);assert.equal(f.readReply().userMessageId,"natural-no-terminal");
+ });
+ test("Natural timer must not recover a duration after navigating to an existing reply",()=>{
+ const f=fixture();f.agentUser("Eski görev",{"data-message-id":"old-natural"});f.agentResponse("20 saniye sonra tekrar kontrol edelim.");f.loc.href="https://chatgpt.com/c/another";f.change("AGENT_REPLY");f.advance(5000);f.tick();assert.equal(f.readReply(),null);
+ });

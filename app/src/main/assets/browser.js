@@ -149,7 +149,12 @@
            const valid=next.state==="IDLE"||(next.state==="UNKNOWN"&&responseSeen&&!!next.signature);
            if(route(url)===route(location.href)&&busySeen&&valid&&next.signature===o.signature&&next.state===state){
              completedSignature=responseSeen&&next.signature!==baseline?next.signature:"";
-             if(completedSignature){revision++;naturalCompletedUser=naturalUser&&naturalUser!==naturalBaseline?naturalUser:"";naturalBaseline=naturalUser;naturalSignature=completedSignature;}
+             if(completedSignature){
+               revision++;
+               const u=latestUser(),a=latestMessage(),id=grantIdentity(u);
+               naturalCompletedUser=id&&u&&a&&role(a)==="assistant"&&(u.compareDocumentPosition?.(a)&4)?id:"";
+               naturalBaseline=id;naturalSignature=completedSignature;
+             }
              busySeen=false;responseSeen=false;baseline=next.signature;publish("READY");
            }else scan();
          },state==="IDLE"||o.terminal?1800:4500);
@@ -162,10 +167,10 @@
      const paired=pairedUser&&pairedAssistant&&role(pairedAssistant)==="assistant"&&!!(pairedUser.compareDocumentPosition?.(pairedAssistant)&4);
      const naturalLast=v2ReplyText(pairedAssistant).trimEnd().split(/\r?\n/).at(-1)||"";
      const naturalReply=/^(?:[1-9][0-9]{0,3}) saniye sonra (?:tekrar kontrol edelim|bana tekrar yaz|tekrar yaz)\.$/.test(naturalLast)||/^(?:Görevimi tamamladım, sonuçları kaydettim\.|Görevimi tamamlayamadım, hatayı kaydettim\.|Devam etmek için kullanıcı onayı gerekiyor\.|Görevler hazır\. [1-3] ajanı başlat\.)$/.test(naturalLast);
-     if(!agentKey&&!busySeen&&(state==="IDLE"||state==="UNKNOWN")&&paired&&naturalReply&&naturalUser&&naturalUser!==naturalBaseline&&o.signature&&o.signature!==naturalSignature&&o.terminal){
+     if(!agentKey&&!busySeen&&(state==="IDLE"||state==="UNKNOWN")&&paired&&naturalReply&&naturalUser&&naturalUser!==naturalBaseline&&o.signature&&o.signature!==naturalSignature&&(o.terminal||state==="IDLE")){
        const candidate=naturalUser+":"+o.signature;
        if(naturalCandidate!==candidate){naturalCandidate=candidate;naturalSince=Date.now();}
-       else if(Date.now()-naturalSince>=1800){completedSignature=o.signature;baseline=o.signature;naturalSignature=o.signature;naturalCompletedUser=naturalUser;naturalBaseline=naturalUser;revision++;naturalCandidate="";publish("READY");return;}
+       else if(Date.now()-naturalSince>=(o.terminal?1800:4500)){completedSignature=o.signature;baseline=o.signature;naturalSignature=o.signature;naturalCompletedUser=naturalUser;naturalBaseline=naturalUser;revision++;naturalCandidate="";publish("READY");return;}
        return;
      }
      naturalCandidate="";
