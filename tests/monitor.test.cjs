@@ -1499,7 +1499,8 @@ test("exact orchestrator assignment can recover a first reply after document rel
  f.agentUser(expected,{"data-turn-id":"assignment"});
  f.agentResponse("Görevimi tamamladım.");
  f.change("AGENT_REPLY");
- f.setOrchestrator(key,expected);
+ f.setOrchestrator(key,expected);f.tick();
+ assert.equal(f.readReply("",expected),null);
  f.advance(1800);f.tick();
  assert.equal(f.readReply("",expected).orchestratorExpected,true);
  assert.equal(f.readReply("",expected+" changed").orchestratorExpected,false);
