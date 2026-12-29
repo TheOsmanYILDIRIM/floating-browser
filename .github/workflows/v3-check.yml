@@ -40,8 +40,6 @@ jobs:
           node --check app/src/main/assets/chat-tools.js
           node --test tests/*.test.cjs
       - name: Unit tests only
-        env:
-          FB_V2_TEST: '0'
         run: APP_VERSION_CODE="$GITHUB_RUN_NUMBER" gradle --no-daemon :app:testReleaseUnitTest
       - name: Preserve unit test evidence
         if: always()

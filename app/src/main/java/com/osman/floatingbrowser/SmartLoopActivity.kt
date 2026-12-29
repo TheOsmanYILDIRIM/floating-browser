@@ -248,7 +248,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
             }else{
                 target?.let{session->SmartLoops.runs[session.id]?.let{RunCard(session,it,session.id){notice=it}}}
                 IndependentLoopInfo()
-                target?.let{SmartLoops.agentDiagnostics[it.id]?.let{detail->Text(detail,fontSize=11.sp,color=Muted)}}
+                target?.let{SmartLoops.diagnostics[it.id]?.let{detail->Text(detail,fontSize=11.sp,color=Muted)}}
                 Text(tr("Şablon seç","Choose template"),color=Accent,fontWeight=FontWeight.Medium)
                 if(SmartLoops.templates.isEmpty())Text(tr("Henüz şablon yok. AI'dan aldığın JSON'u aktar.","No templates yet. Import JSON from AI."),color=Muted,fontSize=12.sp)
                 if(SmartLoops.templates.isNotEmpty())Text(tr("Düzenlemek için şablona basılı tut.","Hold a template to edit it."),fontSize=11.sp,color=Muted)

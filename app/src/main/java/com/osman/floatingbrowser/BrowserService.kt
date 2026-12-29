@@ -304,7 +304,7 @@ class BrowserService:Service() {
         selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.agentRunChanged={refreshDock()};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this);ProjectTrackStore.load(this);initProjectTracking()
+    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.runChanged={refreshDock()};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this);ProjectTrackStore.load(this);initProjectTracking()
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -410,7 +410,7 @@ class BrowserService:Service() {
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
-    override fun onDestroy(){shuttingDown=true;projectHandler.removeCallbacks(projectTick);PromptHooks.changed=null;SmartLoops.agentRunChanged=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){shuttingDown=true;projectHandler.removeCallbacks(projectTick);PromptHooks.changed=null;SmartLoops.runChanged=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -598,7 +598,7 @@ class BrowserService:Service() {
                 .put("draftClear",teamDraftClear).put("nativeDraftPresent",nativeDraft.text.isNotBlank())
                 .put("nativeOpen",nativeOpen).put("nativeSending",nativeSending).put("quickSending",quickSending)
                 .put("sendStage",diagnosticCode(teamSendDiagnostic))
-                .put("lastDecision",diagnosticCode(SmartLoops.agentDiagnostics[s.id].orEmpty()))
+                .put("lastDecision",diagnosticCode(SmartLoops.diagnostics[s.id].orEmpty()))
                 .put("rendererUnresponsive",rendererUnresponsive)
                 .put("loop",JSONObject().put("status",loop?.status?.name?:"NONE").put("count",loop?.count?:0).put("pending",loop?.pending==true))
                 .put("eligibleToSend",teamCanSend()).put("managerOpen",managerOpen)
@@ -673,7 +673,7 @@ class BrowserService:Service() {
             val timeout=Runnable{
                 if(ticket==replyReadTicket&&attached&&v===web&&pageEpoch==epoch&&v.url==url&&readRevision==revision){
                     replyReadTicket++;readRevision=-1
-                    SmartLoops.agentDiagnostics[s.id]="reply read timed out; read-only retry"
+                    SmartLoops.diagnostics[s.id]="reply read timed out; read-only retry"
                 }
             }
             root.postDelayed(timeout,12000L)
@@ -695,7 +695,7 @@ class BrowserService:Service() {
                     }
                 }.getOrNull()
                 if(reply==null||reply.text.isBlank()){
-                    SmartLoops.agentDiagnostics[s.id]="reply-not-readable"
+                    SmartLoops.diagnostics[s.id]="reply-not-readable"
                     if(NativeChatInput.allowed(url)||SmartLoops.watchesReply(s.id))readRevision=-1
                     return@evaluateJavascript
                 }
@@ -711,7 +711,7 @@ class BrowserService:Service() {
                         reply.url!=s.url->"route_mismatch"
                         else->"timer_not_started"
                     }
-                    SmartLoops.agentDiagnostics[s.id]="loop:"+status
+                    SmartLoops.diagnostics[s.id]="loop:"+status
                     diagnostic(s.id,"loop",status)
                     Toast.makeText(this@BrowserService,if(started)"Loop: $seconds saniye" else "Loop kurulamadı: "+when(status){
                         "not_fresh"->"yeni yanıt doğrulanamadı"
@@ -1234,7 +1234,7 @@ class BrowserService:Service() {
                     val timeout=Runnable{
                         if(ticket==pollTicket&&epoch==pageEpoch&&pollPending){
                             pollTicket++;pollPending=false
-                            SmartLoops.agentDiagnostics[s.id]="snapshot timed out; read-only retry"
+                            SmartLoops.diagnostics[s.id]="snapshot timed out; read-only retry"
                         }
                     }
                     root.postDelayed(timeout,12000L)
@@ -2377,7 +2377,7 @@ class BrowserService:Service() {
                                     MenuRow(tr("Prompt ve Hook araçları","Prompt and hook tools"),onClick={openPromptHooks()},arrow=true,detail=PromptHooks.displayName(s.url))
                                     MenuRow("Compact",onClick={close();openChatCompact()},detail=tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),arrow=true)
                                     MenuRow(tr("Tanıla","Diagnostics"),onClick={close();exportGroupDiagnostics(this@BrowserWindow)},detail=tr("Downloads · tek JSON · sohbet metni ve oturum bilgileri hariç","Downloads · single JSON · excludes chat text and credentials"))
-                                    SmartLoops.agentDiagnostics[s.id]?.takeIf{it.startsWith("loop:")}?.let{Text(it,fontSize=11.sp,color=Muted)}
+                                    SmartLoops.diagnostics[s.id]?.takeIf{it.startsWith("loop:")}?.let{Text(it,fontSize=11.sp,color=Muted)}
                                     MenuRow(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),onClick={close();nativeEnabled=!nativeEnabled;closeNativeComposer()})
                                     if(contextTransfer.available(SystemClock.elapsedRealtime())!=null)MenuRow(tr("Bağlamı yapıştır","Paste context"),onClick={close();pasteChatContext()})
                                 }

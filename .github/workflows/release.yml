@@ -40,8 +40,6 @@ jobs:
           node --check app/src/main/assets/chat-tools.js
           node --test tests/*.test.cjs
       - name: Test and R8 release
-        env:
-          FB_V2_TEST: '0'
         run: APP_VERSION_CODE="$GITHUB_RUN_NUMBER" gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease
       - name: Preserve unit test evidence
         if: always()

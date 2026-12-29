@@ -13,9 +13,7 @@ android {
         val buildNumber = (System.getenv("APP_VERSION_CODE") ?: "1").toInt()
         versionCode = buildNumber
         versionName = "1.0." + (buildNumber - 1)
-        val v2Test = System.getenv("FB_V2_TEST") == "1"
-        if (v2Test) applicationId = "com.osman.floatingbrowser.v2test"
-        manifestPlaceholders["fbAppLabel"] = if (v2Test) "Floating Browser V2 Test" else "Floating Browser"
+        manifestPlaceholders["fbAppLabel"] = "Floating Browser"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

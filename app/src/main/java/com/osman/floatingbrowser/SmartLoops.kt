@@ -127,8 +127,8 @@ internal object LoopLibraryVisibility {
 internal object SmartLoops{
     val templates=mutableStateListOf<LoopTemplate>()
     val runs=mutableStateMapOf<String,LoopRun>()
-    val agentDiagnostics=mutableStateMapOf<String,String>()
-    var agentRunChanged:((String)->Unit)?=null
+    val diagnostics=mutableStateMapOf<String,String>()
+    var runChanged:((String)->Unit)?=null
     private var loaded=false
     private fun prefs(c:Context)=c.getSharedPreferences("smart_loop_templates",0)
     fun load(c:Context){
@@ -197,7 +197,7 @@ internal object SmartLoops{
         val now=SystemClock.elapsedRealtime();val delay=seconds*1000L
         val spec=LoopSpec("Zamanlı kontrol",NaturalLoopProposal.MESSAGE,LoopTrigger.once,delay,"",delay+60000L,1)
         runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,session.url,minOf(now+spec.maxDuration,chainDeadline),now+delay,seen=reply.revision,waitStarted=now,expectedUserTurn=reply.userMessageId)
-        agentRunChanged?.invoke(session.id)
+        runChanged?.invoke(session.id)
         return true
     }
     fun start(session:Session,spec:LoopSpec):Boolean{
@@ -209,7 +209,7 @@ internal object SmartLoops{
             diff
         }else spec.delay
         runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,session.url,now+spec.maxDuration,now+wait,waitStarted=now)
-        agentRunChanged?.invoke(session.id)
+        runChanged?.invoke(session.id)
         // Keep completed summaries bounded.
         if(runs.size>12)runs.entries.firstOrNull{it.key!=session.id&&!it.value.pending&&it.value.status!=LoopStatus.RUNNING}?.let{runs.remove(it.key)}
         return true
@@ -221,7 +221,7 @@ internal object SmartLoops{
         val decision=loopDecision(run,SystemClock.elapsedRealtime(),phase,reply)
         if(decision.run!=run){
             runs[id]=decision.run
-            if(decision.run.status!=run.status||decision.run.count!=run.count||decision.run.pending!=run.pending)agentRunChanged?.invoke(id)
+            if(decision.run.status!=run.status||decision.run.count!=run.count||decision.run.pending!=run.pending)runChanged?.invoke(id)
         }
         if(decision.run.status==LoopStatus.PAUSED||decision.run.status==LoopStatus.STOPPED)naturalChains.remove(id)
         if(!decision.send)return
@@ -233,25 +233,25 @@ internal object SmartLoops{
             if(current!=null&&current.token==token){
                 runs[id]=loopSent(current,SystemClock.elapsedRealtime(),error)
                 if(error.isNotEmpty())naturalChains.remove(id)
-                agentRunChanged?.invoke(id)
+                runChanged?.invoke(id)
             }
         }
     }
     fun pause(id:String){naturalChains.remove(id);runs[id]?.takeIf{it.status==LoopStatus.RUNNING}?.let{
         runs[id]=it.copy(status=LoopStatus.PAUSED,note="Paused by user")
-        agentRunChanged?.invoke(id)
+        runChanged?.invoke(id)
     }}
     fun resume(session:Session):Boolean{
         val r=runs[session.id]?:return false
         val now=SystemClock.elapsedRealtime()
         if(r.status!=LoopStatus.PAUSED||r.pending||r.url!=session.url||now>=r.deadline||r.expectedUserTurn.isNotEmpty())return false
         runs[session.id]=r.copy(status=LoopStatus.RUNNING,due=now+r.spec.delay,seen=-1,note="Resumed",waitStarted=now)
-        agentRunChanged?.invoke(session.id)
+        runChanged?.invoke(session.id)
         return true
     }
     fun stop(id:String,reason:String="Stopped by user"){naturalChains.remove(id);runs[id]?.let{
         runs[id]=it.copy(status=LoopStatus.STOPPED,waitStarted=null,note=reason)
-        agentRunChanged?.invoke(id)
+        runChanged?.invoke(id)
     }}
     fun interrupt(id:String){
         naturalChains.remove(id)
@@ -259,8 +259,8 @@ internal object SmartLoops{
             // Retire the old route, not a user stop. A new verified task may start later.
             runs[id]=it.copy(token=UUID.randomUUID().toString(),status=if(it.expectedUserTurn.isNotEmpty())LoopStatus.STOPPED else LoopStatus.PAUSED,
                 pending=false,waitStarted=null,note="Page changed; verify chat before restarting")
-            agentRunChanged?.invoke(id)
+            runChanged?.invoke(id)
         }
     }
-    fun stopAll(){naturalChains.clear();naturalSeen.clear();runs.clear();agentDiagnostics.clear()}
+    fun stopAll(){naturalChains.clear();naturalSeen.clear();runs.clear();diagnostics.clear()}
 }
