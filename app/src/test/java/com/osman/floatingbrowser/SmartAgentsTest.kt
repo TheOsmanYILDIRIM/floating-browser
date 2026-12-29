@@ -196,7 +196,7 @@ class SmartAgentsTest {
         assertFalse(AgentTeamProtocol.plan(default)!!.single().allowLoop)
         assertTrue(AgentTeamProtocol.plan(opted)!!.single().allowLoop)
         assertNull(command("A1'e yeni sohbet aç, takip: true ve şunu yapıştır: Verify"))
-        assertFalse(AgentTeamProtocol.compactHook(null,listOf("Work" to "WAITING"),includeState=false).contains("WAITING"))
+        assertFalse(AgentTeamProtocol.hook(key,true,null,listOf("Work" to "WAITING")).contains("WAITING"))
     }
     @Test fun transientBlockCanAcceptOnlyBoundLateDoneAndDoesNotReleaseDependenciesEarly(){
         val root="https://chatgpt.com/g/g-p-test/c/root"
@@ -234,8 +234,8 @@ class SmartAgentsTest {
         assertFalse(teamStatusRepairAllowed(w,"nonce","nonce",url,true,false,true))
         assertTrue(teamContextCheckpoint(w,"").contains("checkpoint"))
         assertFalse(teamReplyCheckpoint("result\n[FB_TEAM:$key:DONE:{}]").contains(key))
-        assertTrue(AgentTeamProtocol.prompt(key,a).contains("Ana sohbete ilerleyemediğimi söyle:"))
-        assertTrue(AgentTeamProtocol.prompt(key).contains("## Koordinatör"))
+        assertTrue(AgentTeamProtocol.hook(key,true,a.id,emptyList()).contains("Ana sohbete ilerleyemediğimi söyle:"))
+        assertTrue(AgentTeamProtocol.hook(key,true,null,emptyList()).contains("A1'e yeni sohbet aç"))
     }
     @Test fun onlyCompletedWorkerTabsCanCloseAndEffortIsStrict(){
         val project="https://chatgpt.com/g/g-p-test/project"
@@ -324,13 +324,13 @@ class SmartAgentsTest {
         assertNull(t.replace(t.worker("A2")!!.copy(state=AgentWork.BLOCKED)).completionMessage())
     }
     @Test fun coordinatorPromptTeachesActualSubtabCreationWithValidPlan(){
-        val prompt=AgentTeamProtocol.prompt(key)
+        val prompt=AgentTeamProtocol.hook(key,true,null,emptyList())
         assertTrue(prompt.contains("A1'e yeni sohbet aç ve şunu yapıştır:"))
         val line=RelayProtocol.BEGIN+"\nA1'e yeni sohbet aç ve şunu yapıştır: Araştır\nA2'ye yeni sohbet aç ve şunu yapıştır: Test et\n"+RelayProtocol.END
         val assignments=AgentTeamProtocol.plan(RelayProtocol.parse(line,false)!!.commands.single())!!
         assertEquals(listOf("A1","A2"),assignments.map{it.id})
         assertTrue(assignments.all{it.after.isEmpty()&&it.reasoning=="inherit"})
-        val childPrompt=AgentTeamProtocol.prompt(key,assignments.first())
+        val childPrompt=AgentTeamProtocol.hook(key,true,assignments.first().id,emptyList())
         assertFalse(childPrompt.contains("A1'e yeni sohbet aç"))
         assertTrue(childPrompt.contains("Başka ajan veya alt sekme açma yetkin yok"))
     }
@@ -353,13 +353,39 @@ class SmartAgentsTest {
         assertNull(RelayProtocol.parse("~~~\n"+RelayProtocol.BEGIN+"\n"+RelayProtocol.HELP+"\n"+RelayProtocol.END,false))
         assertNull(request(RelayProtocol.HELP,"Ajanların durumunu bildir."))
         assertEquals("HELP",command(RelayProtocol.HELP)!!.op)
-        val hook=AgentTeamProtocol.compactHook(null,listOf("Code" to "WORKING"))
+        val hook=AgentTeamProtocol.hook(key,true,null,listOf("Code" to "WORKING"))
         assertTrue(hook.contains(RelayProtocol.HELP)&&hook.contains("Code"))
         assertFalse(hook.contains("FB OPEN"));assertTrue(hook.contains("A1"))
-        assertTrue(hook.length<AgentTeamProtocol.prompt(key).length)
-        val roleOnly=AgentTeamProtocol.compactHook(null,listOf("A1" to "WORKING"),includeProtocol=false)
-        assertFalse(roleOnly.contains(RelayProtocol.BEGIN))
-        assertTrue(roleOnly.contains("A1'e yeni sohbet aç"))
+        assertTrue(hook.length<AgentTeamProtocol.help(false,true).length)
+        val active=AgentLoopProtocol.capability(key)+" Döngü etkin."
+        val running=AgentTeamProtocol.hook(key,true,null,listOf("A1" to "WORKING"),active)
+        assertEquals(1,Regex(Regex.escape(RelayProtocol.BEGIN)).findAll(running).count())
+        assertTrue(running.contains("A1'e şunu yapıştır:"))
+    }
+
+    @Test fun loopPromptOnlyAddsAgentContextWhereRelevant(){
+        val normal=AgentTeamProtocol.hook(key,false,null,emptyList())
+        assertEquals(AgentLoopProtocol.capability(key),normal)
+        assertFalse(normal.contains("A1"))
+        assertFalse(normal.contains("Ana sohbet"))
+        assertTrue(normal.contains(RelayProtocol.LOOP))
+        assertEquals(1,Regex(Regex.escape(RelayProtocol.BEGIN)).findAll(normal).count())
+        val project=AgentTeamProtocol.hook(key,true,null,emptyList())
+        assertTrue(project.contains("A1'e yeni sohbet aç"))
+        assertFalse(project.contains("Ajanların: ."))
+        assertFalse(project.contains("A1'in hata kayıtlarını"))
+        val active=AgentLoopProtocol.capability(key)+" Döngü etkin."
+        assertEquals(active,AgentTeamProtocol.hook(key,true,null,emptyList(),active))
+        val worker=AgentTeamProtocol.hook(key,true,"A2",emptyList(),active)
+        assertTrue(worker.contains("Sonucumu ana sohbete ilet:"))
+        assertFalse(worker.contains("A1'e yeni sohbet aç"))
+        assertEquals(1,Regex(Regex.escape(RelayProtocol.BEGIN)).findAll(worker).count())
+        for(prompt in listOf(normal,project,active,worker,AgentLoopProtocol.wakeMessage(key,1))){
+            assertFalse(prompt.contains("[FB_START:"))
+            assertFalse(prompt.contains("[FB_AGENT:"))
+            assertFalse(prompt.contains("FB HELP"))
+            assertFalse(prompt.contains("FB LOOP"))
+        }
     }
 
     @Test fun naturalTeamCommandsKeepExistingPlanAndScope(){

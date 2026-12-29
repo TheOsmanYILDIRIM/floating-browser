@@ -1178,8 +1178,7 @@ class BrowserService:Service() {
             }.take(3) else emptyList()
             val role=if(s.agentParent.isNotBlank())s.agentAlias.ifBlank{"Alt ajan"} else null
             val active=if(forDelivery)null else AgentLoopProtocol.compactActiveHook(SmartLoops.visibleRun(s),SystemClock.elapsedRealtime())
-            if(active!=null)return "\n\n"+active+"\n"+AgentTeamProtocol.compactHook(role,children,includeState=false,includeProtocol=false)
-            return "\n\n[FB_CAP:"+agentCapabilityKey+"]\n"+AgentTeamProtocol.compactHook(role,children,includeState=false)
+            return "\n\n"+AgentTeamProtocol.hook(agentCapabilityKey,project!=null||AgentProject.fromHome(s.url)!=null,role,children,active)
         }
         internal var historyBusy by mutableStateOf(false)
             private set
@@ -2079,7 +2078,7 @@ class BrowserService:Service() {
             if(standaloneReceiptCount>=30||standaloneDelivery!=null||!safe()||!teamCanSend()||reply.userMessageId.isBlank())return false
             standaloneReceiptCount++
             val header="[FB_TEAM_EVENT] Delivery: "+java.util.UUID.randomUUID().toString()
-            val receipt=header+"\n"+(if(help)"[FB_CAP:"+key+"]\n" else "")+message.take(2400)+(if(help)"\nÖnceki yetkili isteğe dön; yalnız gerekli tek komutu kullan. Tekrar HELP isteme." else "\nRead-only application receipt. Report the result; no further control command without a new user grant.")
+            val receipt=header+"\n"+(if(help)"[FB_CAP:"+key+"]\n" else "")+message.take(2400)+(if(help)"\nÖnceki göreve dön; yalnız gereken istekleri kullan. Yardımı tekrar isteme." else "\nRead-only application receipt. Report the result; no further control command without a new user grant.")
             val ticket=AgentDeliveryTicket(reply.url,project,key,header,SystemClock.elapsedRealtime()+120000L,help)
             standaloneDelivery=ticket;standaloneSourceTurn=reply.userMessageId
             if(help){helpHeader=header;helpUrl=reply.url;helpKey=key}

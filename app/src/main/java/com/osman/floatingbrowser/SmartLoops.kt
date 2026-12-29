@@ -151,13 +151,13 @@ internal object AgentLoopProtocol {
             else "Döngü etkin."
         return "[FB_CAP:"+run.agentKey+"]\nFloating Browser · "+context+" "+RelayProtocol.envelope()+" "+RelayProtocol.loopHelp()
     }
-    fun capability(key:String)="[FB_CAP:"+key+"]\nFloating Browser aracı uygulaması. "+RelayProtocol.envelope()+" "+RelayProtocol.loopHelp()
+    fun capability(key:String)="[FB_CAP:"+key+"]\nFloating Browser · Smart Loop. "+RelayProtocol.envelope()+" "+RelayProtocol.loopHelp()
     // One authoritative command key for a live run; a stopped run never accepts a WAKE.
     fun commandKey(capability:String,run:LoopRun?,now:Long=Long.MIN_VALUE):String=
         run?.takeIf{it.agentKey.isNotEmpty()&&!it.obsolete(now)&&(it.status==LoopStatus.RUNNING||it.waitingForUser()||it.recoverablePause())}?.agentKey?:capability
     fun compactSetupPrompt(key:String,maxRuns:Int,maxDuration:Long)=
         capability(key)+" Kalan sınır: "+maxRuns+" uyanma / "+(maxDuration/60000)+" dk."
-    fun wakeMessage(key:String,step:Int)= "[FB_WAKE:"+key+":"+step+"] İstediğin süre geçti. Önceki yetkili işi kontrol et. "+RelayProtocol.envelope()+" "+RelayProtocol.loopHelp()
+    fun wakeMessage(key:String,step:Int)= "[FB_WAKE:"+key+":"+step+"] Önceki görevi kontrol et. "+RelayProtocol.envelope()+" "+RelayProtocol.loopHelp()
 
 }
 internal fun resumeAfterAgentUser(run:LoopRun,now:Long):LoopRun =

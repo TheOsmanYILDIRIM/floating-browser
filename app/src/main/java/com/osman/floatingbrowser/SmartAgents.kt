@@ -324,9 +324,22 @@ internal object AgentTeamProtocol {
     private val aliases=setOf("A1","A2","A3")
     data class Command(val op:String,val data:JSONObject)
     fun help(worker:Boolean,project:Boolean)=RelayProtocol.fullHelp(worker,project)
-    fun compactHook(workerRole:String?,children:List<Pair<String,String>>,includeState:Boolean=true,includeProtocol:Boolean=true):String{
-        val list=children.take(3).joinToString(", "){(role,state)->agentRoleLabel(role)+(if(includeState)" ("+state.take(20)+")" else "")}
-        return "Floating Browser aracı uygulaması isteklerini iletir. "+(if(workerRole!=null)"Sen "+agentRoleLabel(workerRole)+". "+RelayProtocol.workerHelp() else "Sen ana sohbettesin. Ajanların: "+list+". "+RelayProtocol.rootHelp())+(if(includeProtocol)" "+RelayProtocol.envelope()+" "+RelayProtocol.loopHelp() else "")+" Ayrıntı: "+RelayProtocol.HELP
+    // One scoped prompt. A plain chat receives only loop commands. Project
+    // agents get their own role instructions, not a second protocol envelope.
+    fun hook(key:String,project:Boolean,workerRole:String?,children:List<Pair<String,String>>,activeLoop:String?=null):String{
+        val loop=activeLoop?:AgentLoopProtocol.capability(key)
+        val role=when{
+            workerRole!=null->"Ajan "+agentRoleLabel(workerRole)+". "+RelayProtocol.workerHelp()
+            !project->""
+            activeLoop!=null&&children.isEmpty()->""
+            else->{
+                val list=children.take(3).joinToString(", "){agentRoleLabel(it.first)}
+                val open="A1'e yeni sohbet aç ve şunu yapıştır: … / A2'ye yeni sohbet aç, takip et ve şunu yapıştır: …"
+                val existing=if(list.isBlank())"" else "Ajanlar: "+list+". A1'e şunu yapıştır: … / Ajanların durumunu bildir. / A1 ve A2 bitince cevaplarını bana ilet. "
+                existing+open+" / "+RelayProtocol.HELP
+            }
+        }
+        return if(role.isEmpty())loop else loop+"\n"+role
     }
     private fun validRef(value:String):Boolean{
         if(value.isEmpty())return true
@@ -383,6 +396,4 @@ internal object AgentTeamProtocol {
     fun title(c:Command)=(c.data.opt("title") as? String)?.takeIf{it==it.trim()&&it.length in 1..80&&it.none{ch->ch.isISOControl()}&& !it.contains("[FB_")}
     fun reasoning(c:Command)=(c.data.opt("level") as? String)?.takeIf{it in agentReasoningLevels}
     fun note(c:Command)=c.data.optString("note").take(500)
-    fun prompt(key:String,worker:AgentAssignment?=null):String=
-        "Floating Browser aracı uygulaması. "+(if(worker==null)"## Koordinatör — alt sekmelerini yönet. " else "Kimliğin: "+worker.id+". Kimlik kontrolünde yalnız Hazırım, görevimi bekliyorum. yaz. ")+RelayProtocol.fullHelp(worker!=null,true)
 }
