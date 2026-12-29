@@ -2036,7 +2036,9 @@ class BrowserService:Service() {
                     SmartLoops.agentDiagnostics[s.id]=decision
                     this@BrowserService.diagnostic(s.id,"command",teamCommand?.op?:if(command!=null)"LOOP" else "NONE")
                     this@BrowserService.diagnostic(s.id,"decision",decision)
-                    if((completedReplyFreshGrant||wakeProof)&&teamCommand!=null&&decision.startsWith("REJECTED:")&&diagnostic !in setOf("team:rejected","team:already-consumed","team:delete-disabled")){
+                    if((completedReplyFreshGrant||wakeProof)&&diagnostic=="relay:invalid-envelope"){
+                        Toast.makeText(this@BrowserService,"İstek bölümü geçersiz; hiçbir istek uygulanmadı. Komutları ayrı paragraflarda yaz.",Toast.LENGTH_LONG).show()
+                    }else if((completedReplyFreshGrant||wakeProof)&&teamCommand!=null&&decision.startsWith("REJECTED:")&&diagnostic !in setOf("team:rejected","team:already-consumed","team:delete-disabled")){
                         Toast.makeText(this@BrowserService,"Smart Agents: "+decision,Toast.LENGTH_SHORT).show()
                     }
                     android.util.Log.i("FloatingSmartLoop","reply revision="+revision+" result="+diagnostic)

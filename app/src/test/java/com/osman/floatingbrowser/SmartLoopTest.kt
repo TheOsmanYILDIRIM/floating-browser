@@ -18,6 +18,39 @@ class SmartLoopTest{
     private fun spec(trigger:LoopTrigger=LoopTrigger.after_reply,until:String="^DONE$")=LoopSpec("Task","Continue",trigger,5000,until,60000,3)
     private fun run(spec:LoopSpec=spec())=LoopRun("token",spec,url,60000,5000)
     private fun reply(rev:Int,text:String="Working",truncated:Boolean=false)=CompletedReply(url,rev,text,truncated)
+    @Test fun naturalLoopRunsTwoVerifiedWakeStepsAndEndsWithoutReplay(){
+        val key="0123456789abcdef0123456789abcdef"
+        fun answer(rev:Int,user:String,body:String)=CompletedReply(url,rev,body,false,userMessageId=user)
+        val startBody=RelayProtocol.BEGIN+"\n\n10 saniye sonra bana tekrar yaz.\n\n"+RelayProtocol.END
+        val start=RelayProtocol.canonical(RelayProtocol.parse(startBody,false),key,null)!!
+        val startDelay=AgentLoopProtocol.parseStart(start,key)!!.seconds
+        val initial=run().copy(agentKey=key,deadline=120000,seen=1,due=1000+startDelay*1000,
+            agentWaiting=true,waitStarted=1000,agentUserId="u0")
+        val startReply=answer(1,"u0",start)
+        assertFalse(loopDecision(initial,10999,Phase.READY,startReply).send)
+        val first=loopDecision(initial,11000,Phase.READY,startReply)
+        assertTrue(first.send)
+        assertFalse(loopDecision(first.run,12000,Phase.READY,startReply).send)
+        val confirmed=loopSent(first.run,12000,"")
+        val raw=answer(2,"u1",RelayProtocol.BEGIN+" 10 saniye sonra bana tekrar yaz. "+RelayProtocol.END)
+        assertTrue(loopTeamWakeProof(confirmed,13000,key,raw,1))
+        assertFalse(loopTeamWakeProof(confirmed,13000,key,raw,2))
+        assertFalse(loopTeamWakeProof(confirmed,13000,key,raw.copy(userMessageId="u0"),1))
+        val nextReply=raw.copy(text=RelayProtocol.canonical(RelayProtocol.parse(raw.text,false),key,confirmed.count)!!)
+        val next=loopDecision(confirmed,13000,Phase.READY,nextReply)
+        assertEquals(23000L,next.run.due)
+        assertFalse(next.send)
+        val second=loopDecision(next.run,23000,Phase.READY,nextReply)
+        assertTrue(second.send)
+        val sent=loopSent(second.run,24000,"")
+        val end=answer(3,"u2",RelayProtocol.BEGIN+"\nDöngüyü tamamla.\n"+RelayProtocol.END)
+        assertTrue(loopTeamWakeProof(sent,25000,key,end,2))
+        val endReply=end.copy(text=RelayProtocol.canonical(RelayProtocol.parse(end.text,false),key,sent.count)!!)
+        val finished=loopDecision(sent,25000,Phase.READY,endReply)
+        assertEquals(LoopStatus.DONE,finished.run.status)
+        assertEquals(2,finished.run.count)
+        assertFalse(loopDecision(finished.run,60000,Phase.READY,endReply).send)
+    }
     @Test fun onlyCurrentConfirmedLoopWakeCanGrantExistingTeamCommand(){
         val key="0123456789abcdef0123456789abcdef"
         val loop=run().copy(agentKey=key,count=2,sent=4,agentUserId="previous")

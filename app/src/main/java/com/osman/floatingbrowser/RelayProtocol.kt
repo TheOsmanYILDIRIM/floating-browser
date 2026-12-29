@@ -135,7 +135,9 @@ internal object RelayProtocol {
             commands.add(0,c)
         }
         require(commands.isNotEmpty()||loop!=null)
-        require(!(worker&&loop!=null&&commands.any{it.op in setOf("DONE","STOP","BLOCKED")}))
+        // Reporting a terminal worker result and ending its own loop are
+        // compatible. A terminal worker must never schedule another wake.
+        require(!(worker&&loop!=null&&loop !in setOf("DONE","STOP")&&commands.any{it.op in setOf("DONE","STOP","BLOCKED")}))
         Batch(commands,loop)
     }.getOrNull()
     // Passive-team queries/rejections with a loop must use its sole send path.

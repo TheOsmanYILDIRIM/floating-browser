@@ -89,6 +89,20 @@ class RelayProtocolTest {
         assertNull(RelayProtocol.parse(formatted.replace(body[0],"\u0060\u0060\u0060\n"+body[0]),false))
         assertNull(RelayProtocol.parse(formatted.replace(body[1],body[0]),false))
     }
+    @Test fun terminalWorkerMayEndButNeverRescheduleItsLoop(){
+        val done="Sonucumu ana sohbete ilet: doğrulandı"
+        val stopped="Ana sohbete durduğumu söyle: durduruldu"
+        val blocked="Ana sohbete ilerleyemediğimi söyle: engel"
+        for(status in listOf(done,stopped,blocked)){
+            for(end in listOf("Döngüyü tamamla.","Döngüyü durdur.")){
+                val batch=RelayProtocol.parse(frame(status,end),true)!!
+                assertEquals(1,batch.commands.size)
+                assertTrue(batch.loop in setOf("DONE","STOP"))
+            }
+            assertNull(RelayProtocol.parse(frame(status,"60 saniye sonra bana tekrar yaz."),true))
+            assertNull(RelayProtocol.parse(frame(status,"Yanıtımı bekle."),true))
+        }
+    }
     @Test fun flattenedFixedLoopCanBeRecoveredWithoutExecutingAmbiguousText(){
         val flat=RelayProtocol.BEGIN+" 60 saniye sonra bana tekrar yaz. "+RelayProtocol.END
         assertEquals("WAKE:60",RelayProtocol.parse(flat,false)!!.loop)
