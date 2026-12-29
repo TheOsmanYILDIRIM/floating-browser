@@ -363,7 +363,7 @@ class BrowserService:Service() {
     private fun showSessionChooser(shortcuts:Boolean){
         if(shuttingDown||Picker.active||MediaPermissionFlow.current!=null||windows.isEmpty()||windows.values.any{it.s.mode!=Mode.MINI})return
         closeSessionChooser();closeReplyPopup()
-        val cards=dockSessions().mapNotNull{session->windows[session.id]?.let{window->SessionCard(session,if(shortcuts)null else window.capturePreview())}}
+        val cards=dockSessions().mapNotNull{session->windows[session.id]?.let{SessionCard(session,null)}}
         val chooser=SessionChooser(overlayContext,wm,bounds(),cards,shortcuts,
             canAdd={liveTabCapacity().canOpenNormal},
             capture={id->windows[id]?.capturePreview()},
@@ -492,7 +492,14 @@ class BrowserService:Service() {
             "restore"->if(windows.isEmpty())restoreWindows()
             "resume"->{
                 if(windows.isEmpty())restoreWindows(BrowserState.resumeCandidates(this))
-                val target=intent.getStringExtra("id")?.takeIf{windows.containsKey(it)}?:recent().firstOrNull()?.id
+                val requested=intent.getStringExtra("id")
+                if(requested!=null&&!windows.containsKey(requested)){
+                    BrowserState.pending(requested)?.let{saved->
+                        if(saved.mode!=Mode.MINI){saved.restoreMode=saved.mode;saved.mode=Mode.MINI}
+                        add(saved,restoring=true)
+                    }
+                }
+                val target=requested?.takeIf{windows.containsKey(it)}?:recent().firstOrNull()?.id
                 target?.let{selectWindow(it)}
             }
             "expand"->intent.getStringExtra("id")?.let(::selectWindow)
@@ -529,27 +536,36 @@ class BrowserService:Service() {
         if(existing!=null)selectWindow(existing.s.id)else add(Session(start=url))
     }
     private fun restoreWindows(restored:List<Session> = BrowserState.restore(this)){
-        val active=orderedSessions(restored).firstOrNull{it.mode!=Mode.MINI}?.id
+        val ordered=orderedSessions(restored)
+        val active=ordered.firstOrNull{it.mode!=Mode.MINI}?.id
+        BrowserState.rememberRestore(ordered)
         switching=true
-        try{restored.forEach{session->
+        try{ordered.sortedBy{if(it.id==active)0 else 1}.forEachIndexed{index,session->
             if(session.mode!=Mode.MINI&&session.id!=active){session.restoreMode=session.mode;session.mode=Mode.MINI}
-            add(session,restoring=true)
+            add(session,restoring=true,restoreDelayMs=(index*300L).coerceAtMost(1800L))
         }}finally{switching=false;refreshDock();BrowserState.store(this)}
     }
     private fun liveTabCapacity()=localTabCapacity(windows.values.map{it.s})
-    private fun add(s:Session,load:Boolean=true,restoring:Boolean=false):BrowserWindow? {
+    private fun add(s:Session,load:Boolean=true,restoring:Boolean=false,restoreDelayMs:Long=0L):BrowserWindow? {
         // Restoring preserves existing saved tabs; only fresh allocations
         // are limited. Agents are checked separately in driveTeam.
         if(!restoring&&!liveTabCapacity().canOpenNormal){Toast.makeText(this,tr("Normal pencere sınırı: $MAX_LIVE_SESSIONS. Ajanlar ayrı sayılır.","Normal window limit: $MAX_LIVE_SESSIONS. Agents count separately."),Toast.LENGTH_SHORT).show();return null}
         AppearanceSettings.value.applyTo(s)
-        val w=BrowserWindow(s);windows[s.id]=w;BrowserState.sessions.add(s)
+        val w=try{BrowserWindow(s)}catch(e:Exception){
+            // Saved records stay in the restore queue. A constructor failure
+            // must not crash the service or replace the saved workspace.
+            BrowserState.store(this);Toast.makeText(this,tr("Pencere açılamadı; kayıt korundu","Could not open window; saved record retained"),Toast.LENGTH_SHORT).show()
+            return null
+        }
+        windows[s.id]=w;BrowserState.sessions.add(s)
         return try{
-            w.attach(load)
+            w.attach(load,restoreDelayMs)
+            BrowserState.restored(s.id)
             downloadBar?.raise()
             if(!restoring)selectWindow(s.id)
             BrowserState.store(this);notifyForeground();refreshDock();w
         }catch(e:Exception){
-            windows.remove(s.id);BrowserState.sessions.remove(s);w.dispose();refreshDock();Toast.makeText(this,tr("Pencere açılamadı","Could not open window"),Toast.LENGTH_SHORT).show();null}
+            windows.remove(s.id);BrowserState.sessions.remove(s);runCatching{w.dispose()};BrowserState.store(this);refreshDock();Toast.makeText(this,tr("Pencere açılamadı","Could not open window"),Toast.LENGTH_SHORT).show();null}
     }
     private fun remove(w:BrowserWindow){
         BrowserState.sessions.filter{it.agentParent==w.s.id}.forEach{it.agentParent="";it.agentAlias="";it.agentRole=""}
@@ -949,8 +965,15 @@ class BrowserService:Service() {
                     }else if(releaseUncertainOnFreshTurn(attempt,url,reply.userMessageId,fresh||orchFresh))releaseAttempt("fresh_user_turn")
                 }
                 // Smart Loop is independent. Only the existing loop envelope is canonicalized.
-                val run=SmartLoops.visibleRun(s)?.takeIf{it.agentKey==grantKey&&!it.obsolete(SystemClock.elapsedRealtime())&&it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)}
-                val wakeProof=loopTeamWakeProof(run,SystemClock.elapsedRealtime(),grantKey,reply,o.optInt("wakeStep",-1))
+                val now=SystemClock.elapsedRealtime()
+                val originalRun=SmartLoops.visibleRun(s)?.takeIf{it.agentKey==grantKey&&!it.obsolete(now)&&it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)}
+                val wakeStep=o.optInt("wakeStep",-1)
+                val run=originalRun?.let{original->
+                    rebaseWakeDocument(original,liveSendReceipt,o.optString("nativeReceiptId"),epoch,now,reply,wakeStep).also{
+                        if(it!=original)SmartLoops.runs[s.id]=it
+                    }
+                }
+                val wakeProof=loopTeamWakeProof(run,now,grantKey,reply,wakeStep)
                 completedReplyWakeProof=wakeProof
                 if(wakeProof)agentSendFailed=false
                 val batch=if(!reply.truncated&&o.optBoolean("relaySafe"))RelayProtocol.parse(reply.text,false)?.takeIf{it.commands.isEmpty()} else null
@@ -1017,7 +1040,7 @@ class BrowserService:Service() {
             val tracked=outboxId!=null||loopWakeStep>0
             val receiptId=if(tracked){if(outboxId!=null)token else java.util.UUID.randomUUID().toString()}else ""
             liveSendReceipt=if(tracked)LiveSendReceipt(receiptId,url,message,agentCommandKey(),loopWakeStep,
-                orchestratorFor(s)?.generation.orEmpty()) else null
+                orchestratorFor(s)?.generation.orEmpty(),documentEpoch=epoch) else null
             fun receiptRoute()=tracked&&liveSendReceipt?.let{it.id==receiptId&&it.accepts(v.url.orEmpty())}==true
             fun current()=attached&&v===web&&((pageEpoch==epoch&&
                 (v.url==url||(revision==null&&clicked&&NativeChatInput.destination(url,v.url.orEmpty()))))||
@@ -1586,7 +1609,12 @@ class BrowserService:Service() {
                 if(Build.VERSION.SDK_INT>=30)setFitInsetsTypes(0)
             }
         private val windowBackground=GradientDrawable().apply{setColor(0xFF10121A.toInt());cornerRadius=dp(18).toFloat();setStroke(dp(1),0xFF7062A0.toInt())}
-        fun attach(load:Boolean){
+        private var deferredRestoreLoad:Runnable?=null
+        private fun cancelDeferredRestoreLoad(){
+            deferredRestoreLoad?.let{root.removeCallbacks(it)}
+            deferredRestoreLoad=null
+        }
+        fun attach(load:Boolean,restoreDelayMs:Long=0L){
             root.setViewTreeLifecycleOwner(owner);root.setViewTreeViewModelStoreOwner(owner);root.setViewTreeSavedStateRegistryOwner(owner)
             root.clipChildren=true;root.clipToOutline=true
             root.background=windowBackground
@@ -1610,7 +1638,20 @@ class BrowserService:Service() {
             root.viewTreeObserver.addOnGlobalLayoutListener{scheduleIme()}
             if(s.mode!=Mode.MINI)focus(this)
             layout();root.requestApplyInsets()
-            if(load)web.loadUrl(normalizeUrl(s.url))
+            if(load){
+                if(restoreDelayMs<=0L)web.loadUrl(normalizeUrl(s.url))
+                else {
+                    val expected=s.url;val v=web
+                    val task=Runnable{
+                        cancelDeferredRestoreLoad()
+                        if(attached&&v===web&&s.url==expected&&v.url.orEmpty() in setOf("","about:blank")){
+                            v.loadUrl(normalizeUrl(expected))
+                            root.removeCallbacks(phasePoll);root.postDelayed(phasePoll,800)
+                        }
+                    }
+                    deferredRestoreLoad=task;root.postDelayed(task,restoreDelayMs)
+                }
+            }
             root.postDelayed(phasePoll,800)
         }
         fun applyAppearance(){
@@ -1626,6 +1667,7 @@ class BrowserService:Service() {
             layout()
         }
         fun activate(requestFocus:Boolean=true){
+            deferredRestoreLoad?.run()
             showManager(false)
             if(s.mode==Mode.MINI)change(wasMode,requestFocus)else if(requestFocus)focus(this)
             if(requestFocus&&chatVisible())acknowledgeDock()
@@ -1900,7 +1942,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();SmartLoops.interrupt(s.id);resetDockRead();pageEpoch++;lastPromptConfig="";if(liveSendReceipt?.accepts(url.orEmpty())!=true){liveSendReceipt=null;quickSending=false};resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;cancelDeferredRestoreLoad();resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();if(!preserveWakeDocument(SmartLoops.visibleRun(s),liveSendReceipt,url.orEmpty(),SystemClock.elapsedRealtime()))SmartLoops.interrupt(s.id);resetDockRead();pageEpoch++;lastPromptConfig="";if(liveSendReceipt?.accepts(url.orEmpty())!=true){liveSendReceipt=null;quickSending=false};resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         if(s.url!=url)resetDockRead()
@@ -2268,7 +2310,7 @@ class BrowserService:Service() {
                 if(varied)bitmap.asImageBitmap()else {bitmap.recycle();null}
             }.getOrNull()
         }
-        fun dispose(){SmartLoops.interrupt(s.id);resetHistoryClock();contextPasteId="";root.removeCallbacks(miniLongPress);closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
+        fun dispose(){cancelDeferredRestoreLoad();SmartLoops.interrupt(s.id);resetHistoryClock();contextPasteId="";root.removeCallbacks(miniLongPress);closeContextMenus();cancelFilePicker();cancelMediaRequest();root.removeCallbacks(phasePoll);root.removeCallbacks(imeSample);root.removeCallbacks(imeCommit);root.removeCallbacks(miniFrame);downloads.close();if(attached)runCatching{wm.removeViewImmediate(root)};attached=false
             chrome.disposeComposition();bubble.disposeComposition();manager.disposeComposition();pageViewport.removeView(web);web.destroy();releaseUploadFiles();clearCaptureTypes(s.id);owner.dispose()}
         @Composable private fun SiteMark(session:Session,modifier:Modifier){
             val icon=session.siteIcon

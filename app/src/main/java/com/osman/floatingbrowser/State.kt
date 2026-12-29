@@ -201,6 +201,13 @@ data class DockGeometry(val main:Int,val width:Int,val height:Int,val icons:List
 }
 object BrowserState {
     val sessions = mutableStateListOf<Session>()
+    // Keep not-yet-restored and failed saved sessions in the existing workspace
+    // payload, never in the live window list. A partial restore cannot erase them.
+    private val pendingRestore=linkedMapOf<String,Session>()
+    internal fun rememberRestore(items:List<Session>){items.forEach{if(sessions.none{s->s.id==it.id})pendingRestore[it.id]=it}}
+    internal fun restored(id:String){pendingRestore.remove(id)}
+    internal fun pending(id:String?)=pendingRestore[id]
+    internal fun persistedSessions()=(sessions.toList()+pendingRestore.values).distinctBy{it.id}
     var dockPosition=Position(1f,.35f)
     fun loadDock(c:Context){
         val p=c.getSharedPreferences("sessions",0)
@@ -217,16 +224,20 @@ object BrowserState {
         return a.toString()
     }
     fun store(c: Context) {
-        c.getSharedPreferences("sessions",0).edit().putString("items",encode(sessions.toList())).putFloat("dockX",dockPosition.x).putFloat("dockY",dockPosition.y).apply()
+        c.getSharedPreferences("sessions",0).edit().putString("items",encode(persistedSessions())).putFloat("dockX",dockPosition.x).putFloat("dockY",dockPosition.y).apply()
     }
     fun saveWorkspace(c:Context){
-        if(sessions.isNotEmpty())c.getSharedPreferences("sessions",0).edit().putString("savedWorkspace",encode(sessions.toList())).apply()
+        val items=persistedSessions()
+        if(items.isNotEmpty())c.getSharedPreferences("sessions",0).edit().putString("savedWorkspace",encode(items)).apply()
     }
     /** Explicit close: persist resume snapshot and clear live state atomically before disposal. */
     internal fun saveAndClearWorkspace(c:Context):Boolean{
         val edit=c.getSharedPreferences("sessions",0).edit()
-        if(sessions.isNotEmpty())edit.putString("savedWorkspace",encode(sessions.toList()))
-        return edit.putString("items","[]").putFloat("dockX",dockPosition.x).putFloat("dockY",dockPosition.y).commit()
+        val items=persistedSessions()
+        if(items.isNotEmpty())edit.putString("savedWorkspace",encode(items))
+        val saved=edit.putString("items","[]").putFloat("dockX",dockPosition.x).putFloat("dockY",dockPosition.y).commit()
+        if(saved)pendingRestore.clear()
+        return saved
     }
     fun restore(c:Context):List<Session> = decode(c.getSharedPreferences("sessions",0).getString("items","[]"))
     fun resumeCandidates(c:Context):List<Session> = orderedSessions(restore(c).ifEmpty{

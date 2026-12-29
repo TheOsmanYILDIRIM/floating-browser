@@ -7,7 +7,7 @@ internal enum class OutboxState { PENDING, SENT, CONFIRMED, UNCERTAIN, DROPPED }
  * The destination is pinned once; no private text is persisted or sent to chat. */
 internal data class LiveSendReceipt(
     val id:String,val route:String,val text:String,val key:String,val step:Int,val generation:String,
-    val before:String="",val armed:Boolean=false,val bound:String=""
+    val before:String="",val armed:Boolean=false,val bound:String="",val documentEpoch:Long=-1L
 ){
     fun accepts(url:String)=if(bound.isNotBlank())bound==url else NativeChatInput.destination(route,url)
     fun bind(url:String):LiveSendReceipt?=takeIf{accepts(url)}?.let{

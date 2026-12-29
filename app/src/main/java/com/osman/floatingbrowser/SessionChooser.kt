@@ -107,7 +107,8 @@ internal class SessionChooser(
     }
     private var attached=false
     private var closed=false
-    private var previewsLoaded=!startShortcuts
+    private var previewsLoaded=false
+    private var previewTask:Runnable?=null
     private val lp=WindowManager.LayoutParams(bounds.width().coerceAtLeast(1),bounds.height().coerceAtLeast(1),
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
@@ -120,11 +121,12 @@ internal class SessionChooser(
         root.setViewTreeLifecycleOwner(owner);root.setViewTreeViewModelStoreOwner(owner);root.setViewTreeSavedStateRegistryOwner(owner)
         root.addView(view,FrameLayout.LayoutParams(-1,-1))
         view.setContent{FloatTheme{Content()}}
-        return runCatching{wm.addView(root,lp);attached=true;true}.getOrDefault(false)
+        return runCatching{wm.addView(root,lp);attached=true;if(!startShortcuts)loadPreviews();true}.getOrDefault(false)
     }
     fun close(){
         if(closed)return
         closed=true
+        previewTask?.let{root.removeCallbacks(it)};previewTask=null
          if(attached)runCatching{wm.removeViewImmediate(root)}
         attached=false;view.disposeComposition();cards.clear();owner.close()
     }
@@ -132,7 +134,20 @@ internal class SessionChooser(
     private fun loadPreviews(){
         if(previewsLoaded)return
         previewsLoaded=true
-        for(i in cards.indices){val card=cards[i];cards[i]=card.copy(preview=capture(card.session.id))}
+        val ids=cards.map{it.session.id}
+        var next=0
+        val task=object:Runnable{
+            override fun run(){
+                if(closed||!attached||next>=ids.size){previewTask=null;return}
+                val id=ids[next++]
+                val i=cards.indexOfFirst{it.session.id==id}
+                if(i>=0)cards[i]=cards[i].copy(preview=capture(id))
+                // At most one UI-thread draw per frame. Never draw a WebView
+                // from a worker thread or touch it after the chooser closes.
+                if(next<ids.size)root.postOnAnimation(this)else previewTask=null
+            }
+        }
+        previewTask=task;root.postOnAnimation(task)
     }
     @Composable private fun Content(){
         var shortcuts by remember{mutableStateOf(startShortcuts)}

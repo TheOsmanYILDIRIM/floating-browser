@@ -51,6 +51,28 @@ class SmartLoopTest{
         assertEquals(2,finished.run.count)
         assertFalse(loopDecision(finished.run,60000,Phase.READY,endReply).send)
     }
+    @Test fun exactSameRouteWakeCanRebaseNewDocumentWithoutReplayingOldTurn(){
+        val key="0123456789abcdef0123456789abcdef"
+        val loop=run().copy(agentKey=key,count=2,seen=8,sent=8,agentUserId="previous",note="Send confirmed")
+        val receipt=LiveSendReceipt("attempt",url,"natural wake",key,2,"generation",before="previous",armed=true,documentEpoch=1)
+        val reply=CompletedReply(url,1,"natural command",false,userMessageId="new")
+        assertTrue(preserveWakeDocument(loop,receipt,url,1))
+        assertFalse(preserveWakeDocument(loop,receipt,url+"2",1))
+        assertFalse(preserveWakeDocument(loop.copy(note="Agent wake scheduled",agentWaiting=true),receipt,url,1))
+        assertFalse(preserveWakeDocument(loop.copy(status=LoopStatus.PAUSED,note="Paused by user"),receipt,url,1))
+        assertFalse(preserveWakeDocument(loop.copy(status=LoopStatus.PAUSED,note="Approval required"),receipt,url,1))
+        val rebased=rebaseWakeDocument(loop,receipt,"attempt",2,1,reply,2)
+        assertEquals(-1,rebased.sent);assertEquals(-1,rebased.seen)
+        assertEquals(loop.count,rebased.count);assertEquals(loop.deadline,rebased.deadline)
+        assertTrue(loopTeamWakeProof(rebased,1,key,reply,2))
+        assertEquals(loop,rebaseWakeDocument(loop,receipt,"different",2,1,reply,2))
+        assertEquals(loop,rebaseWakeDocument(loop,receipt,"attempt",1,1,reply,2))
+        assertEquals(loop,rebaseWakeDocument(loop,receipt,"attempt",2,1,reply.copy(userMessageId="previous"),2))
+        assertEquals(loop,rebaseWakeDocument(loop,receipt,"attempt",2,1,reply,1))
+        val pending=loop.copy(count=1,pending=true,note="Sending")
+        assertTrue(preserveWakeDocument(pending,receipt,url,1))
+        assertEquals(pending,rebaseWakeDocument(pending,receipt,"attempt",2,1,reply,2))
+    }
     @Test fun onlyCurrentConfirmedLoopWakeCanGrantExistingTeamCommand(){
         val key="0123456789abcdef0123456789abcdef"
         val loop=run().copy(agentKey=key,count=2,sent=4,agentUserId="previous")

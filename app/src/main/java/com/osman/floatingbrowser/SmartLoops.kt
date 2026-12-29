@@ -94,6 +94,22 @@ internal fun loopTeamWakeProof(run:LoopRun?,now:Long,key:String,reply:CompletedR
         reply.userMessageId.isNotBlank()&&reply.userMessageId!=run.agentUserId&&!reply.truncated&&
         (run.status==LoopStatus.RUNNING||run.protocolPaused()||run.sendPaused())
 
+/** Same-conversation document replacement is read-only recovery of an
+ * already armed wake, not permission to restart a loop or repeat a click. */
+internal fun preserveWakeDocument(run:LoopRun?,receipt:LiveSendReceipt?,url:String,now:Long):Boolean{
+    if(run==null||receipt==null||!receipt.armed||receipt.step<=0||receipt.route!=url||
+        run.url!=url||receipt.key!=run.agentKey||run.agentKey.isBlank()||now>=run.deadline)return false
+    return if(run.pending)run.status==LoopStatus.RUNNING&&receipt.step==run.count+1
+    else receipt.step==run.count&&(run.sendPaused()||run.status==LoopStatus.RUNNING&&run.note=="Send confirmed")
+}
+internal fun rebaseWakeDocument(run:LoopRun,receipt:LiveSendReceipt?,receiptId:String,epoch:Long,now:Long,reply:CompletedReply,step:Int):LoopRun{
+    if(receipt==null||receipt.documentEpoch<0||receipt.documentEpoch==epoch||receipt.id!=receiptId||
+        !preserveWakeDocument(run,receipt,reply.url,now)||run.pending||receipt.before==reply.userMessageId||
+        step!=receipt.step||reply.revision>maxOf(run.seen,run.sent))return run
+    val candidate=run.copy(seen=-1,sent=-1)
+    return if(loopTeamWakeProof(candidate,now,receipt.key,reply,step))candidate else run
+}
+
 internal fun LoopRun.awaitingAgentCommand()=agentKey.isNotEmpty()&&status==LoopStatus.RUNNING&&note in setOf("Agent waiting for setup","Agent waiting for user reply")
 
 /** UI only: fraction of the current verified wait, not of the whole task. */
