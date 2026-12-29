@@ -360,20 +360,17 @@ class BrowserService:Service() {
     private fun closeSessionChooser(){
         val old=sessionChooser;sessionChooser=null;old?.close()
     }
-    private fun showSessionChooser(shortcuts:Boolean,recoveryTab:String?=null){
+    private fun showSessionChooser(shortcuts:Boolean){
         if(shuttingDown||Picker.active||MediaPermissionFlow.current!=null||windows.isEmpty()||windows.values.any{it.s.mode!=Mode.MINI})return
         closeSessionChooser();closeReplyPopup()
         val cards=dockSessions().mapNotNull{session->windows[session.id]?.let{SessionCard(session,null)}}
-        val recovery=if(shortcuts)null else recoveryTab?.let{windows[it]?.manualRecoveryTicket()}
         val chooser=SessionChooser(overlayContext,wm,bounds(),cards,shortcuts,
             canAdd={liveTabCapacity().canOpenNormal},
             capture={id->windows[id]?.capturePreview()},
             onDismiss={closeSessionChooser()},
             onSelect={id->closeSessionChooser();selectWindow(id)},
             onRemove={id->windows[id]?.let{remove(it)}},
-            onNew={url->closeSessionChooser();add(Session(start=url))},
-            recoverySlot=recovery?.slot,
-            onRecover=recovery?.let{ticket->{closeSessionChooser();windows[ticket.tab]?.recoverStarted(ticket)}})
+            onNew={url->closeSessionChooser();add(Session(start=url))})
         sessionChooser=chooser
         if(!chooser.show())closeSessionChooser() else downloadBar?.raise()
     }
@@ -1557,7 +1554,7 @@ class BrowserService:Service() {
         private val miniLongPress=Runnable {
             if(miniActive&&!miniMoved&&attached&&s.mode==Mode.MINI&&dockShown&&!Picker.active&&MediaPermissionFlow.current==null){
                 miniLongPressed=true;pendingDockId=null
-                root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);showSessionChooser(false,tapSessionId)
+                root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);showSessionChooser(false)
             }
         }
         private var miniPointer=-1
@@ -2694,9 +2691,7 @@ class BrowserService:Service() {
                             children.forEach{child->
                                 val w=group?.stage?.worker(child.id)
                                 val stage=if(w==null)AgentVisualStage.STOPPED else windows[child.id]?.visualAgentStage(group,w)?:agentWorkVisual(w.state)
-                                TextButton(onClick={selectWindow(child.id)},contentPadding=PaddingValues(horizontal=5.dp)){
-                                    AgentStripLabel((if(child.id==s.id)"● " else "")+child.agentAlias,stage)
-                                }
+                                RecoverableAgentTab(child,stage)
                             }
                             group?.stage?.workers?.filter{it.tab.isEmpty()&&!it.state.terminal()}?.forEach{w->
                                 Box(Modifier.padding(horizontal=5.dp)){AgentStripLabel(w.assignment.slot,agentWorkVisual(w.state))}
@@ -2850,6 +2845,34 @@ class BrowserService:Service() {
                         }
                         }
                     }
+                }
+            }
+        }
+        @OptIn(ExperimentalFoundationApi::class)
+        @Composable private fun RecoverableAgentTab(child:Session,stage:AgentVisualStage){
+            var recovery by remember(child.id){mutableStateOf<ManualOrchestratorRecovery?>(null)}
+            val label=(if(child.id==s.id)"● " else "")+child.agentAlias
+            Box{
+                Box(Modifier.defaultMinSize(minWidth=58.dp,minHeight=48.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .combinedClickable(onClick={selectWindow(child.id)},onLongClick={
+                        val ticket=windows[child.id]?.manualRecoveryTicket()
+                        if(ticket!=null)recovery=ticket
+                        else Toast.makeText(this@BrowserService,tr("Bu sekmede kurtarılabilir görev yok.","No recoverable task in this tab."),Toast.LENGTH_SHORT).show()
+                    },onLongClickLabel=tr("Gönderim kurtarma","Send recovery"))
+                    .padding(horizontal=5.dp),contentAlignment=Alignment.Center){
+                    AgentStripLabel(label,stage)
+                }
+                val ticket=recovery
+                DropdownMenu(expanded=ticket!=null,onDismissRequest={recovery=null}){
+                    Text(child.agentAlias+" · "+tr("Gönderim kurtarma","Send recovery"),modifier=Modifier.padding(horizontal=12.dp,vertical=6.dp),fontSize=13.sp,fontWeight=FontWeight.SemiBold)
+                    Text(tr("Doğru görevin ulaştığını gördüysen onayla. Tekrar gönderilmez; tamamlandı sayılmaz.","Confirm only if the correct task arrived. No resend; not marked done."),
+                        modifier=Modifier.widthIn(max=250.dp).padding(horizontal=12.dp,vertical=6.dp),fontSize=12.sp,color=Muted)
+                    DropdownMenuItem(text={Text(tr("Görev mesajı ulaştı","Assignment received"))},onClick={
+                        recovery=null
+                        ticket?.let{windows[it.tab]?.recoverStarted(it)}
+                    })
+                    DropdownMenuItem(text={Text(tr("İptal","Cancel"))},onClick={recovery=null})
                 }
             }
         }

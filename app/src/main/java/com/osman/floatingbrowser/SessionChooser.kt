@@ -94,8 +94,7 @@ internal class SessionChooser(
     private val context:Context,private val wm:WindowManager,bounds:Rect,initial:List<SessionCard>,
     private val startShortcuts:Boolean,private val canAdd:()->Boolean,
     private val capture:(String)->ImageBitmap?,private val onDismiss:()->Unit,
-    private val onSelect:(String)->Unit,private val onRemove:(String)->Unit,private val onNew:(String)->Unit,
-    private val recoverySlot:String?=null,private val onRecover:(()->Unit)?=null
+    private val onSelect:(String)->Unit,private val onRemove:(String)->Unit,private val onNew:(String)->Unit
 ){
     private val owner=ChooserOwner()
     private val cards=mutableStateListOf<SessionCard>().apply{addAll(initial)}
@@ -233,17 +232,6 @@ internal class SessionChooser(
                             }
                         }
                     }else{
-                        if(recoverySlot!=null&&onRecover!=null){
-                            Surface(color=Ink,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
-                                Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                                    Text(recoverySlot+" · "+tr("Gönderim kurtarma","Send recovery"),fontSize=14.sp,fontWeight=FontWeight.SemiBold)
-                                    Text(tr("Doğru görev mesajının bu sohbete ulaştığını gördüysen onayla. Mesaj tekrar gönderilmez; görev tamamlanmış sayılmaz.","Confirm only if you saw the correct assignment arrive in this chat. No resend; the task is not marked done."),fontSize=12.sp,color=Muted)
-                                    Button(onClick=onRecover,modifier=Modifier.fillMaxWidth()){
-                                        Text(tr("Görev mesajı ulaştı","Assignment received"))
-                                    }
-                                }
-                            }
-                        }
                         cards.chunked(2).forEach{row->
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                                 row.forEach{card->SessionTile(card,Modifier.weight(1f),card.session.id==cards.firstOrNull()?.session?.id)}
