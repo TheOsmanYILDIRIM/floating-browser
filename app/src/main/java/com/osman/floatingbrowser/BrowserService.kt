@@ -309,9 +309,9 @@ class BrowserService:Service() {
     private fun orchestratorRecoveryMessage(session:Session):String?{
         val context=orchestratorFor(session)?:return null
         val stage=context.stage?:return null
-        if(session.id==orchestratorRoot(session))return stage.message().takeIf{stage.delivered()&&stage.notice!=OutboxState.CONFIRMED}
+        if(session.id==orchestratorRoot(session))return stage.message().takeIf{stage.delivered()&&stage.notice in setOf(OutboxState.DROPPED,OutboxState.UNCERTAIN)}
         val w=stage.worker(session.id)?:return null
-        return OrchestratorProtocol.assignmentMessage(w.assignment).takeIf{w.state in setOf(AgentWork.BLOCKED,AgentWork.OPENING)}
+        return OrchestratorProtocol.assignmentMessage(w.assignment).takeIf{w.state==AgentWork.BLOCKED}
     }
     private val contextTransfer=ChatContextTransfer()
     private val contextHandler=Handler(Looper.getMainLooper())
@@ -1014,7 +1014,9 @@ class BrowserService:Service() {
                     }
                 }
             }
-            val prepare=if(revision==null)
+            val prepare=if(outboxId!=null)
+                "typeof window.__floatingOrchestratorPrepare==='function'?window.__floatingOrchestratorPrepare("+JSONObject.quote(url)+","+JSONObject.quote(message)+","+arg+"):'STALE'"
+            else if(revision==null)
                 "typeof window.__floatingNativePrepare==='function'?window.__floatingNativePrepare("+JSONObject.quote(url)+","+JSONObject.quote(message)+","+arg+"):'STALE'"
             else "typeof window.__floatingQuickPrepare==='function'?window.__floatingQuickPrepare("+JSONObject.quote(url)+","+revision+","+JSONObject.quote(message)+"):'STALE'"
             // Bounded even if the renderer stops returning evaluateJavascript callbacks.
