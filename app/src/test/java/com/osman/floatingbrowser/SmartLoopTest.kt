@@ -112,7 +112,8 @@ class SmartLoopTest{
         assertNull(AgentLoopProtocol.parse(cmd+"\n"+cmd,k,0))
         assertNull(AgentLoopProtocol.parse(cmd.replace("45]","1]"),k,0))
         assertNull(AgentLoopProtocol.parse(cmd.replace("45]","3601]"),k,0))
-        assertTrue(AgentLoopProtocol.compactSetupPrompt(k,3,120000).contains("3 uyanma / 2 dk"))
+        assertTrue(AgentLoopProtocol.compactSetupPrompt(k,3,120000).contains("2 dk"))
+        assertTrue(AgentLoopProtocol.compactSetupPrompt(k,3,120000).contains("Gönderim adedi sınırlı değil"))
         assertTrue(AgentLoopProtocol.wakeMessage(k,2).startsWith("Önceki görevi kontrol et. "))
         assertEquals(AgentLoopProtocol.wakeMessage(k,2),AgentLoopProtocol.wakeMessage("f".repeat(32),3))
         assertFalse(AgentLoopProtocol.wakeMessage(k,2).contains("[FB_"))
@@ -296,9 +297,38 @@ class SmartLoopTest{
         assertEquals(3,last.count)
         assertEquals(LoopStatus.RUNNING,last.status)
         val wake=reply(2,"[FB_AGENT:"+k+":3:WAKE:10]")
-        assertEquals(LoopStatus.STOPPED,loopDecision(last,2000,Phase.READY,wake).run.status)
+        assertEquals(LoopStatus.RUNNING,loopDecision(last,2000,Phase.READY,wake).run.status)
         assertEquals(LoopStatus.DONE,loopDecision(last,2000,Phase.READY,reply(2,"[FB_AGENT:"+k+":3:DONE]")).run.status)
         assertEquals(LoopStatus.STOPPED,loopDecision(last,120000,Phase.BUSY,null).run.status)
+    }
+    @Test fun aiWakeCountIsNotABudgetAndExpiryExtendsWithoutReplaying(){
+        val key="0123456789abcdef0123456789abcdef"
+        val initial=run().copy(agentKey=key,count=1001,seen=1,sent=1,deadline=120000,agentUserId="old")
+        val answer=reply(2,"[FB_AGENT:"+key+":1001:WAKE:10]").copy(userMessageId="new")
+        val planned=loopDecision(initial,1000,Phase.READY,answer).run
+        assertEquals(LoopStatus.RUNNING,planned.status)
+        assertEquals(1001,planned.count)
+        val expired=loopDecision(planned,120000,Phase.READY,answer).run
+        assertEquals(LoopStatus.STOPPED,expired.status);assertEquals("Time limit",expired.note)
+        val renewed=extendAgentTime(expired,expired.url,121000)!!
+        assertEquals(121000L+AI_LOOP_DURATION_MS,renewed.deadline)
+        assertEquals(initial.count,renewed.count);assertEquals(initial.agentKey,renewed.agentKey)
+        assertEquals(planned.seen,renewed.seen);assertEquals(initial.sent,renewed.sent)
+        assertFalse(loopDecision(renewed,121000,Phase.READY,answer).send)
+        assertTrue(loopDecision(renewed,131000,Phase.READY,answer).send)
+        assertNull(extendAgentTime(expired,expired.url+"other",121000))
+        assertNull(extendAgentTime(expired.copy(note="Stopped by user",timeResumeStatus=null),expired.url,121000))
+        assertNull(extendAgentTime(expired.copy(status=LoopStatus.DONE),expired.url,121000))
+        assertNull(extendAgentTime(expired.copy(pending=true),expired.url,121000))
+        val approval=expireAgentTime(planned.copy(status=LoopStatus.PAUSED,note="Approval required"))
+        val extended=extendAgentTime(approval,approval.url,121000)!!
+        assertEquals(LoopStatus.PAUSED,extended.status);assertEquals("Approval required",extended.note)
+        assertFalse(loopDecision(extended,131000,Phase.ACTION,answer).send)
+        val uncertain=loopSent(initial.copy(pending=true),120000,"uncertain")
+        val recovered=extendAgentTime(uncertain,uncertain.url,121000)!!
+        assertEquals(1002,recovered.count);assertTrue(recovered.sendPaused())
+        assertFalse(loopDecision(recovered,131000,Phase.READY,answer).send)
+        assertNull(extendAgentTime(run(),run().url,121000))
     }
     @Test fun haloTracksEachActualWakeInterval(){
         val k="0123456789abcdef0123456789abcdef"

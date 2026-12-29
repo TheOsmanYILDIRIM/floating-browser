@@ -131,7 +131,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
         Row(Modifier.padding(horizontal=10.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
             Text(if(run.status==LoopStatus.PAUSED)"Ⅱ" else "▶",color=Accent,fontSize=12.sp)
             Spacer(Modifier.width(6.dp))
-            Text(run.count.toString()+"/"+run.spec.maxRuns+" · "+timing(run,phase,now),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurface,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+            Text(loopCountLabel(run)+" · "+timing(run,phase,now),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurface,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
             Text("Smart Loop ›",color=Accent,fontSize=11.sp)
         }
     }
@@ -184,8 +184,17 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     Surface(color=Panel,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
         Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
             Text(run.spec.name,fontWeight=FontWeight.SemiBold)
-            Text(loopGlyph(run.status)+" "+runStatus(run)+" · "+run.count+"/"+run.spec.maxRuns+" · "+timing(run,session?.phase?:Phase.UNKNOWN,clock),fontSize=12.sp,color=loopColor(run.status))
+            Text(loopGlyph(run.status)+" "+runStatus(run)+" · "+loopCountLabel(run)+" · "+timing(run,session?.phase?:Phase.UNKNOWN,clock),fontSize=12.sp,color=loopColor(run.status))
             if(run.note.isNotBlank())Text(runNote(run.note),fontSize=12.sp,color=Muted)
+            if(run.agentKey.isNotBlank()){
+                val remainingMinutes=((run.deadline-clock).coerceAtLeast(0L)+59999L)/60000L
+                Text(tr("Kalan süre: ","Time left: ")+remainingMinutes+tr(" dk · adet sınırı yok"," min · no send limit"),fontSize=12.sp,color=Muted)
+                if(session!=null&&run.canExtendAgentTime(session.url)&&SmartLoops.agentEnabled)
+                    OutlinedButton(onClick={
+                        if(SmartLoops.extendTime(session,run.token))onNotice(tr("2 saat eklendi; mevcut görev ve sayaç korundu.","Added 2 hours; task and count preserved."))
+                        else onNotice(tr("Görev veya sohbet değişti.","Task or chat changed."))
+                    },modifier=Modifier.fillMaxWidth()){Text(tr("+2 saat uzat","+2 hours"))}
+            }
             if(run.waitingForUser())Text(tr("Gereken bilgiyi sohbette yanıtla. Otomatik devam algılanmazsa Sürdür’e dokun.","Answer in the chat. If automatic continuation is not detected, tap Resume."),fontSize=11.sp,color=Muted)
             Row(Modifier.horizontalScroll(rememberScrollState())){
                 if(run.status==LoopStatus.RUNNING)TextButton(onClick={SmartLoops.pause(id)}){Text(tr("Duraklat","Pause"))}
@@ -198,7 +207,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
                     }
                 }){Text(tr("Sürdür","Resume"))}
                 if(run.awaitingAgentCommand()&&session!=null)TextButton(onClick={SmartLoops.agentPrompt(session)?.let{copyLoop(context,it)}}){Text(tr("Promptu kopyala","Copy prompt"))}
-                if(run.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED))TextButton(onClick={SmartLoops.stop(id)}){Text(tr("Durdur","Stop"),color=Color(0xFFFFA0A7))}
+                if(run.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)||run.timeResumeStatus!=null)TextButton(onClick={SmartLoops.stop(id)}){Text(tr("Durdur","Stop"),color=Color(0xFFFFA0A7))}
             }
         }
     }

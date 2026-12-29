@@ -267,7 +267,7 @@ internal class SessionChooser(
                     Box(Modifier.size(7.dp).background(color,RoundedCornerShape(4.dp)))
                     Spacer(Modifier.width(5.dp))
                     Text(miniPhaseText(session.phase),color=color,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
-                    SmartLoops.visibleRun(session)?.let{task->Text(loopGlyph(task.status)+" "+task.count+"/"+task.spec.maxRuns,color=loopColor(task.status),fontSize=10.sp,modifier=Modifier.padding(end=4.dp).semantics{contentDescription="Smart Loop: "+runStatus(task)})}
+                    SmartLoops.visibleRun(session)?.let{task->Text(loopGlyph(task.status)+" "+loopCountLabel(task),color=loopColor(task.status),fontSize=10.sp,modifier=Modifier.padding(end=4.dp).semantics{contentDescription="Smart Loop: "+runStatus(task)})}
                     if(active)Text(tr("Son aktif","Last active"),fontSize=9.sp,color=Accent)
                 }
             }

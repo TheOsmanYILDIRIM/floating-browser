@@ -450,7 +450,7 @@ class BrowserService:Service() {
         selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.agentSettingChanged={windows.values.toList().forEach{it.refreshAgentSetting()}};SmartLoops.agentRunChanged={id->windows[id]?.syncPromptHook();persistAgentRuntime()};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this);restoreAgentRuntime()
+    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.agentSettingChanged={windows.values.toList().forEach{it.refreshAgentSetting()}};SmartLoops.agentRunChanged={id->windows[id]?.syncPromptHook();persistAgentRuntime()};SmartLoops.agentTimeExtended={id->windows[id]?.refreshExtendedLoop()};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this);restoreAgentRuntime()
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -588,7 +588,7 @@ class BrowserService:Service() {
         windows.values.toList().forEach{it.trimIdleResources()}
     }
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
-    override fun onDestroy(){persistAgentRuntime();shuttingDown=true;PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;SmartLoops.agentRunChanged=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){persistAgentRuntime();shuttingDown=true;PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;SmartLoops.agentRunChanged=null;SmartLoops.agentTimeExtended=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -964,6 +964,14 @@ class BrowserService:Service() {
         private var completedReplyFreshGrant=false
         private var completedReplyWakeProof=false
         private var verifiedRelayLoopText:String?=null
+        internal fun refreshExtendedLoop(){
+            if(!attached)return
+            // Expiry may have occurred while the final reply was being read.
+            // Re-read it with the restored run key and existing proof ledger.
+            clearCompletedReply()
+            syncPromptHook(true)
+            root.removeCallbacks(phasePoll);root.post(phasePoll)
+        }
         private fun clearCompletedReply(){
             replyReadTicket++;agentReplyReading=false;agentScanSettling=false
             completedReplyFreshGrant=false;completedReplyWakeProof=false;verifiedRelayLoopText=null;completedReply=null;readRevision=-1;readUrl=""
@@ -2759,11 +2767,11 @@ class BrowserService:Service() {
                         for(action in actions){
                             if(action==ChromeAction.MENU){
                                 Box(Modifier.weight(1f),contentAlignment=Alignment.Center){
-                                    ChromeButton(action,Modifier.fillMaxWidth(),active=managerOpen&&managerTab==4,badge=if(loop!=null&&ChromeAction.TASK !in actions)loop.count.toString()+"/"+loop.spec.maxRuns else null,statusColor=if(loop!=null&&ChromeAction.TASK !in actions)loopColor(loop.status) else null){
+                                    ChromeButton(action,Modifier.fillMaxWidth(),active=managerOpen&&managerTab==4,badge=if(loop!=null&&ChromeAction.TASK !in actions)loopCountLabel(loop) else null,statusColor=if(loop!=null&&ChromeAction.TASK !in actions)loopColor(loop.status) else null){
                                         menuSection=BrowserMenuSection.MAIN;showManager(true,4)
                                     }
                                 }
-                            }else ChromeButton(action,Modifier.weight(1f),active=action==ChromeAction.WRITE&&nativeDraft.text.isNotBlank(),badge=if(action==ChromeAction.TASK)loop?.let{it.count.toString()+"/"+it.spec.maxRuns} else null,statusColor=if(action==ChromeAction.TASK)loop?.let{loopColor(it.status)} else null,taskStatus=if(action==ChromeAction.TASK)loop?.status else null){
+                            }else ChromeButton(action,Modifier.weight(1f),active=action==ChromeAction.WRITE&&nativeDraft.text.isNotBlank(),badge=if(action==ChromeAction.TASK)loop?.let{loopCountLabel(it)} else null,statusColor=if(action==ChromeAction.TASK)loop?.let{loopColor(it.status)} else null,taskStatus=if(action==ChromeAction.TASK)loop?.status else null){
                                 when(action){
                                     ChromeAction.WRITE->{editing=false;openNativeComposer()}
                                     ChromeAction.TASK->showManager(true,3)
@@ -2832,7 +2840,7 @@ class BrowserService:Service() {
                                             },detail="Sohbeti kontrol et; otomatik tekrar yok")
                                         }
                                         MenuRow("Smart Loop",onClick={showManager(true,3)},color=loop?.let{loopColor(it.status)}?:Accent,
-                                            detail=loop?.let{loopGlyph(it.status)+" "+runStatus(it)+" "+it.count+"/"+it.spec.maxRuns},arrow=true)
+                                            detail=loop?.let{loopGlyph(it.status)+" "+runStatus(it)+" "+loopCountLabel(it)},arrow=true)
                                         MenuRow(tr("Sohbet araçları","Chat tools"),onClick={menuSection=BrowserMenuSection.CHAT},arrow=true)
                                     }
                                     MenuTiles(tr("+ Yeni sekme","+ New tab"),{close();change(Mode.MINI);showSessionChooser(true)},tr("Yenile","Refresh"),{
@@ -2998,7 +3006,7 @@ class BrowserService:Service() {
                                         Column(Modifier.weight(1f).clickable{selectWindow(session.id)}.padding(8.dp)){
                                             Text(miniTitle(session.title),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=13.sp)
                                             Text(ui(session.phase.label),color=phaseColor(session.phase),fontSize=11.sp)
-                                            SmartLoops.visibleRun(session)?.let{task->Text(loopGlyph(task.status)+" Smart Loop · "+runStatus(task)+" "+task.count+"/"+task.spec.maxRuns,color=loopColor(task.status),fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)}
+                                            SmartLoops.visibleRun(session)?.let{task->Text(loopGlyph(task.status)+" Smart Loop · "+runStatus(task)+" "+loopCountLabel(task),color=loopColor(task.status),fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)}
                                         }
                                         if(session.id==s.id)Text(tr("Bu","This"),fontSize=10.sp,color=Accent)
                                         TextButton(onClick={windows[session.id]?.let{remove(it)}}){Text("×")}

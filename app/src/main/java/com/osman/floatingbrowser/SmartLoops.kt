@@ -77,7 +77,31 @@ internal fun dockLoopVisible(status:LoopStatus,token:String,seen:String)=
 internal data class LoopRun(val token:String,val spec:LoopSpec,val url:String,val deadline:Long,val due:Long,
     val status:LoopStatus=LoopStatus.RUNNING,val count:Int=0,val seen:Int=-1,val sent:Int=-1,
     val pending:Boolean=false,val note:String="",val agentKey:String="",val agentWaiting:Boolean=false,val waitStarted:Long?=null,
-    val agentUserId:String="",val agentUserAnswered:Boolean=false)
+    val agentUserId:String="",val agentUserAnswered:Boolean=false,
+    val timeResumeStatus:LoopStatus?=null,val timeResumeNote:String="")
+
+internal const val AI_LOOP_DURATION_MS=2L*60*60*1000
+// The count remains a monotonic receipt step, not an authorization budget.
+internal fun loopCountLabel(run:LoopRun)=if(run.agentKey.isNotBlank())run.count.toString() else run.count.toString()+"/"+run.spec.maxRuns
+internal fun expireAgentTime(run:LoopRun):LoopRun=
+    if(run.agentKey.isBlank()||run.status !in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED))run
+    else run.copy(status=LoopStatus.STOPPED,note="Time limit",timeResumeStatus=run.status,timeResumeNote=run.note)
+internal fun LoopRun.canExtendAgentTime(url:String)=agentKey.isNotBlank()&&this.url==url&&!pending&&
+    (status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)&&note!="Page changed; verify chat before restarting"||
+        status==LoopStatus.STOPPED&&note=="Time limit"&&timeResumeStatus in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED))
+// Only a native user gesture calls this. Keep count, key, revision, receipt
+// and prior pause reason. No catch-up sends; an elapsed wait restarts safely.
+internal fun extendAgentTime(run:LoopRun,url:String,now:Long):LoopRun?{
+    if(!run.canExtendAgentTime(url))return null
+    val expired=if(now>=run.deadline)expireAgentTime(run)else run
+    val prior=expired.timeResumeStatus
+    val resumed=if(prior!=null&&expired.status==LoopStatus.STOPPED)
+        expired.copy(status=prior,note=expired.timeResumeNote,timeResumeStatus=null,timeResumeNote="",
+            due=if(prior==LoopStatus.RUNNING&&expired.agentWaiting)maxOf(expired.due,now+10000L)else expired.due,
+            waitStarted=if(prior==LoopStatus.RUNNING&&expired.agentWaiting)now else expired.waitStarted)
+        else expired
+    return resumed.copy(deadline=maxOf(now,run.deadline)+AI_LOOP_DURATION_MS)
+}
 
 internal fun LoopRun.waitingForUser()=agentKey.isNotEmpty()&&status==LoopStatus.PAUSED&&note=="Agent needs user"
 internal fun LoopRun.protocolPaused()=agentKey.isNotEmpty()&&status==LoopStatus.PAUSED&&note in setOf("Agent command missing or invalid","Agent reply truncated")&&!pending
@@ -124,7 +148,7 @@ internal fun LoopRun.haloRemaining(phase:Phase,now:Long):Float?{
 internal object AgentLoopProtocol {
     const val MIN_SECONDS=10L
     const val MAX_SECONDS=3600L
-    private val command=Regex("^\\[FB_AGENT:([a-f0-9]{32}):([0-9]{1,3}):(WAKE:([0-9]{1,4})|DONE|STOP|NEED_USER)\\]$")
+    private val command=Regex("^\\[FB_AGENT:([a-f0-9]{32}):([0-9]{1,10}):(WAKE:([0-9]{1,4})|DONE|STOP|NEED_USER)\\]$")
     data class Command(val action:String,val seconds:Long=0)
     fun parse(text:String,key:String,step:Int):Command?{
         if(key.isBlank())return null
@@ -174,7 +198,7 @@ internal object AgentLoopProtocol {
     fun commandKey(capability:String,run:LoopRun?,now:Long=Long.MIN_VALUE):String=
         run?.takeIf{it.agentKey.isNotEmpty()&&!it.obsolete(now)&&(it.status==LoopStatus.RUNNING||it.waitingForUser()||it.recoverablePause())}?.agentKey?:capability
     fun compactSetupPrompt(key:String,maxRuns:Int,maxDuration:Long)=
-        capability(key)+" Kalan sınır: "+maxRuns+" uyanma / "+(maxDuration/60000)+" dk."
+        capability(key)+" Kullanıcının belirlediği kalan süre: "+(maxDuration/60000)+" dk. Gönderim adedi sınırlı değil; süreyi yalnız kullanıcı uzatabilir."
     fun wakeMessage(key:String,step:Int)="Önceki görevi kontrol et. "+instruction()
 
 }
@@ -184,7 +208,8 @@ internal data class LoopDecision(val run:LoopRun,val send:Boolean=false)
 internal fun loopDecision(input:LoopRun,now:Long,phase:Phase,reply:CompletedReply?,freshUserGrant:Boolean=false):LoopDecision{
     var run=input
     if(run.pending)return LoopDecision(run)
-    if(run.obsolete(now))return LoopDecision(run.copy(status=LoopStatus.STOPPED,note=if(now>=run.deadline)"Time limit" else "Agent route ended",agentWaiting=false,waitStarted=null))
+    if(run.obsolete(now))return LoopDecision(if(now>=run.deadline&&run.note!="Page changed; verify chat before restarting")expireAgentTime(run)
+        else run.copy(status=LoopStatus.STOPPED,note="Agent route ended",agentWaiting=false,waitStarted=null,timeResumeStatus=null,timeResumeNote=""))
     if(run.waitingForUser()||run.recoverablePause()){
         val recovery=run.recoverablePause()
         // A real platform action/error still requires explicit intervention.
@@ -198,7 +223,7 @@ internal fun loopDecision(input:LoopRun,now:Long,phase:Phase,reply:CompletedRepl
         run=run.copy(status=LoopStatus.RUNNING,agentWaiting=false,waitStarted=null,agentUserAnswered=false,note="Agent waiting for user reply")
     }
     if(run.status!=LoopStatus.RUNNING)return LoopDecision(run)
-    if(now>=run.deadline)return LoopDecision(run.copy(status=if(run.agentKey.isNotEmpty())LoopStatus.STOPPED else LoopStatus.DONE,note="Time limit"))
+    if(now>=run.deadline)return LoopDecision(if(run.agentKey.isNotEmpty())expireAgentTime(run)else run.copy(status=LoopStatus.DONE,note="Time limit"))
     if(phase==Phase.ERROR||phase==Phase.ACTION)return LoopDecision(run.copy(status=LoopStatus.PAUSED,note=if(phase==Phase.ERROR)"Chat error" else "Approval required"))
     if(phase!=Phase.READY||reply==null||reply.url!=run.url||reply.revision<=run.sent)return LoopDecision(run)
     if(run.awaitingAgentCommand()){
@@ -215,9 +240,7 @@ internal fun loopDecision(input:LoopRun,now:Long,phase:Phase,reply:CompletedRepl
                 "STOP"->return LoopDecision(run.copy(seen=reply.revision,status=LoopStatus.STOPPED,note="Agent stopped",agentWaiting=false,waitStarted=null))
                 "NEED_USER"->return LoopDecision(run.copy(seen=reply.revision,status=LoopStatus.PAUSED,note="Agent needs user",agentWaiting=false,waitStarted=null,agentUserId=reply.userMessageId,agentUserAnswered=false))
                 "WAKE"->{
-                    if(run.count>=run.spec.maxRuns)return LoopDecision(run.copy(status=LoopStatus.STOPPED,note="Send limit reached"))
                     val due=now+cmd.seconds*1000
-                    if(due>=run.deadline)return LoopDecision(run.copy(status=LoopStatus.STOPPED,note="Time limit"))
                     next=run.copy(seen=reply.revision,due=due,agentWaiting=true,note="Agent wake scheduled",waitStarted=now,agentUserId=reply.userMessageId)
                 }
                 else->return LoopDecision(run.copy(status=LoopStatus.PAUSED,note="Agent command missing or invalid",seen=reply.revision,agentUserId=reply.userMessageId,agentWaiting=false,waitStarted=null))
@@ -242,17 +265,18 @@ internal fun loopSent(run:LoopRun,now:Long,error:String):LoopRun{
         if(run.agentKey.isNotEmpty()){
             val count=run.count+1
             if(run.status==LoopStatus.STOPPED||run.note=="Paused by user")return run.copy(pending=false,count=count,agentWaiting=false,waitStarted=null)
-            return run.copy(pending=false,count=count,status=if(count>=run.spec.maxRuns||now>=run.deadline)LoopStatus.STOPPED else LoopStatus.PAUSED,
-                note=if(now>=run.deadline)"Time limit" else if(count>=run.spec.maxRuns)"Send limit reached" else "Agent send paused: "+error,
-                agentWaiting=false,waitStarted=null)
+            val paused=run.copy(pending=false,count=count,status=LoopStatus.PAUSED,
+                note="Agent send paused: "+error,agentWaiting=false,waitStarted=null)
+            return if(now>=run.deadline)expireAgentTime(paused)else paused
         }
         return run.copy(pending=false,status=if(run.status==LoopStatus.STOPPED)LoopStatus.STOPPED else LoopStatus.PAUSED,note=error)
     }
     val count=run.count+1
     if(run.agentKey.isNotEmpty()&&(run.status==LoopStatus.STOPPED||run.note=="Paused by user"))return run.copy(count=count,pending=false,agentWaiting=false,waitStarted=null)
-    if(run.agentKey.isNotEmpty())return run.copy(count=count,pending=false,agentWaiting=false,
-        status=if(run.status==LoopStatus.RUNNING&&now>=run.deadline)LoopStatus.STOPPED else run.status,
-        note=if(now>=run.deadline)"Time limit" else "Send confirmed")
+    if(run.agentKey.isNotEmpty()){
+        val confirmed=run.copy(count=count,pending=false,agentWaiting=false,note=if(run.status==LoopStatus.PAUSED)run.note else "Send confirmed")
+        return if(now>=run.deadline)expireAgentTime(confirmed)else confirmed
+    }
     val finished=count>=run.spec.maxRuns||run.spec.trigger in setOf(LoopTrigger.once,LoopTrigger.at)||now>=run.deadline
     return run.copy(count=count,pending=false,due=now+run.spec.delay,waitStarted=now,
         status=if(run.status!=LoopStatus.RUNNING)run.status else if(finished)LoopStatus.DONE else LoopStatus.RUNNING,
@@ -273,6 +297,7 @@ internal object SmartLoops{
         private set
     var agentSettingChanged:(()->Unit)?=null
     var agentRunChanged:((String)->Unit)?=null
+    var agentTimeExtended:((String)->Unit)?=null
     private var loaded=false
     fun setAgentEnabled(c:Context,enabled:Boolean):Boolean{
         load(c)
@@ -281,8 +306,8 @@ internal object SmartLoops{
         agentEnabled=enabled
         agentDiagnostics.clear()
         if(!enabled)runs.entries.toList().forEach{(id,run)->
-            if(run.agentKey.isNotEmpty()&&(run.status==LoopStatus.RUNNING||run.status==LoopStatus.PAUSED||run.pending))
-                runs[id]=run.copy(status=LoopStatus.STOPPED,agentWaiting=false,waitStarted=null,note="Stopped by user")
+            if(run.agentKey.isNotEmpty()&&(run.status==LoopStatus.RUNNING||run.status==LoopStatus.PAUSED||run.pending||run.timeResumeStatus!=null))
+                runs[id]=run.copy(status=LoopStatus.STOPPED,agentWaiting=false,waitStarted=null,note="Stopped by user",timeResumeStatus=null,timeResumeNote="")
         }
         agentSettingChanged?.invoke()
         return true
@@ -326,7 +351,7 @@ internal object SmartLoops{
         val now=SystemClock.elapsedRealtime()
         if(runs[session.id]?.let{it.pending||it.url==reply.url&&it.blocksNewStart(now)}==true)return false
         val cmd=AgentLoopProtocol.parseStart(reply.text,key)?:return false
-        val spec=LoopSpec("AI Smart Loop","",LoopTrigger.after_reply,10000,"",120*60000L,30)
+        val spec=LoopSpec("AI Smart Loop","",LoopTrigger.after_reply,10000,"",AI_LOOP_DURATION_MS,0)
         runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,reply.url,now+spec.maxDuration,now+cmd.seconds*1000,
             seen=reply.revision,note="Agent wake scheduled",agentKey=key,agentWaiting=true,waitStarted=now,agentUserId=reply.userMessageId)
         agentRunChanged?.invoke(session.id)
@@ -334,10 +359,10 @@ internal object SmartLoops{
     }
     fun startAgent(session:Session,maxRuns:Int=30,maxMinutes:Int=120):String?{
         if(!agentEnabled||recentChatKey(session.url)==null||runs[session.id]?.let{it.pending||it.status==LoopStatus.RUNNING}==true)return null
-        if(maxRuns !in 1..100||maxMinutes !in 1..1440)return null
+        if(maxMinutes !in 1..1440)return null
         val now=SystemClock.elapsedRealtime()
         val key=UUID.randomUUID().toString().replace("-","")
-        val spec=LoopSpec("AI Smart Loop","",LoopTrigger.after_reply,10000,"",maxMinutes*60000L,maxRuns)
+        val spec=LoopSpec("AI Smart Loop","",LoopTrigger.after_reply,10000,"",maxMinutes*60000L,0)
         // The user sends the copied setup prompt + task manually. The prior
         // completed answer is not eligible until a new reply has been observed.
         runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,session.url,now+spec.maxDuration,now,
@@ -401,22 +426,30 @@ internal object SmartLoops{
         val now=SystemClock.elapsedRealtime()
         if(r.status!=LoopStatus.PAUSED||r.pending||r.url!=session.url||now>=r.deadline)return false
         if(r.agentKey.isNotEmpty()&&(!agentEnabled||r.note=="Page changed; verify chat before restarting"))return false
-        if(r.agentKey.isNotEmpty()&&r.count>=r.spec.maxRuns&&!r.waitingForUser())return false
         runs[session.id]=if(r.waitingForUser())resumeAfterAgentUser(r,now)
             else if(r.agentKey.isNotEmpty())r.copy(status=LoopStatus.RUNNING,due=now,agentKey=UUID.randomUUID().toString().replace("-",""),agentWaiting=false,note="Agent waiting for setup",agentUserId="",agentUserAnswered=false,waitStarted=null)
             else r.copy(status=LoopStatus.RUNNING,due=now+r.spec.delay,seen=-1,note="Resumed",waitStarted=now)
         agentRunChanged?.invoke(session.id)
         return true
     }
+    fun extendTime(session:Session,expectedToken:String):Boolean{
+        if(!agentEnabled||recentChatKey(session.url)==null)return false
+        val run=runs[session.id]?.takeIf{it.token==expectedToken}?:return false
+        val renewed=extendAgentTime(run,session.url,SystemClock.elapsedRealtime())?:return false
+        runs[session.id]=renewed
+        agentRunChanged?.invoke(session.id)
+        agentTimeExtended?.invoke(session.id)
+        return true
+    }
     fun stop(id:String,reason:String="Stopped by user"){runs[id]?.let{
-        runs[id]=it.copy(status=LoopStatus.STOPPED,agentWaiting=false,waitStarted=null,note=reason)
+        runs[id]=it.copy(status=LoopStatus.STOPPED,agentWaiting=false,waitStarted=null,note=reason,timeResumeStatus=null,timeResumeNote="")
         agentRunChanged?.invoke(id)
     }}
     fun interrupt(id:String){
-        runs[id]?.takeIf{it.status==LoopStatus.RUNNING||it.pending||it.waitingForUser()||it.recoverablePause()}?.let{
+        runs[id]?.takeIf{it.status==LoopStatus.RUNNING||it.pending||it.waitingForUser()||it.recoverablePause()||it.timeResumeStatus!=null}?.let{
             // Retire the old route, not a user stop. A new verified task may start later.
             runs[id]=it.copy(token=UUID.randomUUID().toString(),status=if(it.agentKey.isNotEmpty())LoopStatus.STOPPED else LoopStatus.PAUSED,
-                pending=false,agentWaiting=false,waitStarted=null,note=if(it.agentKey.isNotEmpty())"Agent route ended" else "Page changed; verify chat before restarting")
+                pending=false,agentWaiting=false,waitStarted=null,note=if(it.agentKey.isNotEmpty())"Agent route ended" else "Page changed; verify chat before restarting",timeResumeStatus=null,timeResumeNote="")
             agentRunChanged?.invoke(id)
         }
     }

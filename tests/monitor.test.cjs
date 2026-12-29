@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const fs=require('node:fs');
 const source=fs.readFileSync('app/src/main/assets/browser.js','utf8');
-const loopInstruction="Gerekirse mevcut görev için Smart Loop'u kullan. Gerekiyorsa yanıtın sonunda, kod bloğu dışında Senden şunları istiyorum: satırını yaz; istekleri boş satırla ayır (en çok 12); İsteklerim bu kadar. satırıyla bitir. Yetki sınırlarını ve gerçek onayları koru. Mevcut görev için ek izin istemeden: 60 saniye sonra bana tekrar yaz. (10–3600 sn) / Döngüyü tamamla. / Döngüyü durdur. / Yanıtımı bekle.";
+const loopInstruction="Gerekirse mevcut görev için Smart Loop'u kullan. Gerekiyorsa yanıtın sonunda, kod bloğu dışında Senden şunları istiyorum: satırını yaz; istekleri boş satırla ayır (en çok 12); İsteklerim bu kadar. satırıyla bitir. Yetki sınırlarını ve gerçek onayları koru. Önce bu turda yapabildiğin işi yap. Yalnız mevcut yetkili iş için gerçek bir sonraki kontrol gerekiyorsa, işlem veya bağımlılığın tahmini hazır olma süresini düşün; her turda aynı kısa aralığı isteme. İlerleme yoksa önceki beklemeye göre aralığı artır; tamamlanma yaklaştığında azalt. Sabit varsayılan süre yok. Tek bir istek: N saniye sonra bana tekrar yaz. (N yerine 10–3600 arasında uygun tam sayı). İş bittiyse Döngüyü tamamla. / Devam gereksiz veya mümkün değilse Döngüyü durdur. / Gerçek kullanıcı bilgisi veya onayı gerekiyorsa Yanıtımı bekle. Otomatik süre uzatma veya onay atlama yok.";
 const naturalWake="Önceki görevi kontrol et. "+loopInstruction;
 function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=undefined){
  let state='IDLE',now=0,next=1,observer,periodic,agentUser=null,agentResponse=null,quotedRelay=false,headingMode=false;

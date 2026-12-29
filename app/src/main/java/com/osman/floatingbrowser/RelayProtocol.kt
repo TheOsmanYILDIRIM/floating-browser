@@ -8,7 +8,7 @@ internal object RelayProtocol {
     const val BEGIN="Senden şunları istiyorum:"
     const val END="İsteklerim bu kadar."
     const val HELP="Kullanabileceğim istekleri bana göster."
-    const val LOOP="60 saniye sonra bana tekrar yaz."
+    const val LOOP="N saniye sonra bana tekrar yaz."
     data class Batch(val commands:List<AgentTeamProtocol.Command>,val loop:String?)
     private val address=Regex("^(A[123])['’](?:e|ye) (.+)$")
     private val owner=Regex("^(A[123])['’](?:in|nin|ün) (.+)$")
@@ -158,7 +158,7 @@ internal object RelayProtocol {
         return if(step==null)"[FB_START:"+key+":"+action+"]" else "[FB_AGENT:"+key+":"+step+":"+action+"]"
     }
     fun envelope()="Gerekiyorsa yanıtın sonunda, kod bloğu dışında "+BEGIN+" satırını yaz; istekleri boş satırla ayır (en çok 12); "+END+" satırıyla bitir. Yetki sınırlarını ve gerçek onayları koru."
-    fun loopHelp()="Mevcut görev için ek izin istemeden: "+LOOP+" (10–3600 sn) / Döngüyü tamamla. / Döngüyü durdur. / Yanıtımı bekle."
+    fun loopHelp()="Önce bu turda yapabildiğin işi yap. Yalnız mevcut yetkili iş için gerçek bir sonraki kontrol gerekiyorsa, işlem veya bağımlılığın tahmini hazır olma süresini düşün; her turda aynı kısa aralığı isteme. İlerleme yoksa önceki beklemeye göre aralığı artır; tamamlanma yaklaştığında azalt. Sabit varsayılan süre yok. Tek bir istek: N saniye sonra bana tekrar yaz. (N yerine 10–3600 arasında uygun tam sayı). İş bittiyse Döngüyü tamamla. / Devam gereksiz veya mümkün değilse Döngüyü durdur. / Gerçek kullanıcı bilgisi veya onayı gerekiyorsa Yanıtımı bekle. Otomatik süre uzatma veya onay atlama yok."
     fun workerHelp()="Sonucumu ana sohbete ilet: … / Ana sohbete beklediğimi söyle: … / Ana sohbete ilerleyemediğimi söyle: … / Ana sohbete şu bilgiyi ilet: … / Ana sohbete durduğumu söyle: … . Başka ajan veya alt sekme açma yetkin yok."
     fun rootHelp()="A1'e yeni sohbet aç ve şunu yapıştır: … / A2'ye yeni sohbet aç, takip et ve şunu yapıştır: … / A1'e şunu yapıştır: … / A1 ve A2 bitince cevaplarını bana ilet. / Ajanların durumunu bildir. / A1'in hata kayıtlarını bana ilet. / Tamamlanan sekmeleri kapat."
     fun fullHelp(worker:Boolean,project:Boolean)=envelope()+"\n"+loopHelp()+if(!project)"" else if(worker)"\n"+workerHelp() else "\n"+rootHelp()+"\nA1'in durumunu bana ilet. / A1'in son cevabını bana ilet. / A1'in gönderim kayıtlarını bana ilet. / A1'in ekranını bana göster. / A1'in taslağını bana ilet. / A1'in bağlantı durumunu bana ilet. / A1'in arayüz durumunu bana ilet. / A1'in görevini durdur. / A1'in sekmesini kapat. / A1'e yeni sohbette devam ettir: … / A1'e yeniden bağlan: … / A1'in başlığını değiştir: … / A1'in düşünme düzeyini ayarla: high / Tüm cevapları bana ilet. / Tüm görevleri durdur. / Bütün görevler tamamlandı. Açılış istekleri ve seçenekleri diğer isteklerden önce işlenir. İsteğe bağlı: A1'in görev başlığını belirle: Araştırmacı / A1'in kaynağını belirle: https://github.com/owner/repo / A2'nin başlamasını geciktir: 30 saniye / A2'nin önce bitmesini beklediği ajanlar: A1 ve A3 / A1'in başlangıç düşünme düzeyini ayarla: high . Kalıcı silme yok. Gönderim başarı kanıtı değildir."

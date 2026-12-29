@@ -643,7 +643,7 @@
      const p=o.nativeReceipt;
      nativeReceipt=p&&typeof p.id==="string"&&p.id.length<=64&&typeof p.before==="string"&&p.before.length<=128&&
        typeof p.text==="string"&&p.text.length<=32000&&typeof p.route==="string"&&manualDestination(p.route,location.href)&&
-       (!p.bound||p.bound===location.href)&&Number.isInteger(p.step)&&p.step>=0&&p.step<=100&&
+       (!p.bound||p.bound===location.href)&&Number.isInteger(p.step)&&p.step>=0&&p.step<=2147483647&&
        (!!nextKey&&p.key===nextKey||!!nextOrch&&p.generation===nextOrch)?p:null;
      // User policy and capability are stable authority; role/status context
      // may refresh during the verified click. Freeze the intent's snapshot.
@@ -849,7 +849,7 @@
      return "PREPARED";
    }
    window.__floatingQuickPrepare=(url,revision,text,step=0,key="",receiptId="")=>{
-     if(step!==0&&(!Number.isInteger(step)||step<1||step>100||key!==agentKey||!key||
+     if(step!==0&&(!Number.isInteger(step)||step<1||step>2147483647||key!==agentKey||!key||
          agentScope!==hookScope()||!loopInstruction||text!==wakeText()))return "STALE";
      const result=prepareMessage(url,revision,text,false);
      if(result==="PREPARED"){
