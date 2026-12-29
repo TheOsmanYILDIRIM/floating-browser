@@ -255,6 +255,9 @@ class BrowserService:Service() {
             w.boundUrl.isNotBlank()&&!AgentProject.sameConversation(w.boundUrl,reply.url))return
         if(!o.optBoolean("orchestratorFresh")&&!o.optBoolean("orchestratorExpected"))return
         if(windows.values.any{it!==window&&AgentProject.sameConversation(it.s.url,reply.url)})return
+        // A validated completion is also a late receipt for the active child.
+        // Manual intervention can resolve the send lock without rewriting the uncertain audit.
+        window.reconcileOrchestratorCompletion(reply.url,reply.userMessageId,o.optBoolean("orchestratorExpected"))
         updateOrchestratorWorker(root,stage.id,w.copy(boundUrl=reply.url,state=AgentWork.DONE,note="Teslim bildirildi"))
     }
     private fun tickOrchestrator(window:BrowserWindow,url:String,ready:Boolean,draftClear:Boolean,userId:String){
@@ -290,6 +293,11 @@ class BrowserService:Service() {
         if(w.state==AgentWork.WORKING||w.state==AgentWork.HANDSHAKE||w.state==AgentWork.BLOCKED)return
         if(w.boundUrl.isBlank()&&AgentProject.fromHome(url)!=context.project){
             updateOrchestratorWorker(root,stage.id,w.copy(state=AgentWork.BLOCKED,note="Görev bağlantısını elle gönder"));return
+        }
+        if(ready&&draftClear&&window.orchestratorHasUncertain()){
+            updateOrchestratorWorker(root,stage.id,w.copy(state=AgentWork.BLOCKED,note="Önceki gönderim teyitsiz"))
+            orchestratorError(window,"Önceki gönderim teyitsiz. Ajan sohbetini kontrol et; görev otomatik tekrar gönderilmedi.")
+            return
         }
         if(!ready||!draftClear||!window.orchestratorCanSend())return
         val message=window.orchestratorAssignmentMessage(w.assignment)
@@ -772,6 +780,14 @@ class BrowserService:Service() {
             diagnostic(s.id,"uncertainty_released",reason)
             uncertainAttemptId=null;uncertainAttempt=null
         }
+        internal fun orchestratorHasUncertain()=teamSendUncertain
+        internal fun reconcileOrchestratorCompletion(url:String,userId:String,exact:Boolean){
+            val attempt=uncertainAttempt
+            if(!releaseOrchestratorOnCompletedTurn(attempt,s.id,url,userId,true))return
+            if(exact)confirmAttempt(attempt!!.id) else releaseAttempt("orchestrator_completed_turn")
+            agentSendFailed=false
+            teamSendDiagnostic="confirm: "+if(exact)"SENT (late)" else "completed turn"
+        }
         private var teamSendDiagnostic by mutableStateOf("")
         private var teamDraftClear=false
         private var teamObservedRevision=0
@@ -885,7 +901,16 @@ class BrowserService:Service() {
                 completedReply=reply
                 completedReplyFreshGrant=o.optBoolean("agentGrant")&&o.optBoolean("agentFreshUserGrant")
                 val fresh=completedReplyFreshGrant
-                if(!quickSending&&releaseUncertainOnFreshTurn(uncertainAttempt,url,reply.userMessageId,fresh||o.optBoolean("orchestratorFresh")))releaseAttempt("fresh_user_turn")
+                if(!quickSending){
+                    val orchFresh=o.optBoolean("orchestratorFresh")
+                    val orchExact=o.optBoolean("orchestratorExpected")
+                    val attempt=uncertainAttempt
+                    if(releaseOrchestratorOnCompletedTurn(attempt,s.id,url,reply.userMessageId,orchFresh||orchExact)){
+                        if(orchExact)confirmAttempt(attempt!!.id) else releaseAttempt("orchestrator_fresh_turn")
+                        agentSendFailed=false
+                        teamSendDiagnostic="confirm: "+if(orchExact)"SENT (late)" else "completed turn"
+                    }else if(releaseUncertainOnFreshTurn(attempt,url,reply.userMessageId,fresh||orchFresh))releaseAttempt("fresh_user_turn")
+                }
                 // Smart Loop is independent. Only the existing loop envelope is canonicalized.
                 val run=SmartLoops.visibleRun(s)?.takeIf{it.agentKey==grantKey&&!it.obsolete(SystemClock.elapsedRealtime())&&it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)}
                 val wakeProof=loopTeamWakeProof(run,SystemClock.elapsedRealtime(),grantKey,reply,o.optInt("wakeStep",-1))
@@ -931,13 +956,14 @@ class BrowserService:Service() {
             val agentSend=SmartLoops.active(s.id)||outboxId!=null
             val attempt=outboxId?:if(agentSend)java.util.UUID.randomUUID().toString() else null
             if(attempt!=null)agentOutbox.begin(OutboxAttempt(attempt,orchestratorRoot(s),s.id,url,
-                if(outboxId!=null)"orchestrator" else "loop",completedReply?.userMessageId.orEmpty(),System.currentTimeMillis()))
+                if(outboxId!=null)"orchestrator" else "loop",if(outboxId!=null)orchestratorUser else completedReply?.userMessageId.orEmpty(),System.currentTimeMillis()))
             if(agentSend)agentSendFailed=false
             teamSendDiagnostic="prepare: starting"
             diagnostic(s.id,"send_stage","prepare")
             quickSending=true
             val started=SystemClock.elapsedRealtime()
             var clicked=false
+            var confirmationStarted=0L
             var finished=false
             var watchdog:Runnable?=null
             val token=if(revision==null)java.util.UUID.randomUUID().toString() else ""
@@ -985,7 +1011,7 @@ class BrowserService:Service() {
                         diagnostic(s.id,"send_confirm",state)
                         when {
                             state=="SENT"->finish("")
-                            state=="WAIT"&&SystemClock.elapsedRealtime()-started<(if(revision==null)15000L else 9000L)->root.postDelayed(this,300)
+                            state=="WAIT"&&(if(outboxId!=null)SystemClock.elapsedRealtime()-confirmationStarted<45000L else SystemClock.elapsedRealtime()-started<(if(revision==null)15000L else 9000L))->root.postDelayed(this,300)
                             else->finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))
                         }
                     }
@@ -1006,8 +1032,8 @@ class BrowserService:Service() {
                         diagnostic(s.id,"send_commit",state)
                         if(state in setOf("WAIT_BUTTON","WAIT_INSERT","STALE"))clicked=false
                         when {
-                            state=="WAIT"->root.postDelayed(confirm,300)
-                            state in setOf("WAIT_BUTTON","WAIT_INSERT")&&SystemClock.elapsedRealtime()-started<(if(revision==null)6500L else 2500L)->root.postDelayed(this,150)
+                            state=="WAIT"->{confirmationStarted=SystemClock.elapsedRealtime();root.postDelayed(confirm,300)}
+                            state in setOf("WAIT_BUTTON","WAIT_INSERT")&&SystemClock.elapsedRealtime()-started<(if(outboxId!=null)15000L else if(revision==null)6500L else 2500L)->root.postDelayed(this,150)
                             state=="WAIT_INSERT"->finish(tr("Web alanındaki metin doğrulanamadı. Taslağı kontrol et; otomatik tekrar yapılmadı.","Web composer text could not be verified. Check the draft; no automatic retry."))
                             else->finish(tr("Gönder düğmesi hazır değil. Taslak sohbet içinde kalmış olabilir.","Send button is not ready. The draft may remain in the chat."))
                         }
@@ -1021,7 +1047,7 @@ class BrowserService:Service() {
             else "typeof window.__floatingQuickPrepare==='function'?window.__floatingQuickPrepare("+JSONObject.quote(url)+","+revision+","+JSONObject.quote(message)+"):'STALE'"
             // Bounded even if the renderer stops returning evaluateJavascript callbacks.
             val expiry=Runnable{if(!finished)finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))}
-            watchdog=expiry;root.postDelayed(expiry,if(revision==null)18000L else 12000L)
+            watchdog=expiry;root.postDelayed(expiry,if(outboxId!=null)65000L else if(revision==null)18000L else 12000L)
             if(guard!=null&&!guard()){finish(tr("Gönderim durduruldu; web taslağını kontrol et.","Send stopped; check the web draft."));return}
             evaluate(prepare){state->
                 teamSendDiagnostic="prepare: "+state.take(40)

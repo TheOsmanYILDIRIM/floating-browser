@@ -66,7 +66,7 @@
      if(!user||!assistant||role(assistant)!=="assistant"||
        (user.compareDocumentPosition&&!(user.compareDocumentPosition(assistant)&4)))return {id:"",fresh:false,expected:false};
      const id=grantIdentity(user);
-     return {id,fresh:!!id&&id!==orchestratorBaseline,expected:!!id&&!!expected&&nativeDraftMatches(messageBody(user)||user,expected)};
+     return {id,fresh:!!id&&id!==orchestratorBaseline,expected:!!id&&!!expected&&orchestratorMessageMatches(user,expected)};
    }
    // Do not depend on one ChatGPT DOM generation. A stable message/turn ID
    // is preferred; a deterministic content identity is a conservative
@@ -436,6 +436,19 @@
      const plain=editorPlainText(editor);
      return plain!==null&&nativeText(plain)===value;
    }
+   // Sent bubbles may render the same paragraphs with different line breaks.
+   // Compare the entire message; never infer acceptance from a busy button alone.
+   function orchestratorMessageMatches(user,expected){
+     const body=messageBody(user);
+     const flat=s=>nativeText(s).replace(/\s+/g," ");
+     if(!body||!flat(expected))return false;
+     const links=Array.from(body.querySelectorAll?.("a[href]")||[]);
+     if(links.some(a=>{
+       const label=nativeText(a.innerText||a.textContent||"");
+       return /^https?:\/\//i.test(label)&&label!==(a.getAttribute?.("href")||a.href);
+     }))return false;
+     return nativeDraftMatches(body,expected)||[body.innerText,body.textContent].some(v=>typeof v==="string"&&flat(v)===flat(expected));
+   }
    function sendButton(e){
      const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]');
      const candidates=Array.from((area||document).querySelectorAll('[data-testid="send-button"],#composer-submit-button,button[data-composer-primary-action][type="submit"],button[aria-label="Send message"],button[aria-label="Send prompt"],button[aria-label="Gönder"],button[aria-label="Mesaj gönder"]'));
@@ -642,7 +655,7 @@
      if(quick?.state==="WAIT"){
        // An interrupted native callback must not permanently lock the composer.
        // Expiry retires the transaction, never clicks again or clears its draft.
-       if(Date.now()-quick.clickedAt>=12000)quick.state="UNCERTAIN";
+       if(Date.now()-quick.clickedAt>=(quick.exactOrchestrator?45000:12000))quick.state="UNCERTAIN";
        else return "PENDING";
      }
      const e=composer();
@@ -682,7 +695,7 @@
    window.__floatingOrchestratorPrepare=(url,text,token="")=>{
      if(!orchestratorConfigured()||!token||typeof text!=="string"||text.length>4000||agentFault())return "STALE";
      const result=prepareMessage(url,0,text,true,token);
-     if(result==="PREPARED")quick.exactOrchestrator=true;
+     if(result==="PREPARED"){quick.exactOrchestrator=true;quick.beforeOrchestratorUser=grantIdentity(quick.beforeUser);}
      return result;
    };
    window.__floatingNativeRelease=token=>{
@@ -758,8 +771,12 @@
        if(!manualDestination(quick.url,location.href))return "UNCERTAIN";
        const u=latestUser(),id=userId(u);
        const changed=!!u&&(id? id!==quick.beforeUserId : u!==quick.beforeUser&&userText(u)!==quick.beforeUserText);
+       if(quick.exactOrchestrator){
+         const turn=grantIdentity(u);
+         if(turn&&turn!==quick.beforeOrchestratorUser&&orchestratorMessageMatches(u,quick.text)){quick.state="SENT";return "SENT";}
+         return Date.now()-quick.clickedAt>=45000?"UNCERTAIN":"WAIT";
+       }
        if(changed&&nativeDraftMatches(messageBody(u)||u,quick.text)){quick.state="SENT";return "SENT";}
-       if(quick.exactOrchestrator)return Date.now()-quick.clickedAt>=12000?"UNCERTAIN":"WAIT";
        // ChatGPT may virtualize or format the user message so exact DOM text
        // is unavailable. Accept the same busy + empty composer evidence as
        // the working quick-send path, but not if a different new user turn

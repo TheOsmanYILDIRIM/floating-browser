@@ -45,6 +45,14 @@ internal fun releaseUncertainOnFreshTurn(entry:OutboxAttempt?,url:String,userId:
     entry!=null&&entry.state==OutboxState.UNCERTAIN&&fresh&&userId.isNotBlank()&&
         userId!=entry.sourceTurn&&(entry.route==url||AgentProject.sameConversation(entry.route,url))
 
+/** A first assignment can be clicked on the project landing page and
+ * appear only after navigation into the bound child conversation. A late
+ * completed turn may unlock that exact tab without replaying the click. */
+internal fun releaseOrchestratorOnCompletedTurn(entry:OutboxAttempt?,tab:String,url:String,userId:String,fresh:Boolean)=
+    entry!=null&&entry.kind=="orchestrator"&&entry.tab==tab&&entry.state==OutboxState.UNCERTAIN&&
+        fresh&&userId.isNotBlank()&&userId!=entry.sourceTurn&&
+        (AgentProject.sameConversation(entry.route,url)||NativeChatInput.destination(entry.route,url))
+
 /** One accepted command per granted user turn; a rejected revision has no
  * command effect and can be corrected by a newer observed reply revision. */
 internal class AgentCommandLedger(private val limit:Int=10000){

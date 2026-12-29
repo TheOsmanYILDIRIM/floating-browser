@@ -947,7 +947,8 @@ test("orchestrator transport requires exact new turn and never overwrites or rep
  assert.equal(g.w.__floatingOrchestratorPrepare(url,msg,"two"),"PREPARED");
  assert.equal(g.w.__floatingQuickCommit("two"),"WAIT");
  assert.equal(g.w.__floatingQuickStatus("two"),"WAIT");
- g.advance(12000);assert.equal(g.w.__floatingQuickStatus("two"),"UNCERTAIN");
+ g.advance(15000);assert.equal(g.w.__floatingQuickStatus("two"),"WAIT");
+ g.advance(30000);assert.equal(g.w.__floatingQuickStatus("two"),"UNCERTAIN");
  assert.equal(g.w.__floatingQuickCommit("two"),"STALE");
  assert.equal(g.counts().clicks,1);
 });
@@ -955,4 +956,30 @@ test("retired agent mutation bridges are absent",()=>{
  const f=sendFixture("idle","https://chatgpt.com/g/g-p-test/c/a");
  for(const name of ["AgentPrepare","TeamPrepare","ReceiptPrepare","AgentReasoning","AgentHistory","AgentDeleteProbe","AgentDeleteResult","AgentHistoryList","AgentInspect"])
    assert.equal(f.w["__floating"+name],undefined,name);
+});
+
+test("orchestrator waits for a delayed exact first turn across project navigation",()=>{
+ const home="https://chatgpt.com/g/g-p-test/project",url="https://chatgpt.com/g/g-p-test/c/a",key="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+ const f=sendFixture("idle",home);
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-test/project",prefix:"",suffix:"",orchestratorKey:key});
+ const msg="A1, şu görevi yürüt: https://github.com/owner/repo/issues/1\n\nTalimatları oku.";
+ f.setSendMode("hidden");
+ assert.equal(f.w.__floatingOrchestratorPrepare(home,msg,"one"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+ f.loc.href=url;f.advance(16000);
+ assert.equal(f.w.__floatingQuickStatus("one"),"WAIT");
+ f.user.id="new";f.user.innerText=f.user.textContent=msg.replace(/\n\n/g,"\n");f.change("sent");
+ assert.equal(f.w.__floatingQuickStatus("one"),"SENT");
+ assert.equal(f.w.__floatingQuickCommit("one"),"STALE");
+ assert.equal(f.counts().clicks,1);
+});
+test("orchestrator never confirms a different new user message",()=>{
+ const url="https://chatgpt.com/g/g-p-test/c/a",key="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+ const f=sendFixture("idle",url);
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-test/c/a",prefix:"",suffix:"",orchestratorKey:key});
+ f.setSendMode("different");
+ assert.equal(f.w.__floatingOrchestratorPrepare(url,"Expected task","one"),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
+ f.advance(45000);assert.equal(f.w.__floatingQuickStatus("one"),"UNCERTAIN");
+ assert.equal(f.counts().clicks,1);
 });

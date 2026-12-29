@@ -43,6 +43,18 @@ class AgentOutboxTest{
         assertFalse(releaseUncertainOnFreshTurn(a,url+"2","new",true))
         assertTrue(releaseUncertainOnFreshTurn(a,url,"new",true))
     }
+    @Test fun orchestratorLateFirstDeliveryUnlocksOnlyItsOwnProjectTab(){
+        val home="https://chatgpt.com/g/g-p-test/project"
+        val a=attempt().copy(route=home,kind="orchestrator",sourceTurn="",state=OutboxState.UNCERTAIN)
+        assertTrue(releaseOrchestratorOnCompletedTurn(a,"child",url,"new",true))
+        assertFalse(releaseOrchestratorOnCompletedTurn(a,"other",url,"new",true))
+        assertFalse(releaseOrchestratorOnCompletedTurn(a,"child","https://chatgpt.com/g/g-p-other/c/child","new",true))
+        assertFalse(releaseOrchestratorOnCompletedTurn(a,"child",url,"new",false))
+        assertFalse(releaseOrchestratorOnCompletedTurn(a.copy(kind="loop"),"child",url,"new",true))
+        val next=a.copy(route=url,sourceTurn="new")
+        assertFalse(releaseOrchestratorOnCompletedTurn(next,"child",url,"new",true))
+        assertTrue(releaseOrchestratorOnCompletedTurn(next,"child",url,"second",true))
+    }
     @org.junit.Test fun relayBatchPreservesWholeMessagesAndBudget(){
         org.junit.Assert.assertEquals(3,relayBatchCount(listOf("A1","A2","A3"),10))
         org.junit.Assert.assertEquals(2,relayBatchCount(listOf("A1","A2","A3"),9))
