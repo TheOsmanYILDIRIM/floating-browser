@@ -145,8 +145,8 @@ test('copied natural wake and retired FB_WAKE text cannot authorize a scheduled 
    f.agentResponse('Senden şunları istiyorum: 60 saniye sonra bana tekrar yaz. İsteklerim bu kadar.');
    f.change('AGENT_REPLY_NO_TERMINAL');f.advance(5000);f.tick();
    assert.equal(f.readReply(key),null);
-   f.change('BUSY');f.change('AGENT_REPLY');f.advance(1800);
-   const reply=f.readReply(key);assert.equal(reply.wakeStep,-1);assert.equal(reply.agentFreshUserGrant,false);
+   f.change('BUSY');f.agentResponse('New response\nSenden şunları istiyorum:\n60 saniye sonra bana tekrar yaz.\nİsteklerim bu kadar.');f.change('AGENT_REPLY');f.advance(1800);
+   const reply=f.readReply(key);assert.ok(reply);assert.equal(reply.wakeStep,-1);assert.equal(reply.agentFreshUserGrant,false);
  }
 });
 test('rendered code or quoted envelope cannot authorize a natural loop',()=>{
@@ -875,8 +875,8 @@ test("retired team headers and bare old capabilities never authorize a loop",()=
    const f=fixture(url);f.setAgent(key);
    f.agentUser(message,{"data-turn-id":"fresh"});
    f.change("AGENT_REPLY_NO_TERMINAL");f.advance(9000);f.tick();assert.equal(f.readReply(key),null);
-   f.change("BUSY");f.change("AGENT_REPLY");f.advance(1800);
-   const reply=f.readReply(key);assert.equal(reply.agentGrant,false);assert.equal(reply.wakeStep,-1);
+   f.change("BUSY");f.agentResponse("New response\nSenden şunları istiyorum:\n60 saniye sonra bana tekrar yaz.\nİsteklerim bu kadar.");f.change("AGENT_REPLY");f.advance(1800);
+   const reply=f.readReply(key);assert.ok(reply);assert.equal(reply.agentGrant,false);assert.equal(reply.wakeStep,-1);
  }
 });
 
