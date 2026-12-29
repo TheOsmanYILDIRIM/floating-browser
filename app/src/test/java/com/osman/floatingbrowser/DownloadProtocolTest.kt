@@ -26,6 +26,17 @@ class DownloadProtocolTest {
         assertTrue(DownloadProtocol.archiveName("x".repeat(300)).endsWith(".mht"))
         assertTrue(DownloadProtocol.archiveName("x".repeat(300)).length<=104)
     }
+    @Test fun crashRecoveryOnlyDeletesOurOwnPendingDownloadRows(){
+        assertTrue(PendingBridgeFiles.validUri("content://media/external/downloads/123"))
+        assertTrue(PendingBridgeFiles.validUri("content://media/external_primary/downloads/123"))
+        assertFalse(PendingBridgeFiles.validUri("content://media/external/images/media/123"))
+        assertFalse(PendingBridgeFiles.validUri("content://media/external/downloads/123?foo=bar"))
+        assertFalse(PendingBridgeFiles.validUri("file:///sdcard/Download/file.zip"))
+        assertTrue(PendingBridgeFiles.canDelete(true,"com.osman.floatingbrowser","com.osman.floatingbrowser"))
+        assertFalse(PendingBridgeFiles.canDelete(false,"com.osman.floatingbrowser","com.osman.floatingbrowser"))
+        assertFalse(PendingBridgeFiles.canDelete(true,"other.app","com.osman.floatingbrowser"))
+        assertFalse(PendingBridgeFiles.canDelete(true,null,"com.osman.floatingbrowser"))
+    }
     @Test fun storageReserveAllowsLargeFilesAndStopsUnknownSizeChunksBeforeFull(){
         val reserve=DownloadProtocol.DISK_RESERVE_BYTES
         assertTrue(DownloadProtocol.hasDiskSpace(reserve+1,1))

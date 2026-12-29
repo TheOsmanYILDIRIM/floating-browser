@@ -989,7 +989,13 @@ class BrowserService:Service() {
             } else message
             if(prepared.length>4000){done(tr("Hook ile mesaj çok uzun; normal yazma alanını kullan.","Message with hook too long; use the normal composer."));return}
             val wakeStep=if(loopGuard!=null)SmartLoops.visibleRun(s)?.takeIf{it.pending&&it.agentKey.isNotBlank()}?.count?.plus(1)?:0 else 0
-            sendPreparedMessage(reply.url,prepared,reply.revision,loopGuard,onAttemptState=onAttemptState,loopWakeStep=wakeStep,done=done)
+            // Native overlays can change after the loop's due decision.
+            // Recheck at prepare and every pre-click attempt, not after a click.
+            val guarded=loopGuard?.let{runGuard->{runGuard()&&attached&&!rendererUnresponsive&&
+                s.phase==Phase.READY&&!nativeOpen&&!nativeSending&&nativeDraft.text.isBlank()&&
+                !managerOpen&&!Picker.active&&MediaPermissionFlow.current==null&&
+                teamOnline&&teamFault().isBlank()}}
+            sendPreparedMessage(reply.url,prepared,reply.revision,guarded,onAttemptState=onAttemptState,loopWakeStep=wakeStep,done=done)
         }
         private fun sendPreparedMessage(url:String,message:String,revision:Int?,guard:(()->Boolean)?,evidence:((Boolean)->Unit)?=null,outboxId:String?=null,onAttemptState:((OutboxState)->Unit)?=null,loopWakeStep:Int=0,done:(String)->Unit){
             val v=web;val epoch=pageEpoch
@@ -1537,7 +1543,10 @@ class BrowserService:Service() {
                         }
                     }
                 }
-                root.postDelayed(this,if(chatHost(Uri.parse(v.url?:"").host))phasePollDelay(s.phase,s.mode) else 10000L)
+                val power=getSystemService(PowerManager::class.java)
+                val conserve=(power?.isPowerSaveMode==true||power?.isInteractive==false)&&
+                    orchestratorFor(s)==null&&!SmartLoops.agentEnabled&&!SmartLoops.watchesReply(s.id)
+                root.postDelayed(this,if(chatHost(Uri.parse(v.url?:"").host))phasePollDelay(s.phase,s.mode,conserve) else 10000L)
             }
         }
         private var lastX=0

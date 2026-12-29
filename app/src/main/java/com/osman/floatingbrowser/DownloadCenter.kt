@@ -79,6 +79,7 @@ object DownloadCenter {
     fun load(c:Context){
         if(loaded)return
         loaded=true;app=c.applicationContext
+        worker.execute{runCatching{PendingBridgeFiles.recoverOnce(app)}}
         runCatching{
             val a=JSONArray(prefs(c).getString("items","[]"))
             for(i in 0 until a.length()){

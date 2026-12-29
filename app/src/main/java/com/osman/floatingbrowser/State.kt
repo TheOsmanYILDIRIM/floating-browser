@@ -117,10 +117,11 @@ object AppearanceSettings {
 fun miniTitle(title:String):String = title.trim().replace(Regex("(?i)\\s+[-–—|]\\s+ChatGPT$"),"").ifBlank{ui("Tarayıcı")}
 const val MAX_LIVE_SESSIONS=4
 fun orderedSessions(sessions:List<Session>):List<Session> = sessions.sortedByDescending{it.lastUsed}
-fun phasePollDelay(phase:Phase,mode:Mode):Long = when {
+fun phasePollDelay(phase:Phase,mode:Mode,conserve:Boolean=false):Long = when {
     phase==Phase.BUSY || phase==Phase.ACTION -> 1200L
     mode!=Mode.MINI -> 1800L
     phase==Phase.UNKNOWN -> 2400L
+    conserve&&phase in setOf(Phase.IDLE,Phase.READY) -> 10000L
     else -> 5000L
 }
 /** Bounded attention feedback, independent from the chat monitor and hit geometry. */

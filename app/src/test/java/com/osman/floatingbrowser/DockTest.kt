@@ -2,6 +2,16 @@ package com.osman.floatingbrowser
 import org.junit.Assert.*
 import org.junit.Test
 class DockTest {
+    @org.junit.Test fun powerSavingBackoffOnlyChangesIdleMiniPolling(){
+        org.junit.Assert.assertEquals(10000L,phasePollDelay(Phase.IDLE,Mode.MINI,true))
+        org.junit.Assert.assertEquals(10000L,phasePollDelay(Phase.READY,Mode.MINI,true))
+        org.junit.Assert.assertEquals(5000L,phasePollDelay(Phase.READY,Mode.MINI))
+        org.junit.Assert.assertEquals(1200L,phasePollDelay(Phase.BUSY,Mode.MINI,true))
+        org.junit.Assert.assertEquals(1200L,phasePollDelay(Phase.ACTION,Mode.MINI,true))
+        org.junit.Assert.assertEquals(2400L,phasePollDelay(Phase.UNKNOWN,Mode.MINI,true))
+        org.junit.Assert.assertEquals(1800L,phasePollDelay(Phase.IDLE,Mode.FLOAT,true))
+    }
+
     @Test fun readAcknowledgementDoesNotChangeActualPhase(){
         assertEquals(Phase.READY,dockDisplayPhase(Phase.READY,2,1))
         assertEquals(Phase.IDLE,dockDisplayPhase(Phase.READY,2,2))

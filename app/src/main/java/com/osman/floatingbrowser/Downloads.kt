@@ -15,6 +15,46 @@ import java.io.OutputStream
 import android.util.Base64
 import org.json.JSONObject
 
+/** Only our explicitly journaled, still-pending MediaStore rows can be
+ * recovered after process death. Published files are never removed. */
+internal object PendingBridgeFiles {
+    private var initialized=false
+    private fun prefs(c:Context)=c.applicationContext.getSharedPreferences("bridge_pending_downloads",0)
+    internal fun validUri(raw:String)=raw.matches(Regex("content://media/(external|external_primary)/downloads/[0-9]+"))
+    internal fun canDelete(pending:Boolean,owner:String?,packageName:String)=pending&&owner==packageName
+    @Synchronized fun recoverOnce(c:Context){
+        if(initialized||Build.VERSION.SDK_INT<29)return
+        initialized=true
+        val p=prefs(c)
+        val remaining=p.getStringSet("uris",emptySet()).orEmpty().toMutableSet()
+        for(raw in remaining.toList()){
+            if(!validUri(raw)){remaining.remove(raw);continue}
+            val result=runCatching{
+                val uri=Uri.parse(raw)
+                val pending=MediaStore.Downloads.IS_PENDING
+                val owner=MediaStore.MediaColumns.OWNER_PACKAGE_NAME
+                c.contentResolver.query(uri,arrayOf(pending,owner),null,null,null)?.use{cursor->
+                    if(!cursor.moveToFirst())true
+                    else if(!canDelete(cursor.getInt(0)==1,cursor.getString(1),c.packageName))true
+                    else c.contentResolver.delete(uri,"$pending=1",null)>0
+                }?:false
+            }.getOrDefault(false)
+            if(result)remaining.remove(raw)
+        }
+        p.edit().putStringSet("uris",remaining).commit()
+    }
+    @Synchronized fun remember(c:Context,uri:Uri):Boolean{
+        recoverOnce(c)
+        val raw=uri.toString();if(!validUri(raw))return false
+        val p=prefs(c);val entries=p.getStringSet("uris",emptySet()).orEmpty().toMutableSet()
+        entries.add(raw);return p.edit().putStringSet("uris",entries).commit()
+    }
+    @Synchronized fun forget(c:Context,uri:Uri){
+        val p=prefs(c);val entries=p.getStringSet("uris",emptySet()).orEmpty().toMutableSet()
+        if(entries.remove(uri.toString()))p.edit().putStringSet("uris",entries).commit()
+    }
+}
+
 class Downloads(private val c:Context, private val fail:(String)->Unit,private val preview:(String)->Unit={},private val cancelWeb:(String)->Unit={}) {
     private data class Transfer(val uri:Uri?,val file:File?,var output:OutputStream,val name:String,var mime:String,val preview:Boolean,var count:Long=0,var lastActivity:Long=android.os.SystemClock.elapsedRealtime(),var expected:Long=-1,var lastReport:Long=0,
         val diag:DownloadDiagnostics=DownloadDiagnostics(),
@@ -164,8 +204,13 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                             put(MediaStore.Downloads.DISPLAY_NAME,name);put(MediaStore.Downloads.MIME_TYPE,mime)
                             put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS);put(MediaStore.Downloads.IS_PENDING,1)
                         })?:error(tr("Dosya oluşturulamadı","Could not create file"))
-                        val out=try{c.contentResolver.openOutputStream(uri)?.buffered(256*1024)?:error(tr("Dosya açılamadı","Could not open file"))}
-                            catch(e:Exception){c.contentResolver.delete(uri,null,null);throw e}
+                        val out=try{
+                            check(PendingBridgeFiles.remember(c,uri)){tr("Aktarım kaydı oluşturulamadı","Could not record transfer")}
+                            c.contentResolver.openOutputStream(uri)?.buffered(256*1024)?:error(tr("Dosya açılamadı","Could not open file"))
+                        }catch(e:Exception){
+                            if(runCatching{c.contentResolver.delete(uri,null,null)>0}.getOrDefault(false))PendingBridgeFiles.forget(c,uri)
+                            throw e
+                        }
                         active[id]=Transfer(uri,null,out,name,mime,o.optBoolean("preview"))
                     } else {
                         val folder=Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);folder.mkdirs()
@@ -220,7 +265,12 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
                     require(DownloadProtocol.complete(t.count,o.optLong("total",-1),t.expected)&&
                         t.expected==o.optLong("expected",-1)){tr("Dosya boyutu uyuşmuyor","File size mismatch")}
                     t.output.close()
-                    t.uri?.let{require(c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)},null,null)>0){tr("Dosya yayınlanamadı","Could not publish file")}}
+                    t.uri?.let{
+                        require(c.contentResolver.update(it,ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)},null,null)>0){tr("Dosya yayınlanamadı","Could not publish file")}
+                        // A stale journal entry after publication is harmless:
+                        // recovery checks IS_PENDING and ownership again.
+                        runCatching{PendingBridgeFiles.forget(c,it)}
+                    }
                     t.diag.stage="done"
                     val snapshot=diagnostic(t)
                     active.remove(id);stopIdleWatchdog()
@@ -247,7 +297,7 @@ class Downloads(private val c:Context, private val fail:(String)->Unit,private v
             false
         }
     }
-    private fun cancel(id:String){active.remove(id)?.let{t->runCatching{t.output.close()};t.uri?.let{runCatching{c.contentResolver.delete(it,null,null)}};t.file?.delete()};stopIdleWatchdog()}
+    private fun cancel(id:String){active.remove(id)?.let{t->runCatching{t.output.close()};t.uri?.let{uri->runCatching{if(c.contentResolver.delete(uri,null,null)>0)PendingBridgeFiles.forget(c,uri)}};t.file?.delete()};stopIdleWatchdog()}
     fun cancelAll(){if(!io.isShutdown)runCatching{io.execute{active.keys.toList().forEach{id->
         finish(id,DownloadPhase.FAILED,tr("Kaynak sayfa kapandı veya değişti","Source page closed or changed"))
     }}}}
