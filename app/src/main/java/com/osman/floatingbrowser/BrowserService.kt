@@ -84,20 +84,13 @@ private class WindowOwner:LifecycleOwner,ViewModelStoreOwner,SavedStateRegistryO
 }
 class BrowserService:Service() {
     private val windows=LinkedHashMap<String,BrowserWindow>()
-    private var v2Runtime:V2AndroidRuntime?=null
-    private val v2Handler=Handler(Looper.getMainLooper())
-    private val v2Tick=object:Runnable{
+    private val projectHandler=Handler(Looper.getMainLooper())
+    private val projectTick=object:Runnable{
         override fun run(){
             if(shuttingDown)return
-            runCatching{
-                v2Runtime?.let{it.tick();v2StatusRevision=it.snapshot().revision}
-            }.onFailure{
-                SmartLoops.setV2Owner(true)
-                diagnostic("v2","journal","failed")
-            }
             runCatching{driveProjectAssignments()}.onFailure{diagnostic("project","assignment","failed")}
             runCatching{driveProjectReviews()}.onFailure{diagnostic("project","review","failed")}
-            v2Handler.postDelayed(this,1000L)
+            projectHandler.postDelayed(this,1000L)
         }
     }
     private fun launchProjectPlan(root:String,count:Int,link:String){
@@ -105,7 +98,7 @@ class BrowserService:Service() {
         val parent=windows[root]?:return
         val reply=parent.completedReply?:return
         if(reply.truncated||reply.url!=board.url||AutomationSafetyStop.detected(reply.text)||ProjectMessages.proposedCount(reply.text)!=count||link!=(ProjectMessages.find(reply.text)?:board.link))return
-        if(board.paused||board.mode==ProjectMode.MANUAL||board.members.isNotEmpty()||parent.s.url!=board.url||count !in 1..MAX_AGENT_SESSIONS||!ProjectMessages.valid(link)||SmartLoops.v2Blocks(root))return
+        if(board.paused||board.mode==ProjectMode.MANUAL||board.members.isNotEmpty()||parent.s.url!=board.url||count !in 1..MAX_AGENT_SESSIONS||!ProjectMessages.valid(link))return
         val project=AgentProject.fromChat(board.url)
         val start=project?:runCatching{val u=java.net.URI(board.url);u.scheme+"://"+u.host+"/"}.getOrNull()?.takeIf{NativeChatInput.allowed(it)}?:return
         val members=mutableListOf<ProjectMember>()
@@ -116,7 +109,7 @@ class BrowserService:Service() {
             if(add(child,restoring=true)==null)break
             members.add(ProjectMember("A"+n,child.id,start,dispatch=ProjectDispatch.QUEUED))
         }
-        if(members.size<count){ProjectTrackStore.set(this,board.copy(link=link,paused=true,members=members));v2Notice("Sekme kapasitesi yetersiz. Açılan sekmelerde otomatik gönderim duraklatıldı.");return}
+        if(members.size<count){ProjectTrackStore.set(this,board.copy(link=link,paused=true,members=members));projectNotice("Sekme kapasitesi yetersiz. Açılan sekmelerde otomatik gönderim duraklatıldı.");return}
         ProjectTrackStore.set(this,board.copy(link=link,members=members))
         windows.values.forEach{it.syncPromptHook(true)}
         refreshDock()
@@ -139,55 +132,18 @@ class BrowserService:Service() {
             val parent=windows[board.root]?:continue
             if(parent.s.url!=board.url)continue
             val members=board.members.map{m->windows[m.tab]?.takeIf{it.s.url==m.url}}
-            if(AutomationSafetyStop.detected(parent.completedReply?.text.orEmpty())||members.any{AutomationSafetyStop.detected(it?.completedReply?.text.orEmpty())}){ProjectTrackStore.safetyStop(this,board.root);v2Notice("Güvenlik bildirimi: proje otomasyonu durduruldu.");continue}
+            if(AutomationSafetyStop.detected(parent.completedReply?.text.orEmpty())||members.any{AutomationSafetyStop.detected(it?.completedReply?.text.orEmpty())}){ProjectTrackStore.safetyStop(this,board.root);projectNotice("Güvenlik bildirimi: proje otomasyonu durduruldu.");continue}
             if(parent.s.phase in setOf(Phase.ACTION,Phase.ERROR)||members.any{it?.s?.phase in setOf(Phase.ACTION,Phase.ERROR)}){
-                ProjectTrackStore.set(this,board.copy(paused=true));v2Notice("Proje duraklatıldı. Sohbet hatasını veya gerekli onayı kontrol et.");continue
+                ProjectTrackStore.set(this,board.copy(paused=true));projectNotice("Proje duraklatıldı. Sohbet hatasını veya gerekli onayı kontrol et.");continue
             }
             if(projectReviewEligible(board)&&members.all{it!=null&&it.s.phase==Phase.READY})parent.sendProjectReview(board)
         }
     }
-    private var v2StatusRevision by mutableStateOf(0L)
-    private fun v2Notice(text:String){
-        diagnostic("v2","notice","attention")
+    private fun projectNotice(text:String){
+        diagnostic("project","notice","attention")
         Toast.makeText(this,text.take(180),Toast.LENGTH_LONG).show()
     }
-    private fun initV2(){
-        SmartLoops.v2WindowOccupied=null
-        try{
-            val store=V2Store(V2SqlitePersistence(this))
-            val runtime=V2AndroidRuntime(store,System::currentTimeMillis,
-                {id->windows[id]?.v2Surface()},
-                {id,project,parent,number->
-                    if(windows.containsKey(parent)&&liveTabCapacity().agentNotice(parent)==null){
-                        val child=Session(id=id,start=project).apply{
-                            mode=Mode.MINI;lastUsed=0;agentParent=parent;agentAlias="A"+number;agentRole="V2"
-                        }
-                        add(child,restoring=true)!=null
-                    }else false
-                },
-                {id,expected->val w=windows[id];if(w==null)true else if(w.v2SafeClose(expected)){remove(w);true}else false},
-                ::v2Notice,
-                {state,m->val url=if(V2Slots.isPending(m.target.conversation))
-                    state.groups.first{it.id==m.target.group}.project else m.target.conversation
-                    PromptHooks.plan(url,"\n\n"+V2Agents.context(state,m.target)).apply(m.payload)},
-                {windows.values.map{w->V2LiveReadTab(w.s.id,w.s.url,w.s.agentParent.isBlank())}})
-            SmartLoops.setV2Owner(store.read().owner==V2Owner.V2)
-            runtime.recover()
-            v2Runtime=runtime
-            SmartLoops.v2WindowOccupied={id->runtime.occupiedForMigration(id)}
-        }catch(e:Exception){
-            SmartLoops.setV2Owner(true)
-            v2Notice("V2 kayıt deposu okunamadı; otomasyon güvenli biçimde engellendi.")
-        }
-        v2Handler.post(v2Tick)
-    }
-    private fun toggleV2(w:BrowserWindow){
-        val runtime=v2Runtime?:run{v2Notice("Eski kayıt deposu erişilemiyor.");return}
-        runCatching{runtime.halt()}.onSuccess{
-            windows.values.toList().forEach{it.syncPromptHook(true)}
-            v2Notice("Eski otomasyon durduruldu. Kayıtlar korunuyor; yeni proje takibini kullan.")
-        }.onFailure{v2Notice("Eski otomasyon kaydı doğrulanamadı.")}
-    }
+    private fun initProjectTracking(){projectHandler.post(projectTick)}
     private val diagnosticLog=GroupDiagnosticLog()
     private var diagnosticExporting=false
     private fun diagnostic(id:String,event:String,code:String=""){
@@ -299,7 +255,6 @@ class BrowserService:Service() {
     private fun teamRetired(t:AgentTeam)=t.retired(SystemClock.elapsedRealtime(),SmartLoops.agentEnabled,windows.containsKey(t.root))
     private val suspendedTeams=mutableSetOf<String>()
     private fun teamRouteLifecycle(t:AgentTeam):Boolean{
-        if(SmartLoops.v2OwnsAutomation)return false
         if(teamRetired(t)){
             suspendedTeams.remove(t.root)
             stopTeam(t.root,if(SystemClock.elapsedRealtime()>=t.deadline)"Time limit; partial results retained" else "Team ended")
@@ -988,7 +943,7 @@ class BrowserService:Service() {
         selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.agentSettingChanged={windows.values.toList().forEach{it.refreshAgentSetting()}};SmartLoops.agentRunChanged={id->windows[id]?.syncPromptHook();persistAgentRuntime()};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this);restoreAgentRuntime();ProjectTrackStore.load(this);initV2()
+    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.agentSettingChanged={windows.values.toList().forEach{it.refreshAgentSetting()}};SmartLoops.agentRunChanged={id->windows[id]?.syncPromptHook();persistAgentRuntime()};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this);restoreAgentRuntime();ProjectTrackStore.load(this);initProjectTracking()
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -1090,7 +1045,6 @@ class BrowserService:Service() {
             windows.remove(s.id);BrowserState.sessions.remove(s);w.dispose();refreshDock();Toast.makeText(this,tr("Pencere açılamadı","Could not open window"),Toast.LENGTH_SHORT).show();null}
     }
     private fun remove(w:BrowserWindow){
-        runCatching{v2Runtime?.removed(w.s.id)}.onFailure{v2Notice("V2 kapatma kaydı doğrulanamadı.")}
         BrowserState.sessions.filter{it.agentParent==w.s.id}.forEach{it.agentParent="";it.agentAlias="";it.agentRole=""}
         teamOf(w.s.id)?.let{t->
             if(t.root==w.s.id){stopTeam(t.root);teams.remove(t.root);teamCounts.remove(t.root);persistAgentRuntime()}
@@ -1103,7 +1057,7 @@ class BrowserService:Service() {
         if(windows.isEmpty()){closeSessionChooser();stopSelf()} else {notifyForeground();refreshDock()}}
     private fun focus(w:BrowserWindow){windows.values.forEach{if(it!==w)it.setFocus(false)};w.setFocus(true)}
     override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
-    override fun onDestroy(){persistAgentRuntime();shuttingDown=true;v2Handler.removeCallbacks(v2Tick);runCatching{v2Runtime?.halt()};PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;SmartLoops.agentRunChanged=null;SmartLoops.v2WindowOccupied=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){persistAgentRuntime();shuttingDown=true;projectHandler.removeCallbacks(projectTick);PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;SmartLoops.agentRunChanged=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -1859,54 +1813,6 @@ class BrowserService:Service() {
             if(!SmartLoops.agentEnabled)teamOf(s.id)?.let{stopTeam(it.root)}
             syncPromptHook(true)
         }
-        private var v2Observation:V2ObservedPage?=null
-        private var v2ObservationPending=false
-        private var v2ObservationTicket=0L
-        internal fun v2Sending()=quickSending||nativeSending
-        internal fun v2Surface():V2WebSurface=object:V2WebSurface{
-            override val id get()=s.id
-            override val url get()=web.url.orEmpty()
-            override val observation get()=v2Observation
-            override val canWrite get()=attached&&!rendererUnresponsive&&!quickSending&&!nativeSending&&
-                !nativeOpen&&nativeDraft.text.isBlank()&&!historyBusy&&s.phase!=Phase.ACTION
-            override fun readHistory(url:String,count:Int,done:(V2History?)->Unit){
-                val v=web;val epoch=pageEpoch
-                if(!attached||rendererUnresponsive||!AgentProject.sameConversation(url,v.url.orEmpty())){
-                    done(null);return
-                }
-                val expected=v.url.orEmpty()
-                v.evaluateJavascript("typeof window.__floatingV2History==='function'?window.__floatingV2History("+
-                    JSONObject.quote(expected)+","+count.coerceIn(1,50)+"):null"){raw->
-                    if(!attached||web!==v||pageEpoch!=epoch||v.url!=expected)done(null)
-                    else done(runCatching{V2History.decode(raw?:"null")}.getOrNull())
-                }
-            }
-            override fun send(url:String,text:String,guard:()->Boolean,done:(Boolean)->Unit){
-                if(!canWrite||!guard()){done(false);return}
-                sendPreparedMessage(url,text,null,{!shuttingDown&&SmartLoops.v2OwnsAutomation&&guard()}){error->done(error.isEmpty())}
-            }
-        }
-        internal fun v2SafeClose(expected:String):Boolean{
-            val o=v2Observation?:return false
-            return attached&&o.url==web.url&&System.currentTimeMillis()-o.observedAt in 0..V2WebPort.MAX_OBSERVATION_AGE&&
-                (o.state==V2PageState.READY||o.fault=="CONTEXT_LIMIT"&&o.draftClear)&&
-                v2Surface().canWrite&&AgentProject.sameConversation(expected,o.url)
-        }
-        private fun pollV2(){
-            if(v2ObservationPending||!attached||rendererUnresponsive)return
-            val v=web;val epoch=pageEpoch;val ticket=++v2ObservationTicket
-            v2ObservationPending=true
-            val timeout=Runnable{if(ticket==v2ObservationTicket){v2ObservationTicket++;v2ObservationPending=false}}
-            root.postDelayed(timeout,10_000L)
-            v.evaluateJavascript("typeof window.__floatingV2Snapshot==='function'?window.__floatingV2Snapshot():null"){raw->
-                root.removeCallbacks(timeout)
-                if(ticket!=v2ObservationTicket)return@evaluateJavascript
-                v2ObservationPending=false
-                if(attached&&v===web&&pageEpoch==epoch){
-                    v2Observation=runCatching{V2ObservedPage.decode(raw?:"null",System.currentTimeMillis())}.getOrNull()
-                }
-            }
-        }
         private var quickSending by mutableStateOf(false)
         private var nativeDraft by mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
         private var nativeDraftUrl by mutableStateOf("")
@@ -1924,7 +1830,6 @@ class BrowserService:Service() {
             if(replyPopupId==s.id)closeReplyPopup()
         }
         private fun tickLoop(revision:Int,url:String){
-            if(SmartLoops.v2Blocks(s.id))return
             val reply=completedReply?.takeIf{it.revision==revision&&it.url==url}
             if(reply!=null&&AutomationSafetyStop.detected(reply.text)||ProjectTrackStore.rootFor(s.id)?.let{ProjectTrackStore.boards[it]?.safetyStopped}==true){SmartLoops.stop(s.id,"Platform safety notice; stopped");return}
             if(!teamOnline||teamPageFault.isNotBlank()||rendererUnresponsive){
@@ -2004,7 +1909,6 @@ class BrowserService:Service() {
                 val seconds=NaturalLoopProposal.seconds(reply.text)
                 if(seconds!=null){
                     val status=if(started)"scheduled" else when{
-                        SmartLoops.v2Blocks(s.id)->"old_delivery_unresolved"
                         natural?.optBoolean("freshLoopTurn")!=true->"not_fresh"
                         reply.truncated->"truncated"
                         reply.userMessageId.isBlank()->"missing_turn"
@@ -2014,7 +1918,6 @@ class BrowserService:Service() {
                     SmartLoops.agentDiagnostics[s.id]="loop:"+status
                     diagnostic(s.id,"loop",status)
                     Toast.makeText(this@BrowserService,if(started)"Loop: $seconds saniye" else "Loop kurulamadı: "+when(status){
-                        "old_delivery_unresolved"->"eski gönderim belirsiz"
                         "not_fresh"->"yeni yanıt doğrulanamadı"
                         "missing_turn"->"sohbet mesajı tanınamadı"
                         "route_mismatch"->"sohbet adresi değişti"
@@ -2275,35 +2178,35 @@ class BrowserService:Service() {
         }
         internal fun sendProjectAssignment(board:ProjectBoard,m:ProjectMember){
             val expected=m.url
-            if(m.tab!=s.id||expected!=s.url||expected!=web.url||!teamCanSend()||!teamDraftClear||SmartLoops.v2Blocks(s.id)||AutomationSafetyStop.detected(completedReply?.text.orEmpty()))return
+            if(m.tab!=s.id||expected!=s.url||expected!=web.url||!teamCanSend()||!teamDraftClear||AutomationSafetyStop.detected(completedReply?.text.orEmpty()))return
             if(!ProjectTrackStore.claimAssignment(this@BrowserService,board.root,board.round,m.alias))return
             fun authorized():Boolean{
                 val current=ProjectTrackStore.boards[board.root]?:return false
                 val member=current.members.firstOrNull{it.alias==m.alias}?:return false
                 val parent=windows[current.root]?:return false
-                return current.round==board.round&&!current.paused&&current.mode!=ProjectMode.MANUAL&&current.link==board.link&&parent.s.url==current.url&&parent.s.phase !in setOf(Phase.ERROR,Phase.ACTION)&&member.tab==s.id&&member.url==expected&&member.dispatch==ProjectDispatch.SENDING&&attached&&web.url==expected&&teamOnline&&teamPageFault.isBlank()&&s.phase in setOf(Phase.IDLE,Phase.READY)&&!nativeOpen&&nativeDraft.text.isBlank()&&!SmartLoops.blocksManual(s.id)&&!SmartLoops.v2Blocks(s.id)
+                return current.round==board.round&&!current.paused&&current.mode!=ProjectMode.MANUAL&&current.link==board.link&&parent.s.url==current.url&&parent.s.phase !in setOf(Phase.ERROR,Phase.ACTION)&&member.tab==s.id&&member.url==expected&&member.dispatch==ProjectDispatch.SENDING&&attached&&web.url==expected&&teamOnline&&teamPageFault.isBlank()&&s.phase in setOf(Phase.IDLE,Phase.READY)&&!nativeOpen&&nativeDraft.text.isBlank()&&!SmartLoops.blocksManual(s.id)
             }
             diagnostic(s.id,"project_assignment","started")
             sendPreparedMessage(expected,ProjectMessages.automaticAgent(board.link,m.alias,board.round),null,::authorized){error->
                 ProjectTrackStore.finishAssignment(this@BrowserService,board.root,board.round,m.alias,web.url.orEmpty(),error.isEmpty())
                 diagnostic(s.id,"project_assignment",if(error.isEmpty())"confirmed" else "uncertain")
-                if(error.isNotEmpty())v2Notice(m.alias+" görevi doğrulanamadı; otomatik tekrar yapılmadı.")
+                if(error.isNotEmpty())projectNotice(m.alias+" görevi doğrulanamadı; otomatik tekrar yapılmadı.")
             }
         }
         internal fun sendProjectReview(board:ProjectBoard){
             val reply=completedReply?:return
-            if(board.root!=s.id||board.url!=s.url||reply.url!=s.url||reply.truncated||reply.userMessageId.isBlank()||s.phase!=Phase.READY||!teamCanSend()||!teamDraftClear||SmartLoops.v2Blocks(s.id)||AutomationSafetyStop.detected(reply.text))return
+            if(board.root!=s.id||board.url!=s.url||reply.url!=s.url||reply.truncated||reply.userMessageId.isBlank()||s.phase!=Phase.READY||!teamCanSend()||!teamDraftClear||AutomationSafetyStop.detected(reply.text))return
             if(!ProjectTrackStore.claimReview(this@BrowserService,board.root,board.round))return
             fun authorized():Boolean{
                 val current=ProjectTrackStore.boards[board.root]?:return false
                 return current.round==board.round&&current.mode==ProjectMode.AUTO&&!current.paused&&current.review==ProjectReview.SENDING&&current.url==s.url&&current.link==board.link&&projectAllReported(current)&&
-                    current.members.all{m->windows[m.tab]?.let{it.s.url==m.url&&it.s.phase==Phase.READY}==true}&&attached&&web.url==reply.url&&completedReply==reply&&s.phase==Phase.READY&&teamOnline&&teamPageFault.isBlank()&&!nativeOpen&&nativeDraft.text.isBlank()&&!SmartLoops.blocksManual(s.id)&&!SmartLoops.v2Blocks(s.id)
+                    current.members.all{m->windows[m.tab]?.let{it.s.url==m.url&&it.s.phase==Phase.READY}==true}&&attached&&web.url==reply.url&&completedReply==reply&&s.phase==Phase.READY&&teamOnline&&teamPageFault.isBlank()&&!nativeOpen&&nativeDraft.text.isBlank()&&!SmartLoops.blocksManual(s.id)
             }
             diagnostic(s.id,"project_review","started")
             sendQuickReply(reply,ProjectMessages.automaticReview(board.link),{error->
                 ProjectTrackStore.finishReview(this@BrowserService,board.root,board.round,error.isEmpty())
                 diagnostic(s.id,"project_review",if(error.isEmpty())"confirmed" else "uncertain")
-                if(error.isNotEmpty())v2Notice("Proje bildirimi doğrulanamadı; otomatik tekrar yapılmadı.")
+                if(error.isNotEmpty())projectNotice("Proje bildirimi doğrulanamadı; otomatik tekrar yapılmadı.")
             },::authorized)
         }
         internal fun prepareProjectDraft(expected:String,text:String){
@@ -2497,7 +2400,6 @@ class BrowserService:Service() {
         private var menuOpen by mutableStateOf(false)
         private var menuAddressRequest by mutableStateOf(false)
         private var menuSection by mutableStateOf(BrowserMenuSection.MAIN)
-        private var v2SkipConfirm by mutableStateOf("")
         private var pickerOpen=false
         private var fileCallback:ValueCallback<Array<Uri>>?=null
         private var deliveringBatch:UploadBatch?=null
@@ -2595,7 +2497,6 @@ class BrowserService:Service() {
                 if(!attached)return
                 val v=web
                 val url=v.url
-                if(AgentProject.fromChat(url.orEmpty())!=null||AgentProject.fromHome(url.orEmpty())!=null)pollV2()
                 if(!pollPending&&chatHost(Uri.parse(url?:"").host)){
                     val epoch=pageEpoch
                     pollPending=true
@@ -3795,7 +3696,6 @@ class BrowserService:Service() {
                 BrowserMenuSection.PAGE->tr("Sayfa","Page")
                 BrowserMenuSection.WORKSPACE->tr("Çalışma alanı","Workspace")
                 BrowserMenuSection.REOPEN->tr("WebView'i yeniden aç","Reopen WebView")
-                BrowserMenuSection.V2->"Eski otomasyon kayıtları"
                 BrowserMenuSection.PROJECT->tr("Proje takibi","Project tracking")
             }
             BoxWithConstraints(Modifier.fillMaxSize()){
@@ -3836,8 +3736,6 @@ class BrowserService:Service() {
                                 }
                                 BrowserMenuSection.CHAT->{
                                     MenuRow(tr("Proje takibi","Project tracking"),onClick={menuSection=BrowserMenuSection.PROJECT},arrow=true)
-                                    if(AgentProject.fromChat(s.url)!=null)MenuRow("Eski otomasyon kayıtları",
-                                        onClick={v2SkipConfirm="";menuSection=BrowserMenuSection.V2},detail=tr("Deneysel motor · durum ve kontrol","Experimental engine · status and control"),arrow=true)
                                     MenuRow(tr("Prompt ve Hook araçları","Prompt and hook tools"),onClick={openPromptHooks()},arrow=true,detail=PromptHooks.displayName(s.url))
                                     MenuRow("Compact",onClick={close();openChatCompact()},detail=tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),arrow=true)
                                     MenuRow(tr("Tanıla","Diagnostics"),onClick={close();exportGroupDiagnostics(this@BrowserWindow)},detail=tr("Downloads · tek JSON · sohbet metni ve oturum bilgileri hariç","Downloads · single JSON · excludes chat text and credentials"))
@@ -3858,13 +3756,13 @@ class BrowserService:Service() {
                                         onTransfer={target->
                                             val next=windows[target.id]
                                             val reply=next?.completedReply
-                                            if(next==null||next.s.url!=target.url||next.s.phase!=Phase.READY||reply==null||reply.truncated||reply.userMessageId!=target.turn||AutomationSafetyStop.detected(reply.text)||SmartLoops.v2Blocks(target.id))false
+                                            if(next==null||next.s.url!=target.url||next.s.phase!=Phase.READY||reply==null||reply.truncated||reply.userMessageId!=target.turn||AutomationSafetyStop.detected(reply.text))false
                                             else if(ProjectTrackStore.transfer(this@BrowserService,rootWindow.s.id,target)){
                                                 windows.values.filter{it.s.agentParent==rootWindow.s.id}.forEach{it.s.agentParent=target.id}
                                                 BrowserState.store(this@BrowserService);refreshDock();true
                                             }else false
                                         },
-                                        canStart=!(SmartLoops.v2Blocks(rootWindow.s.id)||teams[rootWindow.s.id]?.let{!it.closed&&SmartLoops.agentEnabled}==true||SmartLoops.visibleRun(rootWindow.s)?.let{it.agentKey.isNotBlank()&&it.blocksNewStart(SystemClock.elapsedRealtime())}==true))
+                                        canStart=!(teams[rootWindow.s.id]?.let{!it.closed&&SmartLoops.agentEnabled}==true||SmartLoops.visibleRun(rootWindow.s)?.let{it.agentKey.isNotBlank()&&it.blocksNewStart(SystemClock.elapsedRealtime())}==true))
                                 }
                                 BrowserMenuSection.PAGE->{
                                     MenuTiles(tr("Adres aç","Open address"),{close();menuAddressRequest=true},tr("İleri","Forward"),{close();if(web.canGoForward())web.goForward()},rightEnabled=web.canGoForward())
@@ -3883,50 +3781,6 @@ class BrowserService:Service() {
                                     HorizontalDivider(color=Ink)
                                     MenuRow(tr("Pencereyi kapat","Close window"),color=Color(0xFFFFA0A7),onClick={close();remove(this@BrowserWindow)})
                                     MenuRow(tr("Uygulamayı kapat","Exit app"),detail=tr("Oturumları kaydet ve çık","Save sessions and exit"),color=Color(0xFFFFA0A7),onClick={close();saveAndCloseApplication()})
-                                }
-                                BrowserMenuSection.V2->{
-                                    val revision=v2StatusRevision
-                                    val runtime=v2Runtime
-                                    val snapshot=remember(revision){runCatching{runtime?.snapshot()}.getOrNull()}
-                                    val group=snapshot?.groups?.firstOrNull{g->g.slots.any{it.windowId==s.id}}
-                                        ?:snapshot?.groups?.firstOrNull{g->AgentProject.sameConversation(g.slots[0].conversation,s.url)}
-                                    MenuRow(if(snapshot?.maySend()==true)"V2 durdur" else "Eski kayıtları duraklatılmış tut",
-                                        onClick={close();toggleV2(this@BrowserWindow)},
-                                        detail=if(snapshot?.maySend()==true)"Otomasyon etkin" else "Kayıtlar korunur")
-                                    if(group!=null&&snapshot!=null){
-                                        Text(runtime?.observationStatus(s.id).orEmpty(),fontSize=12.sp,color=Muted)
-                                        for(v in group.slots){
-                                            val label=if(v.number==0)"0 · Orkestratör" else "A"+v.number
-                                            val loop=snapshot.loops.firstOrNull{it.address.group==group.id&&it.address.slot==v.number}
-                                            val status=when(v.state){
-                                                V2TaskState.EMPTY->"BOŞ";V2TaskState.OPENING->"AÇILIYOR";V2TaskState.WORKING->"ÇALIŞIYOR"
-                                                V2TaskState.WAITING->"BEKLİYOR";V2TaskState.DONE->"TAMAMLANDI"
-                                                V2TaskState.STOPPED->"DURDU";V2TaskState.ERROR->"HATA"
-                                            }
-                                            MenuRow(label+" · "+status,enabled=v.windowId.isNotBlank()&&windows.containsKey(v.windowId),
-                                                onClick={close();selectWindow(v.windowId)},
-                                                detail=listOf(v.task,v.note,loop?.let{"Loop "+it.status.name+" · "+it.count+"/30"}.orEmpty()).filter{it.isNotBlank()}.joinToString(" · ").take(500))
-                                        }
-                                        for(m in snapshot.messages.filter{it.target.group==group.id&&it.blocksLane()}.take(24)){
-                                            val unknown=m.state==V2Delivery.UNCERTAIN||m.uncertainUntil!=0L
-                                            Text("Slot "+m.target.slot+" · "+m.state.name+" · "+m.issue.take(100),fontSize=12.sp,color=Muted)
-                                            if(m.state==V2Delivery.FAILED&&m.decisionRequired){
-                                                if(!unknown)MenuRow("Kesin gönderilmedi · yeniden dene",onClick={
-                                                    if(runtime?.retry(m.id)!=true)v2Notice("Yeniden deneme mümkün değil.")
-                                                    v2StatusRevision=runtime?.snapshot()?.revision?:revision
-                                                })
-                                                MenuRow(if(v2SkipConfirm==m.id)"Onayla: gönderimi tekrar etmeden geç" else
-                                                    if(unknown)"Belirsiz gönderim · kararı onayla" else "Gönderimi atla",
-                                                    color=Color(0xFFFFA0A7),onClick={
-                                                        if(v2SkipConfirm!=m.id)v2SkipConfirm=m.id
-                                                        else{
-                                                            if(runtime?.skip(m.id)!=true)v2Notice("Kayıt değişti; tekrar kontrol et.")
-                                                            v2SkipConfirm="";v2StatusRevision=runtime?.snapshot()?.revision?:revision
-                                                        }
-                                                    },detail=if(unknown)"Teslim edilmiş olabilir. Otomatik tekrar yok." else "Mesaj kaydı saklanır.")
-                                            }
-                                        }
-                                    }else Text("Hazır bir proje sohbetinde etkinleştir.",fontSize=12.sp,color=Muted)
                                 }
                                 BrowserMenuSection.REOPEN->{
                                     Text(tr("Adres ve hesap korunur. Gönderilmemiş taslaklar, üretim ve indirme kesilebilir.","URL and sign-in are retained. Unsent drafts, generation and downloads may be interrupted."),fontSize=12.sp,color=Muted,modifier=Modifier.padding(6.dp))
@@ -4071,7 +3925,7 @@ class BrowserService:Service() {
 internal enum class ChromeAction(val label:String){
     BACK("Geri"),SESSIONS("Oturum"),MINIMIZE("Küçült"),EXPAND("Büyüt"),FLOAT("Yüzen"),WRITE("Yaz"),TASK("Görev"),MENU("Menü")
 }
-internal enum class BrowserMenuSection{MAIN,CHAT,PAGE,WORKSPACE,REOPEN,V2,PROJECT}
+internal enum class BrowserMenuSection{MAIN,CHAT,PAGE,WORKSPACE,REOPEN,PROJECT}
 internal object BrowserMenuLayout{
     fun width(windowDp:Int)=(windowDp-12).coerceIn(1,300)
     fun height(windowDp:Int)=(windowDp-12).coerceIn(1,390)

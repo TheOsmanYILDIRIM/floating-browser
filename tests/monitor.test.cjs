@@ -32,7 +32,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,v2:()=>w.__floatingV2Snapshot(),diagnostics:()=>w.__floatingDiagnostics(),scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
+ return{out,loc,mediaErrors,diagnostics:()=>w.__floatingDiagnostics(),scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key)=>w.__floatingReadReply(key),setAgent:(key)=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',agentKey:key}),agentResponse(text){agentResponse=text},agentUser(text,attrs={}){agentUser={...el,innerText:text,textContent:text,getAttribute:k=>k==='data-message-author-role'?'user':attrs[k]??null,compareDocumentPosition:()=>4};},prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
 test('diagnostic export reports command type without transcript or capability',()=>{
  const f=fixture(),key='0123456789abcdef0123456789abcdef';
@@ -1430,69 +1430,6 @@ test("project history removal requires a stable before list and preserved exact 
  ids=["worker","peer","another"];assert.equal(snapshot(),"WAITING");
  ids=["worker","root"];assert.equal(snapshot(),"WAITING");
  loc.href=origin+"/";assert.equal(snapshot(before),"UNSAFE");
-});
-
-test('V2 observation exposes stable user IDs without legacy capability or content hash',()=>{
- const f=fixture('https://chatgpt.com/g/project-x/c/chat-1');
- f.agentUser('Plain task',{'data-message-id':'user-first'});
- f.agentResponse('Plain answer');f.change('BUSY');f.change('AGENT_REPLY');f.advance(1800);
- const s=f.v2();
- assert.equal(s.lastUserTurn,'user-first');assert.equal(s.previousUserTurn,'');
- assert.equal(s.lastUserText,'Plain task');assert.equal(s.reply.userTurn,'user-first');
- assert.equal(s.reply.text,'Plain answer');
- const g=fixture('https://chatgpt.com/g/project-x/c/chat-2');
- g.agentUser('Identical text without ID');g.change('AGENT_REPLY');
- assert.equal(g.v2().lastUserTurn,'');assert.equal(g.v2().state,'UI_CHANGED');
- assert.equal(g.v2().reply,null);
-});
-test('V2 observation distinguishes platform and busy states without writing',()=>{
- const f=fixture('https://chatgpt.com/g/project-x/project');
- assert.equal(f.v2().hasUser,false);
- f.change('BUSY');assert.equal(f.v2().state,'BUSY');
- f.change('ERROR');assert.equal(f.v2().state,'PLATFORM_BLOCKED');
-});
-
-test("V2 terminal recovery does not need a legacy capability or observed BUSY",()=>{
- const f=fixture('https://chatgpt.com/g/project-x/c/fast');
- f.agentUser('task',{'data-message-id':'new-user'});
- f.agentResponse('ISTEKLER\n[LOOP 20]\nISTEKLER SONU');
- f.change('AGENT_REPLY');
- assert.equal(f.v2().reply,null);
- f.advance(1800);
- assert.equal(f.v2().reply.text,'ISTEKLER\n[LOOP 20]\nISTEKLER SONU');
- assert.equal(f.readReply(),null); // legacy completion state untouched
-});
-test("V2 stable idle exact envelope recovers fast reply with missing terminal controls",()=>{
- const f=fixture('https://chatgpt.com/g/project-x/c/fast');
- f.agentUser('task',{'data-message-id':'new-user'});
- f.agentResponse('ISTEKLER\n[LOOP 20]\nISTEKLER SONU');
- f.change('AGENT_REPLY_NO_TERMINAL');
- assert.equal(f.v2().reply,null);
- f.advance(4499);assert.equal(f.v2().reply,null);
- f.advance(1);assert.equal(f.v2().reply.userTurn,'new-user');
- f.change('BUSY');assert.equal(f.v2().reply,null);
-});
-test("V2 preserves Markdown soft breaks and quote/code boundaries",()=>{
- const loc={hostname:"chatgpt.com",href:"https://chatgpt.com/g/project-x/c/soft",origin:"https://chatgpt.com"},w={};w.top=w;
- let now=0;
- const text=value=>({nodeType:3,nodeValue:value,textContent:value});
- const elem=(tag,children)=>({tagName:tag,childNodes:children,textContent:children.map(x=>x.textContent).join("")});
- const block=elem("DIV",[elem("P",[text("ISTEKLER\n[LOOP 20]\nISTEKLER SONU")])]);
- block.innerText="ISTEKLER [LOOP 20] ISTEKLER SONU";
- const user={getClientRects:()=>[{}],getAttribute:k=>k==="data-message-author-role"?"user":k==="data-message-id"?"u":null,innerText:"task",compareDocumentPosition:()=>4};
- const assistant={getClientRects:()=>[{}],getAttribute:k=>k==="data-message-author-role"?"assistant":null,querySelector:()=>block,querySelectorAll:()=>[block],closest:()=>({querySelector:()=>({})})};
- const editor={getClientRects:()=>[{}],innerText:""};
- const doc={documentElement:{},addEventListener(){},querySelectorAll(s){
-   if(s==='[data-message-author-role]')return [user,assistant];
-   if(s.includes('prompt-textarea'))return [editor];
-   return [];
- }};
- vm.runInNewContext(source,{window:w,location:loc,navigator:{},document:doc,Date:{now:()=>now},MutationObserver:class{observe(){}},setInterval(){},setTimeout(){},clearTimeout(){},HTMLAnchorElement:class{}});
- assert.equal(w.__floatingV2Snapshot().reply,null);
- now=1800;assert.equal(w.__floatingV2Snapshot().reply.text,"ISTEKLER\n[LOOP 20]\nISTEKLER SONU");
- block.childNodes=[elem("PRE",[text("ISTEKLER\n[LOOP 20]\nISTEKLER SONU")])];
- assert.equal(w.__floatingV2Snapshot().reply,null);
- now=3600;assert.equal(w.__floatingV2Snapshot().reply.text,"~~~\nISTEKLER\n[LOOP 20]\nISTEKLER SONU\n~~~");
 });
 
  test("Natural Loop fast response recovers only a fresh paired completed duration",()=>{

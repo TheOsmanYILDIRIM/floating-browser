@@ -270,19 +270,13 @@ internal object SmartLoops{
     val runs=mutableStateMapOf<String,LoopRun>()
     val agentDiagnostics=mutableStateMapOf<String,String>()
     private var legacyAgentEnabled by mutableStateOf(false)
-    var v2OwnsAutomation by mutableStateOf(false)
-        private set
-    val agentEnabled get()=legacyAgentEnabled&&!v2OwnsAutomation
-    fun setV2Owner(value:Boolean){v2OwnsAutomation=value}
-    var v2WindowOccupied:((String)->Boolean)?=null
-    fun v2Blocks(id:String)=v2OwnsAutomation&&runCatching{v2WindowOccupied?.invoke(id)!=false}.getOrDefault(true)
+    val agentEnabled get()=legacyAgentEnabled
     var agentSettingChanged:(()->Unit)?=null
     var agentRunChanged:((String)->Unit)?=null
     private var loaded=false
     fun setAgentEnabled(c:Context,enabled:Boolean):Boolean{
         load(c)
         if(enabled)return false // old embedded command protocol is retired
-        if(v2OwnsAutomation)return true
         if(agentEnabled==enabled)return true
         if(!prefs(c).edit().putBoolean("agent_global_enabled",enabled).commit())return false
         legacyAgentEnabled=enabled
@@ -363,7 +357,7 @@ internal object SmartLoops{
         val id=session.id;val now=SystemClock.elapsedRealtime()
         if(reply.url!=session.url||reply.userMessageId.isBlank())return false
         if(AutomationSafetyStop.detected(reply.text)){stop(id,"Platform safety notice; stopped");return false}
-        if(!fresh||reply.truncated||v2Blocks(id))return false
+        if(!fresh||reply.truncated)return false
         val seen=naturalSeen.getOrPut(id){linkedSetOf()}
         if(!seen.add(reply.url+"|"+reply.userMessageId))return false
         if(seen.size>256)seen.remove(seen.first())
@@ -387,7 +381,7 @@ internal object SmartLoops{
     }
     private fun startApprovedOnce(session:Session,reply:CompletedReply,seconds:Int,grantDeadline:Long):Boolean{
         if(seconds !in 10..3600||AutomationSafetyStop.detected(reply.text))return false
-        if(v2Blocks(session.id)||reply.truncated||reply.url!=session.url||reply.userMessageId.isBlank()||recentChatKey(session.url)==null||runs[session.id]?.let{it.pending||it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)||it.expectedUserTurn==reply.userMessageId}==true)return false
+        if(reply.truncated||reply.url!=session.url||reply.userMessageId.isBlank()||recentChatKey(session.url)==null||runs[session.id]?.let{it.pending||it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)||it.expectedUserTurn==reply.userMessageId}==true)return false
         val now=SystemClock.elapsedRealtime();val delay=seconds*1000L
         val spec=LoopSpec("Zamanlı kontrol",NaturalLoopProposal.MESSAGE,LoopTrigger.once,delay,"",delay+60000L,1)
         runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,session.url,minOf(now+spec.maxDuration,grantDeadline),now+delay,seen=reply.revision,waitStarted=now,expectedUserTurn=reply.userMessageId)
@@ -395,7 +389,6 @@ internal object SmartLoops{
         return true
     }
     fun start(session:Session,spec:LoopSpec):Boolean{
-        if(v2Blocks(session.id))return false
         if(recentChatKey(session.url)==null||runs[session.id]?.let{it.pending||it.status==LoopStatus.RUNNING}==true)return false
         val now=SystemClock.elapsedRealtime()
         val wait=if(spec.trigger==LoopTrigger.at){
@@ -410,7 +403,6 @@ internal object SmartLoops{
         return true
     }
     fun tick(id:String,url:String,phase:Phase,reply:CompletedReply?,freshUserGrant:Boolean=false,send:(String,()->Boolean,(String)->Unit)->Unit){
-        if(v2Blocks(id))return
         val run=runs[id]?:return
         if(run.agentKey.isNotEmpty()&&!agentEnabled)return
         if(run.obsolete(SystemClock.elapsedRealtime())){
@@ -428,7 +420,7 @@ internal object SmartLoops{
         if(decision.run.status==LoopStatus.PAUSED||decision.run.status==LoopStatus.STOPPED)naturalChains.remove(id)
         if(!decision.send)return
         val token=run.token
-        val guard={!v2Blocks(id)&&runs[id]?.let{it.token==token&&it.pending&&it.status==LoopStatus.RUNNING&&(it.agentKey.isEmpty()||agentEnabled)&&SystemClock.elapsedRealtime()<it.deadline}==true}
+        val guard={runs[id]?.let{it.token==token&&it.pending&&it.status==LoopStatus.RUNNING&&(it.agentKey.isEmpty()||agentEnabled)&&SystemClock.elapsedRealtime()<it.deadline}==true}
         val message=if(run.agentKey.isNotEmpty())AgentLoopProtocol.wakeMessage(run.agentKey,run.count+1) else run.spec.message
         send(message,guard){error->
             val current=runs[id]
@@ -450,7 +442,6 @@ internal object SmartLoops{
         return AgentLoopProtocol.compactSetupPrompt(run.agentKey,run.spec.maxRuns-run.count,remaining)
     }
     fun resume(session:Session):Boolean{
-        if(v2Blocks(session.id))return false
         val r=runs[session.id]?:return false
         val now=SystemClock.elapsedRealtime()
         if(r.status!=LoopStatus.PAUSED||r.pending||r.url!=session.url||now>=r.deadline||r.expectedUserTurn.isNotEmpty())return false
