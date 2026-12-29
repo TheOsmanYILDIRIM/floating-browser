@@ -6,7 +6,7 @@ const source=fs.readFileSync('app/src/main/assets/browser.js','utf8');
 const loopInstruction="Gerekirse mevcut görev için Smart Loop'u kullan. Gerekiyorsa yanıtın sonunda, kod bloğu dışında Senden şunları istiyorum: satırını yaz; istekleri boş satırla ayır (en çok 12); İsteklerim bu kadar. satırıyla bitir. Yetki sınırlarını ve gerçek onayları koru. Mevcut görev için ek izin istemeden: 60 saniye sonra bana tekrar yaz. (10–3600 sn) / Döngüyü tamamla. / Döngüyü durdur. / Yanıtımı bekle.";
 const naturalWake="Önceki görevi kontrol et. "+loopInstruction;
 function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=undefined){
- let state='IDLE',now=0,next=1,observer,periodic,agentUser=null,agentResponse=null,quotedRelay=false;
+ let state='IDLE',now=0,next=1,observer,periodic,agentUser=null,agentResponse=null,quotedRelay=false,headingMode=false;
  const timers=new Map(),out=[],mediaErrors=[],listeners={};
  const el={getClientRects:()=>[{}],innerText:'network error'};
  const send={getClientRects:()=>[{}],disabled:false,getAttribute:k=>k==="data-testid"?"send-button":null};
@@ -20,7 +20,20 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
   document:{documentElement:{},addEventListener(name,fn){(listeners[name]??=[]).push(fn)},querySelectorAll(s){
    if(s==='[data-message-author-role]'&&agentUser&&['AGENT_REPLY','AGENT_REPLY_NO_TERMINAL','AGENT_TEAM_REPLY'].includes(state)){
      const response=agentResponse??(state==='AGENT_TEAM_REPLY'?'Hazırım, görevimi bekliyorum.':'Working\nSenden şunları istiyorum:\n10 saniye sonra bana tekrar yaz.\nİsteklerim bu kadar.');
+     if(headingMode)return [];
      return [agentUser,{...el,innerText:response,textContent:response,querySelectorAll:s=>s==="pre,blockquote,code"&&quotedRelay?[{innerText:response}]:[],getAttribute:k=>k==='data-message-author-role'?'assistant':k==='data-message-id'?'assistant-new':null,closest:()=>({querySelector:()=>state==='AGENT_REPLY'?el:null})}];
+   }
+   if(s==="h4[data-conversation-role]"&&headingMode&&agentUser&&state==="AGENT_REPLY"){
+     return ["user","assistant"].map((kind,index)=>{
+       const value=kind==="user"?agentUser.innerText:agentResponse;
+       const body={...el,innerText:value,textContent:value};
+       const h={...el,tagName:"H4",getAttribute:k=>k==="data-conversation-role"?kind:null,nextElementSibling:body};
+       const turn={...el,children:[h,body],innerText:"Heading\\n"+value,getAttribute:()=>null,
+         querySelector:s=>s==="h4[data-conversation-role]"?h:null,
+         querySelectorAll:s=>s==="h4[data-conversation-role]"?[h]:[],
+         contains:n=>n===h||n===body,compareDocumentPosition:()=>index===0?4:2};
+       h.parentElement=turn;return h;
+     });
    }
    if(s.includes('stop-button'))return state==='BUSY'?[el]:[];
    if(s==='[role="alert"]')return state==='ERROR'?[el]:[];
@@ -37,7 +50,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,diagnostics:()=>w.__floatingDiagnostics(),scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key,expected)=>w.__floatingReadReply(key,expected),orchSnapshot:()=>w.__floatingSnapshot(),setOrchestrator:(key,expected="")=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',orchestratorKey:key,orchestratorExpected:expected}),setAgent:(key,receipt=null,orch="")=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:loopInstruction,agentKey:key,loopInstruction,nativeReceipt:receipt,orchestratorKey:orch}),agentResponse(text){agentResponse=text},quoteRelay(v){quotedRelay=v},agentUser(text,attrs={},localSend=true){
+ return{out,loc,mediaErrors,diagnostics:(include=false)=>w.__floatingDiagnostics(include),headingMode:()=>{headingMode=true},scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key,expected)=>w.__floatingReadReply(key,expected),orchSnapshot:()=>w.__floatingSnapshot(),setOrchestrator:(key,expected="")=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',orchestratorKey:key,orchestratorExpected:expected}),setAgent:(key,receipt=null,orch="")=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:loopInstruction,agentKey:key,loopInstruction,nativeReceipt:receipt,orchestratorKey:orch}),agentResponse(text){agentResponse=text},quoteRelay(v){quotedRelay=v},agentUser(text,attrs={},localSend=true){
    if(localSend&&text.includes(loopInstruction)){
      editor.innerText=text;
      let prevented=false;
@@ -1062,4 +1075,29 @@ test("AI wake cannot confirm from busy or an unrelated new user turn",()=>{
  assert.equal(f.w.__floatingQuickStatus(),"WAIT");
  f.advance(30000);assert.equal(f.w.__floatingQuickStatus(),"UNCERTAIN");
  assert.equal(f.counts().clicks,1);
+});
+
+test("manual diagnostic export contains only the latest user and assistant messages",()=>{
+ const f=fixture(),key="a".repeat(32);
+ f.setAgent(key);f.agentUser("latest request "+loopInstruction);
+ f.agentResponse("latest answer");f.change("AGENT_REPLY");
+ assert.equal(f.diagnostics().lastMessages,undefined);
+ const report=f.diagnostics(true);
+ assert.equal(report.schema,2);assert.equal(report.lastMessages.user.text,"latest request "+loopInstruction);
+ assert.equal(report.lastMessages.assistant.text,"latest answer");
+ assert.equal(report.lastMessages.user.truncated,false);
+ assert.ok(!JSON.stringify(report).includes(key));
+ f.agentResponse("x".repeat(33000));f.change("AGENT_REPLY");
+ assert.equal(f.diagnostics(true).lastMessages.assistant.text.length,32000);
+ assert.equal(f.diagnostics(true).lastMessages.assistant.truncated,true);
+});
+test("role-heading-only turns expose the actual user and assistant content without headings",()=>{
+ const f=fixture(),key="a".repeat(32);
+ f.setAgent(key);f.headingMode();f.agentUser("latest natural request "+loopInstruction);
+ f.agentResponse("Görevimi tamamladım.");f.change("AGENT_REPLY");
+ const report=f.diagnostics(true);
+ assert.equal(report.userPresent,true);assert.equal(report.userIdPresent,true);
+ assert.equal(report.lastMessages.user.text,"latest natural request "+loopInstruction);
+ assert.equal(report.lastMessages.assistant.text,"Görevimi tamamladım.");
+ assert.equal(report.orchestratorCompletionShape,true);
 });

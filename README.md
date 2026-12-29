@@ -53,7 +53,7 @@ CI runs JavaScript and Android release tests, R8 and persistent certificate veri
 
 ## Feedback
 
-Include Android, WebView and app versions, exact reproduction steps and relevant error text. Remove private chat content and credentials from logs.
+Include Android, WebView and app versions, exact reproduction steps and relevant error text. The manual group diagnostic export includes only the latest visible user message and assistant response per scoped tab (up to 32,000 characters each, with truncation indicated). It is saved locally to Downloads, not uploaded automatically. Review and redact private message content and credentials before sharing. Structural diagnostic snapshots without the explicit export flag remain transcript-free.
 
 ---
 

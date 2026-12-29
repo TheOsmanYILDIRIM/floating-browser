@@ -39,10 +39,26 @@
        const candidate=messages[messages.length-1];
        if(candidate&&(!latest||(latest.compareDocumentPosition?.(candidate)&4)))latest=candidate;
      }
+     // Some ChatGPT turns expose only a role heading and its adjacent body.
+     // Never select the global ancestor containing multiple messages.
+     for(const h of all('h4[data-conversation-role]')){
+       const kind=h.getAttribute?.("data-conversation-role");
+       if(!["user","assistant"].includes(kind)||wanted&&kind!==wanted)continue;
+       const turn=h.parentElement,body=h.nextElementSibling;
+       if(!turn||!body||!visible(body)||!visible(turn)||
+         turn.querySelectorAll?.('h4[data-conversation-role]').length!==1)continue;
+       if(latest&&(turn.contains?.(latest)||latest.contains?.(turn)))continue;
+       if(!latest||(latest.compareDocumentPosition?.(turn)&4))latest=turn;
+     }
      return latest;
    }
+   function headingBody(e){
+     const h=Array.from(e?.children||[]).find(n=>n.tagName?.toLowerCase()==="h4"&&["user","assistant"].includes(n.getAttribute?.("data-conversation-role")));
+     return h?.nextElementSibling||null;
+   }
    function messageBody(e){
-     return e?.querySelector?.('[data-markdown-text-style],.markdown,[data-bubble-text]')||e;
+     const body=headingBody(e)||e;
+     return body?.querySelector?.('[data-markdown-text-style],.markdown,[data-bubble-text]')||body;
    }
    let completedSignature="",revision=0,quick=null,agentKey="",agentScope="",agentBaselineUser="",agentCandidate="",agentCandidateSince=0;
    // Orchestrator is explicitly enabled per chat. These values never enter a chat message.
@@ -376,9 +392,9 @@
      if(observed().state==="ACTION")return "APPROVAL";
      return "";
    }
-   // Explicit export only; no transcript, raw HTML, arbitrary attributes,
-   // cookies, storage, network bodies or credentials. Parent indexes preserve structure.
-   window.__floatingDiagnostics=()=>{
+   // Only the native manual export opts into the last two rendered messages.
+   // Default structural diagnostics remain transcript-free.
+   window.__floatingDiagnostics=(includeLastMessages=false)=>{
      const limit=4000,nodes=[],stack=document.documentElement?[[document.documentElement,-1,0]]:[];
      const ids=new Set(["prompt-textarea","composer-background","thread","main","sidebar","headlessui-portal-root"]);
      const tests=new Set(["send-button","stop-button","composer","conversation-turn","assistant-message","user-message","conversation-error","model-switcher-dropdown-button","attach-button","voice-mode-button","profile-button","conversation-options-button","sidebar-toggle-button"]);
@@ -413,10 +429,18 @@
      }
      const latest=latestMessage("assistant"),value=latest?replyText(latest):"";
      const op=relayTextAllowed(latest) ? relayDiagnostic(value) : "NONE";
-     const grant=agentEvidence(agentKey),c=composer();
-     return {schema:1,revision,phase:observed().state,grant:grant.grant,grantKind:grant.kind,wakeStep:grant.wakeStep??-1,
+     const grant=agentEvidence(agentKey),c=composer(),user=latestUser(),orch=orchestratorEvidence();
+     const report={schema:2,revision,phase:observed().state,grant:grant.grant,grantKind:grant.kind,wakeStep:grant.wakeStep??-1,
        deliveryHeaderPresent:!!grant.teamHeader,command:op,replyLength:value.length,
+       userPresent:!!user,userIdPresent:!!grantIdentity(user),userLength:user?userText(user).length:0,
+       orchestratorFresh:orch.fresh,orchestratorExpected:orch.expected,orchestratorSafe:orchestratorSafe(latest),
+       orchestratorCompletionShape:orchestratorShape(value),receiptMatched:!!nativeReceiptEvidence(user),
        composerPresent:!!c,draftPresent:!!c&&!!draft(c),fault:agentFault(),nodes,truncated:clipped||stack.length>0||nodes.length>=limit};
+     if(includeLastMessages===true){
+       const capture=(element,text)=>({present:!!element,text:text.slice(0,32000),length:text.length,truncated:text.length>32000});
+       report.lastMessages={user:capture(user,user?userText(user):""),assistant:capture(latest,value)};
+     }
+     return report;
    };
    // Read only the active tab, on explicit coordinator request. No history scan.
    // Chromium/ProseMirror can render adjacent paragraphs as two newlines

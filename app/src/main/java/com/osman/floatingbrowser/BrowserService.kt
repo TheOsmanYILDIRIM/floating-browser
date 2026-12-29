@@ -100,11 +100,11 @@ class BrowserService:Service() {
         diagnosticExporting=true
         val started=System.currentTimeMillis()
         val tabs=linkedMapOf<String,JSONObject>()
-        val native=JSONObject().put("schema",1).put("createdAt",started)
+        val native=JSONObject().put("schema",2).put("createdAt",started)
             .put("appVersion",runCatching{packageManager.getPackageInfo(packageName,0).versionName}.getOrNull()?:"unknown")
             .put("androidApi",Build.VERSION.SDK_INT).put("root",parent.s.id)
             .put("scope","selected coordinator and direct children only")
-            .put("privacy","No message text, drafts, raw URLs, credentials, cookies, storage or network bodies. Structural snapshot only.")
+            .put("privacy","Manual export includes latest user and assistant messages (up to 32000 characters each) from scoped chats. Messages may contain private information; review before sharing. No drafts, raw page URLs, cookies, credentials from storage or network bodies.")
         val orch=orchestrators[parent.s.id]
         native.put("orchestrator",JSONObject().put("present",orch!=null).put("active",orch?.active(parent.s.url)==true)
             .put("notice",orch?.stage?.notice?.name.orEmpty())
@@ -838,7 +838,7 @@ class BrowserService:Service() {
             var finished=false
             val timeout=Runnable{if(!finished){finished=true;done(native.put("domStatus","timeout"))}}
             root.postDelayed(timeout,4000L)
-            runCatching{v.evaluateJavascript("typeof window.__floatingDiagnostics==='function'?window.__floatingDiagnostics():null"){raw->
+            runCatching{v.evaluateJavascript("typeof window.__floatingDiagnostics==='function'?window.__floatingDiagnostics(true):null"){raw->
                 if(finished)return@evaluateJavascript
                 finished=true;root.removeCallbacks(timeout)
                 if(v!==web||epoch!=pageEpoch||url!=v.url||!attached){done(native.put("domStatus","changed"));return@evaluateJavascript}
@@ -2665,7 +2665,7 @@ class BrowserService:Service() {
                                 BrowserMenuSection.CHAT->{
                                     MenuRow(tr("Prompt ve Hook araçları","Prompt and hook tools"),onClick={openPromptHooks()},arrow=true,detail=PromptHooks.displayName(s.url))
                                     MenuRow("Compact",onClick={close();openChatCompact()},detail=tr("Ham / sıkıştırılmış sohbet","Raw / compact chat"),arrow=true)
-                                    MenuRow(tr("Tanıla","Diagnostics"),onClick={close();exportGroupDiagnostics(this@BrowserWindow)},detail=tr("Downloads · tek JSON · sohbet metni ve oturum bilgileri hariç","Downloads · single JSON · excludes chat text and credentials"))
+                                    MenuRow(tr("Tanıla","Diagnostics"),onClick={close();exportGroupDiagnostics(this@BrowserWindow)},detail=tr("Downloads · JSON · son iki mesaj dahil; paylaşmadan kontrol et","Downloads · JSON · includes last two messages; review before sharing"))
                                     MenuRow(if(nativeEnabled)tr("Yaz düğmesini gizle","Hide write button")else tr("Yaz düğmesini göster","Show write button"),onClick={close();nativeEnabled=!nativeEnabled;closeNativeComposer()})
                                     if(contextTransfer.available(SystemClock.elapsedRealtime())!=null)MenuRow(tr("Bağlamı yapıştır","Paste context"),onClick={close();pasteChatContext()})
                                 }
