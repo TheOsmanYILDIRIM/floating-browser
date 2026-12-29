@@ -44,11 +44,11 @@
    function messageBody(e){
      return e?.querySelector?.('[data-markdown-text-style],.markdown,[data-bubble-text]')||e;
    }
-   let completedSignature="",revision=0,quick=null,agentKey="",agentScope="",agentBaselineUser="",agentCandidate="",agentCandidateSince=0;
+   let completedSignature="",revision=0,quick=null;
    // Do not depend on one ChatGPT DOM generation. A stable message/turn ID
    // is preferred; a deterministic content identity is a conservative
    // fallback (identical ID-less turns cannot launch twice).
-   function grantIdentity(user){
+   function turnIdentity(user){
      if(!user)return "";
      const turn=user.closest?.('[data-message-id],[data-turn-id],article[data-turn],section[data-turn]');
      const inner=user.querySelector?.('[data-message-id]');
@@ -58,25 +58,6 @@
      const value=userText(user);if(!value)return "";
      let hash=2166136261;for(let i=0;i<value.length;i++)hash=Math.imul(hash^value.charCodeAt(i),16777619);
      return "content:"+value.length+":"+(hash>>>0).toString(16);
-   }
-   function agentEvidence(key){
-     if(!/^[a-f0-9]{32}$/.test(key))return {grant:false,kind:"disabled",id:""};
-     const user=latestUser();if(!user)return {grant:false,kind:"no-user",id:""};
-     const assistant=latestMessage();
-     // An older assistant answer cannot authorize a newly inserted user turn.
-     if(!assistant||role(assistant)!=="assistant"||
-        (user.compareDocumentPosition&&!(user.compareDocumentPosition(assistant)&4)))
-       return {grant:false,kind:"no-paired-reply",id:""};
-     const id=grantIdentity(user);
-     const marker="[FB_CAP:"+key+"]";
-     const wake="[FB_WAKE:"+key+":";
-     const body=messageBody(user);
-     const texts=[body?.innerText,body?.textContent,user.innerText,user.textContent].filter(v=>typeof v==="string");
-     const grant=texts.some(v=>v.split(/\s+/).includes(marker));
-     const continuation=texts.some(v=>v.trimStart().startsWith(wake));
-     const wakeStep=texts.map(v=>v.trimStart().startsWith(wake)?/^([0-9]{1,3})\]/.exec(v.trimStart().slice(wake.length))?.[1]:null).find(v=>v!=null);
-     const teamHeader=grant?texts.map(v=>v.trimStart().match(/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?=\s|$)/)?.[0]).find(Boolean)||"":"";
-     return {grant:grant&&!!id,continuation:continuation&&!!id,kind:!id?"no-id":grant?"matched":continuation?"wake":"no-grant",id,teamHeader,wakeStep:wakeStep==null?-1:Number(wakeStep)};
    }
    function responseEvidence(){
      const e=latestMessage();
@@ -100,25 +81,18 @@
    }
    function publish(state){if(last!==state){last=state;window.__floatingChatTools?.onPhase(state);post({kind:"phase",value:state,url:location.href});}}
    function cancelReady(){if(readyTimer)clearTimeout(readyTimer);readyTimer=0;readySignature="";}
-   let agentScanStatus="waiting",naturalBaseline=null,naturalSignature="",naturalCandidate="",naturalSince=0,naturalCompletedUser="";
+   let naturalBaseline=null,naturalSignature="",naturalCandidate="",naturalSince=0,naturalCompletedUser="";
    function scan(){
      if(url!==location.href){
        const changed=route(url)!==route(location.href);
        const destination=manualDestination(url,location.href);
        const sameTurn=busySeen&&destination;
-       // Preserve a fresh capability through the verified first send's project-home redirect.
-       if(changed&&destination&&agentScope===location.hostname+route(url)&&quick?.manual&&
-          quick.url===url&&["WAIT","SENT"].includes(quick.state)&&
-          quick.text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")){
-         agentScope=hookScope();
-       }
        url=location.href;
-       if(changed&&!sameTurn){busySeen=false;responseSeen=false;baseline="";completedSignature="";last="";agentCandidate="";naturalBaseline=null;naturalSignature="";naturalCandidate="";naturalCompletedUser="";cancelReady();}
+       if(changed&&!sameTurn){busySeen=false;responseSeen=false;baseline="";completedSignature="";last="";naturalBaseline=null;naturalSignature="";naturalCandidate="";naturalCompletedUser="";cancelReady();}
      }
      const o=observed(),state=o.state;
-     const naturalUser=grantIdentity(latestUser());
+     const naturalUser=turnIdentity(latestUser());
      if(naturalBaseline===null){naturalBaseline=naturalUser;naturalSignature=o.signature;}
-     if(agentKey)agentScanStatus=state.toLowerCase()+":"+(!o.signature?"no-assistant":o.terminal?"terminal":"no-terminal");
      // Remember a real busy transition even if native polling misses the stop button.
      // A cleared composer and a new busy state after our one click are the same
      // acceptance evidence used by quick replies; no automatic retry.
@@ -127,18 +101,17 @@
        if(editor&&!draft(editor))quick.accepted=true;
      }
      if(state==="BUSY"){
-       agentCandidate="";
+       
        if(!busySeen){busySeen=true;responseSeen=false;completedSignature="";}
        if(o.signature&&o.signature!==baseline)responseSeen=true;
        cancelReady();publish("BUSY");return;
      }
-     if(state==="ERROR"){naturalBaseline=naturalUser;naturalCompletedUser="";naturalCandidate="";agentCandidate="";agentBaselineUser=grantIdentity(latestUser());busySeen=false;responseSeen=false;cancelReady();publish("ERROR");return;}
-     if(state==="ACTION"){naturalBaseline=naturalUser;naturalCompletedUser="";naturalCandidate="";agentCandidate="";agentBaselineUser=grantIdentity(latestUser());cancelReady();publish("ACTION");return;}
+     if(state==="ERROR"){naturalBaseline=naturalUser;naturalCompletedUser="";naturalCandidate="";busySeen=false;responseSeen=false;cancelReady();publish("ERROR");return;}
+     if(state==="ACTION"){naturalBaseline=naturalUser;naturalCompletedUser="";naturalCandidate="";cancelReady();publish("ACTION");return;}
      if(busySeen&&o.signature&&o.signature!==baseline)responseSeen=true;
      const fallback=state==="UNKNOWN"&&responseSeen&&!!o.signature;
      if(busySeen&&(state==="IDLE"||fallback)){
        // Display-only observation of the existing stability window.
-       if(agentKey&&agentScope===hookScope()&&responseSeen&&o.signature)agentScanStatus+=":settling";
        const fingerprint=state+":"+o.signature+":"+o.terminal;
        if(readyTimer&&readySignature!==fingerprint)cancelReady();
        if(!readyTimer){
@@ -151,7 +124,7 @@
              completedSignature=responseSeen&&next.signature!==baseline?next.signature:"";
              if(completedSignature){
                revision++;
-               const u=latestUser(),a=latestMessage(),id=grantIdentity(u);
+               const u=latestUser(),a=latestMessage(),id=turnIdentity(u);
                naturalCompletedUser=id&&u&&a&&role(a)==="assistant"&&(u.compareDocumentPosition?.(a)&4)?id:"";
                naturalBaseline=id;naturalSignature=completedSignature;
              }
@@ -167,93 +140,19 @@
      const paired=pairedUser&&pairedAssistant&&role(pairedAssistant)==="assistant"&&!!(pairedUser.compareDocumentPosition?.(pairedAssistant)&4);
      const naturalLast=structuredReplyText(pairedAssistant).trimEnd().split(/\r?\n/).at(-1)||"";
      const naturalReply=/^(?:[1-9][0-9]{0,3}) saniye sonra (?:tekrar kontrol edelim|bana tekrar yaz|tekrar yaz)\.$/.test(naturalLast)||/^(?:Görevimi tamamladım, sonuçları kaydettim\.|Görevimi tamamlayamadım, hatayı kaydettim\.|Devam etmek için kullanıcı onayı gerekiyor\.|Görevler hazır\. [1-3] ajanı başlat\.)$/.test(naturalLast);
-     if(!agentKey&&!busySeen&&(state==="IDLE"||state==="UNKNOWN")&&paired&&naturalReply&&naturalUser&&naturalUser!==naturalBaseline&&o.signature&&o.signature!==naturalSignature&&(o.terminal||state==="IDLE")){
+     if(!busySeen&&(state==="IDLE"||state==="UNKNOWN")&&paired&&naturalReply&&naturalUser&&naturalUser!==naturalBaseline&&o.signature&&o.signature!==naturalSignature&&(o.terminal||state==="IDLE")){
        const candidate=naturalUser+":"+o.signature;
        if(naturalCandidate!==candidate){naturalCandidate=candidate;naturalSince=Date.now();}
        else if(Date.now()-naturalSince>=(o.terminal?1800:4500)){completedSignature=o.signature;baseline=o.signature;naturalSignature=o.signature;naturalCompletedUser=naturalUser;naturalBaseline=naturalUser;revision++;naturalCandidate="";publish("READY");return;}
        return;
      }
      naturalCandidate="";
-     // A very short reply can finish between polling/mutation callbacks.
-     // Recover ONLY a capability-bearing user turn, with terminal controls,
-     // a stable assistant signature and no busy/action/error state.
-     if(!busySeen&&(state==="IDLE"||state==="UNKNOWN")&&o.signature&&o.signature!==completedSignature&&agentKey&&agentScope===hookScope()){
-       const ev=agentEvidence(agentKey);
-       agentScanStatus+=":"+ev.kind;
-       // Some layouts omit response action buttons. In an idle composer,
-       // an exact final protocol line plus a fresh grant and 4.5s stable
-       // response is sufficient; arbitrary prose is not.
-       const text=replyText(latestMessage()),finalLine=text.trimEnd().split(/\r?\n/).at(-1)||"";
-       const start=finalLine.match(/^\[FB_START:([a-f0-9]{32}):WAKE:([0-9]{1,4})\]$/);
-       const step=finalLine.match(/^\[FB_AGENT:([a-f0-9]{32}):[0-9]{1,3}:(?:WAKE:([0-9]{1,4})|DONE|STOP|NEED_USER)\]$/);
-       const matched=start||step;
-       const team=finalLine.match(/^\[FB_TEAM:([a-f0-9]{32}):(PLAN|READY|WAKE|SIGNAL|WAIT|DONE|STOP|BLOCKED|INSPECT|RECOVER|HANDOFF|CLOSE|REASON|DELETE|RENAME):(\{.{0,3400}\})\]$/);
-       const command=(finalLine==="İsteklerim bu kadar."&&text.trimEnd().split(/\r?\n/).filter(x=>x==="Senden şunları istiyorum:").length===1)||finalLine==="Hazırım, görevimi bekliyorum."||!!matched&&matched[1]===agentKey&&(!matched[2]||Number(matched[2])>=10&&Number(matched[2])<=3600)||!!team&&team[1]===agentKey||/^FB (?:HELP|READY|OPEN|LIST|INSPECT|SEND|WAIT|DONE|STOP|BLOCKED|SIGNAL|CLOSE|DELETE|RENAME|REASON|RECOVER|HANDOFF|LOOP)(?: .{1,3400})?$/.test(finalLine);
-       // Missing status is diagnostic only; native also checks the exact delivery nonce.
-       const delivered=!!ev.grant&&!!ev.teamHeader&&/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href));
-       if((ev.grant||ev.continuation)&&ev.id!==agentBaselineUser&&(o.terminal||state==="IDLE"&&(command||delivered))){
-         const candidate=ev.id+":"+o.signature+":"+finalLine;
-         agentScanStatus+=":settling";
-         if(agentCandidate!==candidate){agentCandidate=candidate;agentCandidateSince=Date.now();}
-         else if(Date.now()-agentCandidateSince>=(o.terminal?1800:command?4500:8000)){
-           completedSignature=o.signature;baseline=o.signature;revision++;agentCandidate="";agentScanStatus="ready";publish("READY");return;
-         }
-         return;
-       }
-     }
-     agentCandidate="";
      if(last==="READY"&&(state==="IDLE"||state==="UNKNOWN"))return;
      if(!busySeen&&state==="IDLE")baseline=o.signature;
      publish(state);
    }
    window.__floatingPhase=()=>{scan();return last||"UNKNOWN";};
-   let identityCandidate="",identitySince=0;
-   function identityEvidence(ticket){
-     const reset=()=>{identityCandidate="";identitySince=0;return null;};
-     if(!ticket||typeof ticket.source!=="string"||typeof ticket.message!=="string"||
-        !/^[a-f0-9]{32}$/.test(ticket.key||"")||ticket.key!==agentKey||
-        !(manualDestination(ticket.source,location.href)||sameProjectChat(ticket.source,location.href))||
-        !/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href)))return reset();
-     const state=observed();
-     if(!["IDLE","UNKNOWN"].includes(state.state)||agentFault())return reset();
-     const user=latestUser(),reply=latestMessage(),grant=agentEvidence(ticket.key);
-     if(!grant.grant||!grant.id||!user||!reply)return reset();
-     // The short native-generated identity has a unique attempt and key.
-     // Full text is preferred; a collapsed bubble may omit its trailing prose.
-     const canonical=x=>String(x??"").replace(/\s+/g," ").trim();
-     const body=messageBody(user);
-     const expected=ticket.message.split(/\r?\n/);
-     const unique=expected.length>=3&&/^\[FB_TEAM_EVENT\] Identity check: .{1,80}$/.test(expected[0])&&
-       /^Attempt: [a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(expected[1])&&expected[2]==="[FB_CAP:"+ticket.key+"]";
-     const prefix=canonical(expected.slice(0,3).join(" "));
-     if(![body?.innerText,body?.textContent,user.innerText,user.textContent].some(v=>{
-       if(typeof v!=="string")return false;
-       const actual=canonical(v);
-       return actual===canonical(ticket.message)||unique&&(actual===prefix||actual.startsWith(prefix+" "));
-     }))return reset();
-     const lines=replyText(reply).trim().split(/\r?\n/);
-     const text=lines.pop()?.trim()||"";
-     if(!["Hazırım, görevimi bekliyorum.","FB READY","[FB_TEAM:"+ticket.key+":READY:{}]"].includes(text)||!state.signature||
-        lines.some(line=>/^\s*(?:FB\s|\[FB_(?:TEAM|AGENT|START|WAKE|CAP):|\x60{3})/.test(line)))return reset();
-     const candidate=location.href+"|"+grant.id+"|"+state.signature+"|"+ticket.message;
-     if(identityCandidate!==candidate){identityCandidate=candidate;identitySince=Date.now();return null;}
-     if(Date.now()-identitySince<(state.terminal?1800:4500))return null;
-     return {id:grant.id,text};
-   }
-   function deliveryUser(header){
-     if(!/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9-]{36}$/.test(header||""))return "";
-     const user=latestUser(),body=messageBody(user);
-     if(!user)return "";
-     const exactFirstLine=v=>typeof v==="string"&&v.trimStart().split(/\r?\n/,1)[0].trim()===header;
-     return [body?.innerText,body?.textContent,user.innerText,user.textContent].some(exactFirstLine)?grantIdentity(user):"";
-   }
-   function deliveryEvidence(ticket){
-     if(!ticket||ticket.key!==agentKey||!agentKey||agentScope!==hookScope()||
-        !(ticket.help===true?ticket.source===location.href&&manualRoute(location.href):sameProjectChat(ticket.source,location.href)))return "";
-     if(["ERROR","ACTION"].includes(observed().state)||agentFault())return "";
-     return deliveryUser(ticket.header);
-   }
-   window.__floatingSnapshot=(mini=false,limited=false,identity=null,delivery=null)=>{
+   window.__floatingSnapshot=(mini=false,limited=false)=>{
      scan();
      let title=document.title||"ChatGPT";
      if(/^ChatGPT$/i.test(title.trim())){
@@ -262,7 +161,7 @@
        if(label)title=label;
      }
      try{window.__floatingChatTools?.cacheTick(mini,last||"UNKNOWN",limited);}catch(_){}
-     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:agentKey?responseEvidence().signature:"",fault:agentFault(),draftClear:manualRoute(location.href)&&agentDraftClear(),teamReady:!!agentKey&&agentScope===hookScope()&&!!composer()&&!composerHasAttachment(composer())&&observed().state==="IDLE"&&!busySeen&&!agentFault(),identity:identityEvidence(identity),delivery:deliveryEvidence(delivery)};
+     return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,online:typeof navigator==="undefined"||navigator.onLine!==false,fault:chatFault(),draftClear:manualRoute(location.href)&&composerDraftClear()};
    };
    function mediaAttachments(e){
      const links=Array.from(e?.querySelectorAll?.('a[href]')||[]);
@@ -286,17 +185,17 @@
      const value=outer.length>1?outer.map(b=>b.innerText||b.textContent||"").join("\n"):(body?.innerText||body?.textContent||"");
      return value.trim();
    }
-   window.__floatingReadReply=(agentKey="")=>{
+   window.__floatingReadReply=()=>{
      scan();
      const e=latestMessage(),ev=responseEvidence();
      if(last!=="READY"||!completedSignature||ev.signature!==completedSignature||role(e)!=="assistant")return null;
-     const text=agentKey?replyText(e):structuredReplyText(e);
+     const text=structuredReplyText(e);
      if(!text)return null;
-     const user=latestUser(),grant=agentEvidence(agentKey);
-     const userMessageId=String(grantIdentity(user)||grant.id||"").slice(0,128);
+     const user=latestUser();
+     const userMessageId=String(turnIdentity(user)||"").slice(0,128);
      const freshLoopTurn=!!userMessageId&&userMessageId===naturalCompletedUser;
      const naturalWake=userText(user)==="Floating Browser zamanlayıcısı: İstenen süre doldu. Önceki yetkili işi kontrol et.";
-     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,freshLoopTurn,naturalWake,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200)};
+     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,attachments:mediaAttachments(e).map(a=>a.name),userMessageId,freshLoopTurn,naturalWake};
    };
    window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
      scan();
@@ -313,416 +212,13 @@
      return null;
    }
    const draft=e=>(e?.value??e?.innerText??e?.textContent??"").trim();
-   function agentDraftClear(){
+   function composerDraftClear(){
      const e=composer();
-     if(!e)return agentFault()==="CONTEXT_LIMIT";
+     if(!e)return chatFault()==="CONTEXT_LIMIT";
      const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]')||document;
      return !draft(e)&&!area.querySelector?.('[data-testid="attachment-preview"],[data-testid="file-preview"],[data-testid="upload-preview"],[data-testid="file-attachment"],[data-testid="remove-attachment"],input[type="file"][value]:not([value=""])');
    }
-   window.__floatingAgentDraftClear=agentDraftClear;
-   let reasonAction=null;
-   const effortLabels={
-     instant:["instant","anında","hızlı"],
-     medium:["medium","orta"],
-     high:["high","yüksek"],
-     extra_high:["extra high","çok yüksek","ekstra yüksek"]
-   };
-   const effortLabel=(node,level)=>{
-     const labels=effortLabels[level]||[];
-     return [node.getAttribute?.("aria-label"),node.innerText,node.textContent].filter(x=>typeof x==="string").some(x=>{
-       const s=x.trim().split(/\r?\n/)[0].toLocaleLowerCase("en-US").replace(/^gpt[- ]6\.2\s*[-·:]?\s*/,"").replace(/^(thinking effort|reasoning effort|akıl yürütme düzeyi|düşünme düzeyi)\s*[:·-]\s*/,"");
-       return labels.includes(s);
-     });
-   };
-   const effortTrigger='button[data-testid="reasoning-effort-selector"],button[data-testid="thinking-effort-selector"],button[data-testid="reasoning-effort-button"],button[data-testid="thinking-effort-button"],button[aria-label="Thinking effort"],button[aria-label="Reasoning effort"],button[aria-label="Akıl yürütme düzeyi"],button[aria-label="Düşünme düzeyi"]';
-   const effortPopup='button[aria-haspopup="menu"],button[aria-haspopup="listbox"],button[aria-expanded][aria-controls],[role="button"][aria-haspopup="menu"],[role="button"][aria-haspopup="listbox"]';
-   const effortEnabled=e=>visible(e)&&!e.disabled&&e.getAttribute?.("aria-disabled")!=="true";
-   function effortTriggers(){
-     // Prefer the dedicated control. A global model picker and a composer
-     // effort picker can coexist; never treat those as two equivalent controls.
-     const dedicated=all(effortTrigger).filter(effortEnabled);
-     if(dedicated.length)return dedicated;
-     const editor=composer();
-     const area=editor?.closest?.('form')||editor?.closest?.('[data-testid="composer"]');
-     const scoped=Array.from(area?.querySelectorAll?.(effortPopup)||[]).filter(e=>effortEnabled(e)&&
-       (Object.keys(effortLabels).some(level=>effortLabel(e,level))||
-       [e.getAttribute?.("aria-label"),e.innerText].some(v=>/^(akıl yürütme düzeyi|reasoning effort|thinking effort)$/i.test((v||"").trim()))));
-     if(scoped.length)return [...new Set(scoped)];
-     return all('button[data-testid="model-switcher-dropdown-button"]').filter(effortEnabled);
-   }
-   function menuGesture(trigger){
-     if(typeof PointerEvent!=="function"||typeof trigger.dispatchEvent!=="function")return false;
-     trigger.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,cancelable:true,pointerType:"mouse",button:0,buttons:1,isPrimary:true}));
-     return true;
-   }
-   // The mobile effort popup contains one slider, not a list of choices.
-   // Move one accessible step at a time; never infer a level from coordinates.
-   const sliderNodes=menu=>Array.from(menu.querySelectorAll('[role="slider"],input[type="range"]')).filter(e=>effortEnabled(e)&&(e.getAttribute?.("role")==="slider"||e.tagName==="INPUT"&&e.type==="range"));
-   function sliderLevel(menu,slider){
-     const options=Array.from(menu.querySelectorAll('[role="menuitemradio"],[role="option"],[role="menuitem"]')).filter(visible);
-     const value=slider.getAttribute?.("aria-valuetext")||"";
-     const levels=Object.keys(effortLabels).filter(k=>effortLabel({innerText:value},k)||options.some(e=>effortLabel(e,k)));
-     return levels.length===1?levels[0]:"";
-   }
-   function sliderKey(node,key){
-     if(typeof KeyboardEvent!=="function"||typeof node.dispatchEvent!=="function")return false;
-     node.focus?.({preventScroll:true});
-     node.dispatchEvent(new KeyboardEvent("keydown",{key,code:key,bubbles:true,cancelable:true}));
-     node.dispatchEvent(new KeyboardEvent("keyup",{key,code:key,bubbles:true}));
-     return true;
-   }
-   function moveSlider(node,direction){
-     if(node.tagName==="INPUT"&&node.type==="range"){
-       const now=Number(node.value),min=Number(node.min||0),max=Number(node.max||100),step=Number(node.step||1);
-       const next=Math.max(min,Math.min(max,now+Math.sign(direction)*step));
-       const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
-       if(![now,min,max,step,next].every(Number.isFinite)||step<=0||next===now||!setter)return false;
-       setter.call(node,String(next));node.dispatchEvent(new Event("input",{bubbles:true}));node.dispatchEvent(new Event("change",{bubbles:true}));return true;
-     }
-     return sliderKey(node,direction<0?"ArrowLeft":"ArrowRight");
-   }
-   window.__floatingAgentReasoning=(expectedUrl,level,attempt)=>{
-     if(location.href!==expectedUrl||!/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href))||
-        typeof attempt!=="string"||!attempt||!Object.hasOwn(effortLabels,level)||!["IDLE","UNKNOWN"].includes(observed().state)||agentFault()||!composer()||!agentDraftClear())return "UNSAFE";
-     if(!reasonAction||reasonAction.url!==expectedUrl||reasonAction.level!==level||reasonAction.attempt!==attempt)reasonAction={url:expectedUrl,level,attempt,opened:false,clicked:false,verified:false};
-     const a=reasonAction;
-     const triggers=effortTriggers(),menus=all('[role="menu"],[role="listbox"]');
-     if(triggers.length>1)return "AMBIGUOUS_EFFORT_CONTROL";
-     // The label becomes "Reasoning effort" when expanded. Retain only the
-     // exact opener of this attempt, and never adopt a pre-existing popup.
-     const trigger=triggers[0]||(menus.length&&a.opened&&a.trigger?.isConnected!==false&&visible(a.trigger)?a.trigger:null);
-     if(!trigger)return "NO_EFFORT_CONTROL";
-     if(!a.opened)a.trigger=trigger;
-     if(!menus.length){
-       if((a.verified&&!a.slider)||effortLabel(trigger,level)){reasonAction=null;return "VERIFIED";}
-       if(a.slider&&a.verified)return "SETTLING";
-       if(a.opened&&!a.clicked||a.clicked&&a.openedAfterClick){
-         if(trigger.getAttribute?.("aria-expanded")!=="true"&&!a.alternate&&menuGesture(trigger)){a.alternate=true;return "OPENED";}
-         return "SETTLING";
-       }
-       if(a.clicked){a.openedAfterClick=true;a.alternate=false;}
-       a.opened=true;trigger.click();return "OPENED";
-     }
-     // Refuse other menus, nested/ambiguous options, disabled choices, or an unowned popup.
-     if(!a.opened||trigger.getAttribute?.("aria-expanded")!=="true"||
-        a.trigger!==trigger&&(!a.trigger?.getAttribute?.("aria-controls")||a.trigger.getAttribute("aria-controls")!==trigger.getAttribute?.("aria-controls")))return "UNSAFE";
-     const controlled=trigger.getAttribute?.("aria-controls");
-     const owned=controlled?menus.filter(m=>m.id===controlled||m.closest?.("#"+CSS.escape(controlled))):menus;
-     if(owned.length!==1)return "AMBIGUOUS_EFFORT_MENU";
-     const menu=owned[0];
-     const sliders=sliderNodes(menu);
-     if(sliders.length){
-       if(sliders.length!==1)return "AMBIGUOUS_EFFORT_SLIDER";
-       a.slider=true;
-       const slider=sliders[0],current=sliderLevel(menu,slider);
-       if(!current)return "EFFORT_SLIDER_VALUE_UNVERIFIED";
-       if(current===level){
-         a.verified=true;
-         if(!a.sliderClosing){a.sliderClosing=true;if(!sliderKey(slider,"Escape"))trigger.click();return "CLOSING";}
-         if(!a.sliderCloseFallback){a.sliderCloseFallback=true;trigger.click();return "CLOSING";}
-         return "SETTLING";
-       }
-       // Instant is a separate mode; do not equate it with the slider's low setting.
-       const order=["medium","high","extra_high"];
-       if(!order.includes(current)||!order.includes(level))return "EFFORT_OPTION_UNAVAILABLE";
-       if(a.sliderFrom===current)return "SETTLING";
-       if(a.sliderMoves>=3)return "NOT_VERIFIED";
-       const direction=order.indexOf(level)-order.indexOf(current);
-       a.sliderFrom=current;a.sliderMoves=(a.sliderMoves||0)+1;
-       if(!moveSlider(slider,direction))return "EFFORT_SLIDER_UNAVAILABLE";
-       return "SELECTED";
-     }
-     const options=Array.from(menu.querySelectorAll('[role="menuitemradio"],[role="option"],[role="menuitem"]')).filter(e=>visible(e)&&effortLabel(e,level)&&!e.disabled&&e.getAttribute?.("aria-disabled")!=="true");
-     if(options.length!==1){trigger.click();reasonAction=null;return options.length?"AMBIGUOUS_EFFORT_OPTION":"EFFORT_OPTION_UNAVAILABLE";}
-     const option=options[0];
-     const selected=option.getAttribute?.("aria-checked")==="true"||option.getAttribute?.("aria-selected")==="true"||option.getAttribute?.("data-state")==="checked";
-     if(selected){a.verified=true;trigger.click();return "CLOSING";}
-     if(a.clicked){trigger.click();reasonAction=null;return "NOT_VERIFIED";}
-     a.clicked=true;option.click();return "SELECTED";
-   };
-   // History operations use the provider's visible menu only. No private API,
-   // no generic delete buttons, no retry after a destructive click.
-   let historyAction=null;
-   const historyText=e=>(e?.innerText||e?.textContent||"").trim();
-   const historyLabel=(e,labels)=>[e?.getAttribute?.("aria-label"),historyText(e),...Array.from(e?.querySelectorAll?.('span')||[]).filter(x=>visible(x)&&!x.children?.length).map(historyText)].some(v=>typeof v==="string"&&labels.includes(v.trim().toLocaleLowerCase("en-US").replace(/i\u0307/g,"i")));
-   const headerRegion='#page-header,#conversation-header,header,[role="banner"]';
-   function conversationHeader(){
-     const controls=all('button[data-testid="conversation-title-button"],button[data-testid="conversation-title"],[role="button"][data-testid="conversation-title"],#page-header button[aria-haspopup="menu"],#conversation-header button[aria-haspopup="menu"],header button[aria-haspopup="menu"],[role="banner"] button[aria-haspopup="menu"],#page-header [role="button"][aria-haspopup="menu"]').filter(e=>{
-       if(!effortEnabled(e)||!e.closest?.(headerRegion))return false;
-       const title=historyText(e);
-       return title&&title.length<=300&&!/[\r\n]/.test(title)&&!Object.keys(effortLabels).some(k=>effortLabel(e,k))&&
-         !/^(chatgpt(?:\s.*)?|share|paylaş|new chat|yeni sohbet|open sidebar|kenar çubuğunu aç|akıl yürütme düzeyi|reasoning effort|thinking effort)$/i.test(title)&&
-         !/model-switcher|sidebar|share|profile|project(?:-selector|-menu)/i.test(e.getAttribute?.("data-testid")||"");
-     });
-     return [...new Set(controls)];
-   }
-   function ownedHistoryMenu(trigger){
-     const menus=all('[role="menu"]'),controlled=trigger.getAttribute?.("aria-controls");
-     if(menus.length!==1||trigger.getAttribute?.("aria-expanded")!=="true"||controlled&&menus[0].id!==controlled)return null;
-     return menus[0];
-   }
-   const historyRegion='nav,aside,[role="navigation"],#history,[data-testid="sidebar"],[data-testid="conversation-list"]';
-   const historyLinks=()=>all('nav a[href],aside a[href],a[data-testid^="history-item"],[data-testid="history-item"] a[href],[data-testid="conversation-item"] a[href],[role="navigation"] a[href],#history a[href],[data-testid="sidebar"] a[href],[data-testid="conversation-list"] a[href]');
-   const sidebarOpeners=()=>all('button[data-testid="open-sidebar-button"],button[aria-label="Open sidebar"],button[aria-label="Kenar çubuğunu aç"],button[aria-label="Kenar menüsünü aç"],button[aria-label="Yan çubuğu aç"]').filter(e=>effortEnabled(e)&&e.getAttribute?.("aria-expanded")!=="true");
-   function historyRow(link){
-     const region=link.closest?.(historyRegion)||link.closest?.('nav,aside');
-     if(!region)return null;
-     let row=link.closest?.('li,[data-testid="history-item"],[data-testid="conversation-item"]')||link.parentElement;
-     for(let i=0;row&&row!==region&&i<5;i++,row=row.parentElement){
-       const links=Array.from(row.querySelectorAll?.('a[href]')||[]).filter(visible);
-       if(links.length!==1||links[0]!==link)return null;
-       const controls=Array.from(row.querySelectorAll?.('button[aria-haspopup="menu"],button[data-testid="history-item-options"],button[data-testid="conversation-options"],[role="button"][aria-haspopup="menu"]')||[]).filter(effortEnabled);
-       if(controls.length===1)return {row,region,trigger:controls[0]};
-       if(controls.length>1)return null;
-     }
-     return null;
-   }
-   const historyDialogs=()=>[...new Set([...all('[role="dialog"]'),...all('[role="alertdialog"]')])];
-   const historyPopupOpen=()=>historyDialogs().length>0||all('[role="dialog"],[role="menu"],[role="listbox"]').length>0;
-   const deletedNotices=()=>all('[role="status"],[role="alert"],[data-sonner-toast]').filter(e=>/^(chat deleted|conversation deleted|sohbet silindi|konuşma silindi|sohbetiniz silindi)[.!]?$/i.test(historyText(e)));
-   const historyMatches=(expected)=>{
-     const path=route(expected),id=path.split("/").pop();
-     return [...new Set(historyLinks())].filter(e=>typeof e.href==="string"&&e.href.startsWith(location.origin+"/")&&[path,"/c/"+id].includes(route(e.href)));
-   };
-   // Only a read-only, token-bound result check may follow an accepted
-   // delete. A redirect to new chat is not itself proof of deletion.
-   const deleteLanding=(here,project)=>here.startsWith(location.origin+"/")&&
-     [route(project),"/","/c/new"].includes(route(here));
-   // Independent, read-only probe of the original owned URL after an issued
-   // delete. A blank new-chat page or generic load error is NOT evidence.
-   // Compare the same project's public history, before and after a delete.
-   // Only return a baseline when the exact target is near the top and the
-   // coordinator plus at least one stable peer anchor are visible.
-   window.__floatingAgentHistoryList=(expected,project,root,baseline="")=>{
-     const path=route(expected),prefix=route(project).replace(/\/project$/,"");
-     if(!/^\/g\/[A-Za-z0-9_-]+\/project$/.test(route(project))||
-        project!==location.origin+route(project)||!location.href.startsWith(location.origin+"/")||
-        route(location.href)!==route(project)||!expected.startsWith(location.origin+"/")||!root.startsWith(location.origin+"/")||
-        !path.startsWith(prefix+"/c/")||!route(root).startsWith(prefix+"/c/")||path===route(root))return "UNSAFE";
-     if(historyPopupOpen()||agentFault()||navigator.onLine===false||document.readyState==="loading")return "WAITING";
-     const idOf=p=>{const m=/^\/c\/([A-Za-z0-9_-]+)$/.exec(p.startsWith(prefix+"/c/")?p.slice(prefix.length):p);return m&&m[1]!=="new"?m[1]:"";};
-     const id=idOf(path),rootId=idOf(route(root));if(!id||!rootId)return "UNSAFE";
-     const rows=[...new Set(all('main a[href],[role="main"] a[href]').filter(e=>typeof e.href==="string"&&e.href.startsWith(location.origin+"/")&&historyText(e)).map(e=>idOf(route(e.href))).filter(Boolean))];
-     if(!baseline){
-       const index=rows.indexOf(id),top=rows.slice(0,12);
-       if(index<0||index>4||!top.includes(rootId)||top.length<3)return "WAITING";
-       // Keep the target and up to two adjacent subsequent rows; ensure the
-       // coordinator is included. No titles or messages leave the DOM.
-       const limit=Math.max(index+3,top.indexOf(rootId)+1,3);
-       return "BASELINE:"+JSON.stringify(top.slice(0,limit));
-     }
-     let before;try{before=JSON.parse(baseline);}catch(_){return "UNSAFE";}
-     if(!Array.isArray(before)||before.length<3||before.length>12||new Set(before).size!==before.length||
-        before.some(x=>typeof x!=="string"||!/^[A-Za-z0-9_-]+$/.test(x)||x==="new")||
-        !before.includes(rootId)||before.indexOf(id)<0||before.indexOf(id)>4)return "UNSAFE";
-     if(rows.includes(id)||historyMatches(expected).length)return "PRESENT";
-     const controls=before.filter(x=>x!==id);
-     // Every original control row must still be present in its original
-     // order, at the start of the same list. A partial/empty list cannot pass.
-     return controls.length>=2&&controls.every((x,i)=>rows[i]===x)?"HISTORY_REMOVED":"WAITING";
-   };
-   window.__floatingAgentDeleteProbe=(expected,project)=>{
-     const path=route(expected),id=path.split("/").pop();
-     if(!/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(path)||
-        !expected.startsWith(location.origin+"/")||
-        project!==location.origin+path.replace(/\/c\/[^/]+$/,"/project"))return "UNSAFE";
-     const here=location.href,same=here.startsWith(location.origin+"/")&&route(here)===path;
-     if(!same&&!deleteLanding(here,project))return "UNSAFE";
-     if(historyMatches(expected).length||same&&latestMessage())return "PRESENT";
-     const errors=all('[role="alert"],[role="status"],[data-sonner-toast],[data-testid="conversation-error"],main h1,main h2');
-     const missing=/^(?:conversation (?:not found|was deleted|has been deleted|does not exist)|chat (?:not found|was deleted|has been deleted|does not exist)|sohbet (?:bulunamadı|silinmiş|silindi|mevcut değil)|konuşma (?:bulunamadı|silinmiş|silindi|mevcut değil))[.!]?$/i;
-     for(const e of errors){
-       const value=historyText(e);
-       if(same&&missing.test(value))return "MISSING";
-       if(value.includes(id)&&missing.test(value.replace(id,"").replace(/\s+[:—-]?\s*$/,"").trim()))return "MISSING";
-     }
-     return "WAITING";
-   };
-   window.__floatingAgentDeleteResult=(expected,project,token)=>{
-     const h=historyAction;
-     if(!h||h.token!==token||h.op!=="DELETE"||h.expected!==expected||h.stage!=="committed"||
-        project!==location.origin+route(expected).replace(/\/c\/[^/]+$/,"/project"))return "WAITING";
-     const here=location.href;
-     if(here!==expected&&!deleteLanding(here,project))return "UNSAFE";
-     if(deletedNotices().some(e=>!h.priorNotices.includes(e)))h.deleteNoticeSeen=true;
-     if(deleteLanding(here,project)&&historyMatches(expected).length===0&&h.deleteNoticeSeen){
-       h.deleteObserver?.disconnect?.();historyAction=null;return "DELETED";
-     }
-     return "WAITING";
-   };
-   // Observe the restored conversation, not the browser loading percentage.
-   // This is read-only and never clicks a menu or changes the editor.
-   window.__floatingAgentHistoryReady=expected=>{
-     if(location.href!==expected)return "UNSAFE_HISTORY_ROUTE";
-     if(agentFault())return "UNSAFE_HISTORY_FAULT";
-     if(!["IDLE","UNKNOWN"].includes(observed().state))return "WAITING_HISTORY_PHASE";
-     if(!latestMessage("assistant")&&!latestMessage("user"))return "WAITING_HISTORY_MESSAGES";
-     if(!composer())return "WAITING_HISTORY_COMPOSER";
-     if(!agentDraftClear())return "UNSAFE_HISTORY_DRAFT";
-     return "READY";
-   };
-   window.__floatingAgentHistory=(expected,project,op,title,token)=>{
-     if(!["DELETE","RENAME"].includes(op)||typeof token!=="string"||!token||
-        !/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(expected))||
-        !expected.startsWith(location.origin+"/")||project!==location.origin+route(expected).replace(/\/c\/[^/]+$/,"/project")||
-        op==="RENAME"&&(typeof title!=="string"||!title.trim()||title.length>80))return "UNSAFE_HISTORY_ARGUMENTS";
-     const here=location.href,matched=historyMatches(expected);
-     let h=historyAction;
-     if(h&&h.token===token&&h.stage==="committed"){
-       if(op==="RENAME"&&here===expected){
-         const headers=h.header?conversationHeader():[];
-         if(h.header?headers.length===1&&historyText(headers[0])===title:matched.length===1&&historyText(matched[0])===title){historyAction=null;return "RENAMED";}
-       }
-       if(op==="DELETE")return window.__floatingAgentDeleteResult(expected,project,token);
-       return "WAITING";
-     }
-     // Fail closed as before; report only the failed guard, never page content.
-     if(here!==expected)return "UNSAFE_HISTORY_ROUTE";
-     if(!["IDLE","UNKNOWN"].includes(observed().state))return "UNSAFE_HISTORY_PHASE";
-     if(agentFault())return "UNSAFE_HISTORY_FAULT";
-     if(!composer()){
-       // Loading after the read-only history baseline is asynchronous.
-       // No mutation occurs until the exact conversation has an empty editor.
-       if(!h||h.token!==token)return "WAITING_HISTORY_COMPOSER";
-       // Our own verified menu/modal can hide or disable an existing editor.
-       // Read only that editor, never waive draft/attachment proof.
-       if(op!=="DELETE"||h.expected!==expected||h.op!==op||
-          !["sidebar","menu","dialog"].includes(h.stage))return "UNSAFE_HISTORY_COMPOSER";
-       const editors=[...new Set(Array.from(document.querySelectorAll('#prompt-textarea,form[data-chatgpt-composer] [contenteditable="true"],textarea[name="prompt"],form [contenteditable="true"][role="textbox"]')))];
-       if(editors.length!==1)return "WAITING_HISTORY_COMPOSER";
-       const editor=editors[0],area=editor.closest?.('form')||editor.closest?.('[data-testid="composer"]')||document;
-       if(draft(editor)||area.querySelector?.('[data-testid="attachment-preview"],[data-testid="file-preview"],[data-testid="upload-preview"],[data-testid="file-attachment"],[data-testid="remove-attachment"],input[type="file"][value]:not([value=""])'))return "UNSAFE_HISTORY_DRAFT";
-     }else if(!agentDraftClear())return "UNSAFE_HISTORY_DRAFT";
-     // On narrow mobile layouts, the actual conversation title is itself
-     // the menu opener. The exact current URL is already independently bound
-     // and ownership-checked by native code; never navigate to another chat.
-     if((!h||h.token!==token)&&matched.length===0){
-       if(historyPopupOpen())return "UNSAFE_HISTORY_POPUP";
-       const headers=conversationHeader();
-       if(headers.length>1)return "HISTORY_HEADER_AMBIGUOUS";
-       if(headers.length===1){
-         const trigger=headers[0],oldTitle=historyText(trigger);
-         h=historyAction={token,op,expected,title,oldTitle,trigger,header:true,list:trigger.closest(headerRegion),stage:"menu"};
-         trigger.click();return "OPENED";
-       }
-     }
-     if(!(h?.token===token&&h.header)&&matched.length!==1){
-       if(matched.length>1)return "HISTORY_ROW_AMBIGUOUS";
-       if(h?.token===token&&h.stage==="sidebar")return "WAITING";
-       if(h?.token===token)return "HISTORY_ROW_UNAVAILABLE";
-       if(historyPopupOpen())return "UNSAFE_HISTORY_POPUP";
-       const openers=sidebarOpeners();
-       if(openers.length!==1)return "HISTORY_ROW_UNAVAILABLE";
-       historyAction={token,op,expected,title,stage:"sidebar"};
-       openers[0].click();return "OPENED";
-     }
-     const link=matched[0];
-     if(!h||h.token!==token||h.stage==="sidebar"){
-       if(op==="RENAME"&&historyText(link)===title)return "RENAMED";
-       if(historyPopupOpen())return "UNSAFE_HISTORY_POPUP";
-       const found=historyRow(link);
-       if(!found||!historyText(link))return "HISTORY_CONTROL_UNAVAILABLE";
-       const {trigger,region:list}=found;
-       h=historyAction={token,op,expected,title,oldTitle:historyText(link),trigger,list,stage:"menu"};
-       trigger.click();return "OPENED";
-     }
-     if(h.expected!==expected||h.op!==op||h.title!==title||!h.header&&historyText(link)!==h.oldTitle)return "UNSAFE_HISTORY_CONTEXT";
-     if(h.header&&h.stage==="menu"&&(h.trigger.isConnected===false||historyText(h.trigger)!==h.oldTitle))return "UNSAFE_HISTORY_HEADER";
-     if(h.stage==="menu"){
-       const menus=all('[role="menu"]'),controlled=h.trigger.getAttribute?.("aria-controls");
-       if(!menus.length){
-         if(!h.alternate&&h.trigger.getAttribute?.("aria-expanded")!=="true"&&menuGesture(h.trigger)){h.alternate=true;return "OPENED";}
-         return "WAITING";
-       }
-       const menu=ownedHistoryMenu(h.trigger);
-       if(!menu)return "UNSAFE_HISTORY_MENU_OWNER";
-       const renameLabels=["rename","yeniden adlandır","adını değiştir"],deleteLabels=["delete","sil","sohbeti sil"];
-       const items=Array.from(menu.querySelectorAll('[role="menuitem"],[role="menuitemradio"]')).filter(effortEnabled);
-       // Confirm the header menu is the actual conversation menu (not model,
-       // project, profile or share). Require both distinct exact actions.
-       if(h.header&&(items.filter(e=>historyLabel(e,renameLabels)).length!==1||items.filter(e=>historyLabel(e,deleteLabels)).length!==1||
-         !items.some(e=>historyLabel(e,["copy link","bağlantıyı kopyala","archive","arşivle"]))))return "HISTORY_HEADER_MENU_UNVERIFIED";
-       const labels=op==="DELETE"?deleteLabels:renameLabels;
-       const options=items.filter(e=>historyLabel(e,labels));
-       if(options.length!==1)return "HISTORY_OPTION_UNAVAILABLE";
-       if(h.header&&op==="RENAME"&&h.oldTitle===title){historyAction=null;h.trigger.click();return "RENAMED";}
-       // Snapshot before opening the confirmation; an existing modal is never adopted.
-       if(historyDialogs().length)return "UNSAFE_HISTORY_EXISTING_DIALOG";
-       h.menuVerified=true;h.stage="dialog";options[0].click();return "OPENED";
-     }
-     const dialogs=historyDialogs();
-     if(!dialogs.length&&h.header&&op==="RENAME"){
-       const inputs=Array.from(h.list?.querySelectorAll?.('input[type="text"],input:not([type])')||[]).filter(e=>effortEnabled(e)&&!e.readOnly);
-       if(inputs.length!==1)return "WAITING";
-       const input=inputs[0];
-       if(h.stage==="dialog"){
-         if(input.value!==h.oldTitle)return "RENAME_DIALOG_UNVERIFIED";
-         const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
-         if(!setter)return "RENAME_DIALOG_UNVERIFIED";
-         setter.call(input,title);input.dispatchEvent(new Event("input",{bubbles:true}));h.stage="edited";return "EDITED";
-       }
-       if(h.stage!=="edited"||input.value!==title||typeof KeyboardEvent!=="function")return "RENAME_DIALOG_UNVERIFIED";
-       h.stage="committed";sliderKey(input,"Enter");return "COMMITTED";
-     }
-     if(!dialogs.length)return "WAITING";
-     if(dialogs.length!==1)return "UNSAFE_HISTORY_DIALOG_COUNT";
-     const dialog=dialogs[0],body=historyText(dialog);
-     if(op==="DELETE"){
-       // The current mobile dialog has no conversation name. It is accepted
-       // only after opening the exact bound chat's verified header menu in this
-       // attempt, while the same header/title and exact URL remain unchanged.
-       if(h.stage!=="dialog"||!h.menuVerified||all('[role="menu"],[role="listbox"]').length)return "DELETE_CONFIRMATION_UNVERIFIED";
-       const exact=Array.from(dialog.querySelectorAll('strong,b,[data-testid="conversation-title"]')).some(e=>visible(e)&&historyText(e)===h.oldTitle)||
-         ['"'+h.oldTitle+'"','“'+h.oldTitle+'”','«'+h.oldTitle+'»'].some(v=>body.includes(v));
-       const buttons=Array.from(dialog.querySelectorAll('button')).filter(e=>effortEnabled(e)&&historyLabel(e,["delete","sil","sohbeti sil","delete chat"]));
-       const cancel=Array.from(dialog.querySelectorAll('button')).filter(e=>effortEnabled(e)&&historyLabel(e,["cancel","iptal"]));
-       // Never select deletion of uploaded/generated files. If the option
-       // exists but its state cannot be read as explicitly unchecked, stop.
-       const checks=Array.from(dialog.querySelectorAll('input[type="checkbox"],[role="checkbox"]')).filter(e=>e.tagName==="INPUT"&&e.type==="checkbox"||e.getAttribute?.("role")==="checkbox");
-       const unchecked=e=>e.tagName==="INPUT"&&e.type==="checkbox"?e.checked===false&&!e.indeterminate:e.getAttribute?.("aria-checked")==="false";
-       if(checks.some(e=>!unchecked(e)))return "DELETE_FILES_OPTION_UNSAFE";
-       const normalize=v=>v.replace(/\s+/g," ").trim();
-       const modalText=normalize(body);
-       const fileOption=/Bu sohbette yüklenen veya oluşturulan dosyaları da sil/i.test(modalText);
-       // Device V4 exposes two unchecked representations of the one visible
-       // option. Require every native/ARIA representation (also hidden) to
-       // explicitly be false; do not toggle, ignore or guess any state.
-       const filesPreserved=checks.length>=1&&checks.length<=2&&checks.some(visible)&&checks.every(unchecked);
-       if(fileOption&&!filesPreserved)return "DELETE_FILES_OPTION_UNSAFE";
-       const headers=h.header?conversationHeader():[];
-       const sameHeader=h.header&&headers.length===1&&headers[0]===h.trigger&&h.trigger.isConnected!==false&&historyText(headers[0])===h.oldTitle;
-       const heading=Array.from(dialog.querySelectorAll('h1,h2,h3,[role="heading"],[data-testid="dialog-title"]')).filter(visible);
-       const actualMobile=heading.length===1&&historyText(heading[0])==="Sohbet silinsin mi?"&&
-         modalText.includes("Bu işlem geri alınamaz.")&&
-         modalText.includes("Bu sohbete bağlı tüm zamanlanmış görevler de duraklatılacak.")&&
-         fileOption&&filesPreserved&&cancel.length===1&&buttons.length===1&&historyLabel(buttons[0],["sohbeti sil"]);
-       const named=exact&&/(delete|sil)/i.test(body);
-       if(buttons.length!==1||(!named&&!(sameHeader&&actualMobile)))return "DELETE_CONFIRMATION_UNVERIFIED";
-       h.priorNotices=deletedNotices();h.stage="committed";
-       // Capture short-lived provider success notices during the transition.
-       h.deleteObserver=new MutationObserver(()=>{
-         if(historyAction!==h||h.stage!=="committed")return;
-         const here=location.href;
-         if((here===expected||deleteLanding(here,project))&&deletedNotices().some(e=>!h.priorNotices.includes(e)))h.deleteNoticeSeen=true;
-       });
-       h.deleteObserver.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true});
-       setTimeout(()=>h.deleteObserver?.disconnect?.(),45000);
-       buttons[0].click();return "COMMITTED";
-     }
-     const inputs=Array.from(dialog.querySelectorAll('input[type="text"],input:not([type])')).filter(e=>effortEnabled(e)&&!e.readOnly);
-     const saves=Array.from(dialog.querySelectorAll('button')).filter(e=>effortEnabled(e)&&historyLabel(e,["save","rename","kaydet","yeniden adlandır"]));
-     if(inputs.length!==1||saves.length!==1)return "RENAME_DIALOG_UNVERIFIED";
-     const input=inputs[0];
-     if(h.stage==="dialog"){
-       if(input.value!==h.oldTitle)return "RENAME_DIALOG_UNVERIFIED";
-       const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
-       if(!setter)return "RENAME_DIALOG_UNVERIFIED";
-       setter.call(input,title);input.dispatchEvent(new Event("input",{bubbles:true}));h.stage="edited";return "EDITED";
-     }
-     if(h.stage!=="edited"||input.value!==title)return "RENAME_DIALOG_UNVERIFIED";
-     h.stage="committed";saves[0].click();return "COMMITTED";
-   };
-   function agentFault(){
+   function chatFault(){
      const value=all('[role="alert"],[role="dialog"],[data-testid="conversation-error"]').map(e=>e.innerText||"").join(" ").slice(0,2000);
      if(/conversation (?:is too long|has reached|length limit)|maximum length for this conversation|sohbet.{0,40}(?:uzunluk sınır|çok uzun|maksimum uzunluk)/i.test(value))return "CONTEXT_LIMIT";
      if(/(?:usage|rate|message|daily) limit|too many requests|kullanım sınır|mesaj sınır/i.test(value))return "USAGE_LIMIT";
@@ -766,34 +262,9 @@
        }
      }
      const latest=latestMessage("assistant"),value=latest?replyText(latest):"";
-     const line=value.trimEnd().split(/\r?\n/).at(-1)||"";
-     const op=/^FB (HELP|OPEN|LIST|SEND|INSPECT|DONE|WAIT|BLOCKED|SIGNAL|STOP|CLOSE|DELETE|RENAME|REASON|RECOVER|HANDOFF|LOOP|READY)(?: |$)/.exec(line)?.[1]||
-       /^\[FB_TEAM:[a-f0-9]{32}:(PLAN|READY|WAKE|WAIT|DONE|STOP|BLOCKED|SIGNAL|INSPECT|RECOVER|HANDOFF|CLOSE|REASON|DELETE|RENAME):/.exec(line)?.[1]||
-       (/^\[FB_(?:START|AGENT):/.test(line)?"LOOP":"NONE");
-     const grant=agentEvidence(agentKey),c=composer();
-     return {schema:1,revision,phase:observed().state,grant:grant.grant,grantKind:grant.kind,wakeStep:grant.wakeStep??-1,
-       deliveryHeaderPresent:!!grant.teamHeader,command:op,replyLength:value.length,
-       composerPresent:!!c,draftPresent:!!c&&!!draft(c),fault:agentFault(),nodes,truncated:clipped||stack.length>0||nodes.length>=limit};
-   };
-   // Read only the active tab, on explicit coordinator request. No history scan.
-   window.__floatingAgentInspect=kind=>{
-     const e=latestMessage();
-     if(kind==="DRAFT")return draft(composer()).slice(0,1200);
-     if(kind==="REPLY"){const assistant=latestMessage("assistant");return assistant?replyText(assistant).slice(-2000):"";}
-     if(kind==="ERROR")return [...new Set([...all('[role="alert"],[role="dialog"]'),...all('[role="alertdialog"]')])].map(x=>x.innerText||"").join("\n").slice(0,1200);
-     if(kind==="SCREEN")return (document.querySelector("main")?.innerText||"").slice(-1600);
-     if(kind==="UI"){
-       const describe=e=>({tag:e.tagName||"",testid:(e.getAttribute?.("data-testid")||"").slice(0,80),popup:e.getAttribute?.("aria-haspopup")||"",expanded:e.getAttribute?.("aria-expanded")||"",effort:Object.keys(effortLabels).filter(k=>effortLabel(e,k))});
-       const menu=all('[role="menu"],[role="listbox"]');
-       return JSON.stringify({effort:effortTriggers().map(describe),menus:menu.length,
-         options:menu.flatMap(m=>Array.from(m.querySelectorAll('[role="menuitem"],[role="menuitemradio"],[role="option"]')).filter(visible).map(describe)).slice(0,12),
-         sliders:menu.flatMap(m=>sliderNodes(m).map(e=>({tag:e.tagName||"",min:e.getAttribute?.("aria-valuemin")||e.min||"",max:e.getAttribute?.("aria-valuemax")||e.max||"",now:e.getAttribute?.("aria-valuenow")||e.value||"",level:sliderLevel(m,e)}))),
-         titleControls:conversationHeader().map(describe),
-         dialogs:historyDialogs().map(d=>({deleteDialog:historyText(d).includes("Sohbet silinsin mi?"),buttons:Array.from(d.querySelectorAll("button")).filter(effortEnabled).map(e=>["delete","sil","sohbeti sil","delete chat","cancel","iptal"].find(x=>historyLabel(e,[x]))||"other").slice(0,8),checks:Array.from(d.querySelectorAll('input[type="checkbox"],[role="checkbox"]')).filter(visible).map(e=>e.tagName==="INPUT"?String(e.checked):e.getAttribute?.("aria-checked")||"unknown").slice(0,4)})).slice(0,2),
-         sidebarOpeners:sidebarOpeners().map(describe),boundRows:historyMatches(location.href).length,historyRows:historyLinks().length,
-         boundRowControl:historyMatches(location.href).length===1&&!!historyRow(historyMatches(location.href)[0])}).slice(0,1500);
-     }
-     return "";
+     const c=composer();
+     return {schema:1,revision,phase:observed().state,replyLength:value.length,
+       composerPresent:!!c,draftPresent:!!c&&!!draft(c),fault:chatFault(),nodes,truncated:clipped||stack.length>0||nodes.length>=limit};
    };
    // Chromium/ProseMirror can render adjacent paragraphs as two newlines
    // even when the inserted plain text has just one. Read the actual block
@@ -867,23 +338,13 @@
    const hookScope=()=>location.hostname+route(location.href);
    window.__floatingSetPromptHook=o=>{
      if(!o||o.scope!==hookScope()||typeof o.prefix!=="string"||typeof o.suffix!=="string"||o.prefix.length+o.suffix.length>16000)return false;
-     const nextKey=/^[a-f0-9]{32}$/.test(o.agentKey||"")?o.agentKey:"";
-     // A native configuration refresh may precede the first scan after a
-     // project-home redirect. Preserve the verified first-send transition.
-     if(nextKey===agentKey&&agentKey&&agentScope!==o.scope)scan();
-     if(nextKey!==agentKey||agentScope!==o.scope){
-       agentKey=nextKey;agentScope=o.scope;agentCandidate="";
-       agentBaselineUser=grantIdentity(latestUser());
-     }
-     // User policy and capability are stable authority; role/status context
-     // may refresh during the verified click. Freeze the intent's snapshot.
      const policy=typeof o.policy==="string"&&o.policy.length<=16001?o.policy:o.prefix+"\u0000"+o.suffix;
-     if(promptHook?.scope===o.scope&&promptHook.prefix===o.prefix&&promptHook.suffix===o.suffix&&promptHook.key===nextKey&&promptHook.policy===policy)return true;
-     promptHook=o.prefix||o.suffix?{scope:o.scope,prefix:o.prefix,suffix:o.suffix,key:nextKey,policy}:null;
+     if(promptHook?.scope===o.scope&&promptHook.prefix===o.prefix&&promptHook.suffix===o.suffix&&promptHook.policy===policy)return true;
+     promptHook=o.prefix||o.suffix?{scope:o.scope,prefix:o.prefix,suffix:o.suffix,policy}:null;
      return true;
    };
    const currentHook=()=>promptHook?.scope===hookScope()?promptHook:null;
-   const sameHookAuthority=(a,b)=>!!a&&!!b&&a.scope===b.scope&&a.key===b.key&&a.policy===b.policy;
+   const sameHookAuthority=(a,b)=>!!a&&!!b&&a.scope===b.scope&&a.policy===b.policy;
    const hookError=reason=>{try{post({kind:"prompt-hook-error",url:location.href,reason});}catch(_){}};
    const stopIntent=ev=>{ev.preventDefault();ev.stopImmediatePropagation?.();};
    function hookInsert(e,text,start){
@@ -1012,11 +473,6 @@
      return /^https:\/\/(?:chatgpt\.com|chat\.openai\.com)(?=\/|$)/.test(url)&&
        /^\/(?:g\/[A-Za-z0-9_-]+(?:\/project)?(?:\/c\/[A-Za-z0-9_-]+)?|c\/[A-Za-z0-9_-]+)?$/.test(route(url));
    }
-   function sameProjectChat(from,to){
-     return typeof from==="string"&&typeof to==="string"&&manualRoute(from)&&manualRoute(to)&&
-       from.split("/")[2]===to.split("/")[2]&&route(from)===route(to)&&
-       /^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(to));
-   }
    function manualDestination(from,to){
      if(from===to)return true;
      if(!manualRoute(from)||!manualRoute(to)||from.split("/")[2]!==to.split("/")[2])return false;
@@ -1058,7 +514,7 @@
      const area=e.closest?.('form')||e.closest?.('[data-testid="composer"]')||document;
      return !!area.querySelector?.('[data-testid="attachment-preview"],[data-testid="file-preview"],[data-testid="upload-preview"],[data-testid="file-attachment"],[data-testid="remove-attachment"],input[type="file"][value]:not([value=""])');
    }
-   function prepareMessage(expectedUrl,expectedRevision,text,manual,token="",replaceDraft=false){
+   function prepareMessage(expectedUrl,expectedRevision,text,manual,token=""){
      scan();
      if(typeof text!=="string"||!text.trim()||text.length>(manual?32000:4000)||
          !(manual?manualReady(expectedUrl):sameReply(expectedUrl,expectedRevision)))return "STALE";
@@ -1070,8 +526,7 @@
      }
      const e=composer();
      if(!e)return "NO_COMPOSER";
-     if(composerHasAttachment(e)||(!replaceDraft&&draft(e)))return "DRAFT_EXISTS";
-     const replacing=replaceDraft&&!!draft(e);
+     if(composerHasAttachment(e)||draft(e))return "DRAFT_EXISTS";
      const msg=text.trim();
      const beforeUser=latestUser();
      let inserted=false;
@@ -1082,15 +537,9 @@
          Object.getOwnPropertyDescriptor(proto,"value").set.call(e,msg);
          e.dispatchEvent(new Event("input",{bubbles:true}));inserted=true;
        }else{
-         // Replace only the current agent's editor selection, never page text.
-         if(replacing){
-           const selection=window.getSelection(),range=document.createRange();
-           if(!selection)return "INSERT_FAILED";
-           range.selectNodeContents(e);selection.removeAllRanges();selection.addRange(range);
-         }
          inserted=document.execCommand("insertText",false,msg);
        }
-     }catch(_){if(!manual||replacing)return "INSERT_FAILED";}
+     }catch(_){if(!manual)return "INSERT_FAILED";}
      const matched=nativeDraftMatches(e,msg);
      // Multiline ProseMirror paragraphs and a false execCommand result can
      // still contain the exact intended text. The commit rechecks it before clicking.
@@ -1100,38 +549,6 @@
    }
    window.__floatingQuickPrepare=(url,revision,text)=>prepareMessage(url,revision,text,false);
    window.__floatingNativePrepare=(url,text,token="")=>prepareMessage(url,0,text,true,token);
-   // Native caller must additionally verify that this is a dedicated active
-   // team worker, not the root or a normal chat. Never delete attachments.
-   window.__floatingAgentPrepare=(url,text,token="")=>{
-     if(!agentKey||agentScope!==hookScope()||!/^\/g\/[A-Za-z0-9_-]+(?:\/project|\/c\/[A-Za-z0-9_-]+)?$/.test(route(location.href))||
-        typeof text!=="string"||!text.startsWith("[FB_TEAM_EVENT] ")||!text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")||agentFault())return "STALE";
-     return prepareMessage(url,0,text,true,token,true);
-   };
-   window.__floatingTeamPrepare=(url,text,token,replaceDraft,header)=>{
-     if(!agentKey||agentScope!==hookScope()||!/^\/g\/[A-Za-z0-9_-]+\/c\/(?!new(?:\/|$))[A-Za-z0-9_-]+$/.test(route(location.href))||
-        !/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9-]{36}$/.test(header||"")||
-        typeof text!=="string"||!text.startsWith(header+"\n")||!text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")||agentFault())return "STALE";
-     // Do not submit an already-visible transaction again.
-     if(deliveryUser(header))return "STALE";
-     const state=prepareMessage(url,0,text,true,token,replaceDraft===true);
-     if(state==="PREPARED")quick.deliveryHeader=header;
-     return state;
-   };
-   // Standalone coordinator receipts use the same tokenized insertion and
-   // exact user-turn proof as team deliveries, not the legacy quick-reply lock.
-   // Ordinary receipts carry no capability. One requested HELP receipt may carry the current grant; neither replaces drafts.
-   window.__floatingReceiptPrepare=(url,rev,text,token,header,help=false,wakeStep=-1,wakeUser="")=>{
-     if(!agentKey||agentScope!==hookScope()||!sameReply(url,rev)||!(help===true?url===location.href&&manualRoute(url):sameProjectChat(url,location.href))||
-        !/^\[FB_TEAM_EVENT\] Delivery: [a-f0-9-]{36}$/.test(header||"")||
-        typeof text!=="string"||!text.startsWith(header+"\n")||(help===true?!text.split(/\s+/).includes("[FB_CAP:"+agentKey+"]")||!replyText(latestMessage()).trimEnd().endsWith("Senden şunları istiyorum:\nKullanabileceğim istekleri bana göster.\nİsteklerim bu kadar."):text.includes("[FB_CAP:"))||
-        !token||agentFault()||deliveryUser(header))return "STALE";
-     const ev=agentEvidence(agentKey);
-     const wakeReceipt=!help&&Number.isInteger(wakeStep)&&wakeStep>0&&!!wakeUser&&ev.continuation&&ev.wakeStep===wakeStep&&ev.id===wakeUser;
-     if(ev.teamHeader||(!wakeReceipt&&(!ev.grant||ev.continuation)))return "STALE";
-     const result=prepareMessage(url,0,text,true,token,false);
-     if(result==="PREPARED")quick.deliveryHeader=header;
-     return result;
-   };
    window.__floatingNativeRelease=token=>{
      if(quick?.manual&&quick.token===token&&["WAIT","PREPARED"].includes(quick.state)){
        quick.state="UNCERTAIN";return true;
@@ -1205,12 +622,6 @@
        if(!manualDestination(quick.url,location.href))return "UNCERTAIN";
        const u=latestUser(),id=userId(u);
        const changed=!!u&&(id? id!==quick.beforeUserId : u!==quick.beforeUser&&userText(u)!==quick.beforeUserText);
-       if(quick.deliveryHeader){
-         // A receipt is a new real user turn with this attempt's unique first line.
-         // Never use busy/empty alone for these deliveries. A draft is not a receipt.
-         if(location.href===quick.url&&deliveryUser(quick.deliveryHeader)){quick.state="SENT";return "SENT";}
-         return "WAIT";
-       }
        if(changed&&nativeDraftMatches(messageBody(u)||u,quick.text)){quick.state="SENT";return "SENT";}
        // ChatGPT may virtualize or format the user message so exact DOM text
        // is unavailable. Accept the same busy + empty composer evidence as

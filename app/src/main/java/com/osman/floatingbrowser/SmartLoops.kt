@@ -187,16 +187,16 @@ internal object SmartLoops{
         if(seconds==null){naturalChains.remove(id);return false}
         val chain=if(wake)naturalChains[id]?:return false else NaturalChain(reply.url,now+7_200_000L,30)
         if(chain.url!=reply.url||chain.remaining<=0||now+seconds*1000L>=chain.deadline){naturalChains.remove(id);return false}
-        if(!startApprovedOnce(session,reply,seconds,chain.deadline))return false
+        if(!startNaturalOnce(session,reply,seconds,chain.deadline))return false
         naturalChains[id]=chain.copy(remaining=chain.remaining-1)
         return true
     }
-    private fun startApprovedOnce(session:Session,reply:CompletedReply,seconds:Int,grantDeadline:Long):Boolean{
+    private fun startNaturalOnce(session:Session,reply:CompletedReply,seconds:Int,chainDeadline:Long):Boolean{
         if(seconds !in 10..3600||AutomationSafetyStop.detected(reply.text))return false
         if(reply.truncated||reply.url!=session.url||reply.userMessageId.isBlank()||recentChatKey(session.url)==null||runs[session.id]?.let{it.pending||it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)||it.expectedUserTurn==reply.userMessageId}==true)return false
         val now=SystemClock.elapsedRealtime();val delay=seconds*1000L
         val spec=LoopSpec("Zamanlı kontrol",NaturalLoopProposal.MESSAGE,LoopTrigger.once,delay,"",delay+60000L,1)
-        runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,session.url,minOf(now+spec.maxDuration,grantDeadline),now+delay,seen=reply.revision,waitStarted=now,expectedUserTurn=reply.userMessageId)
+        runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,session.url,minOf(now+spec.maxDuration,chainDeadline),now+delay,seen=reply.revision,waitStarted=now,expectedUserTurn=reply.userMessageId)
         agentRunChanged?.invoke(session.id)
         return true
     }
@@ -255,10 +255,10 @@ internal object SmartLoops{
     }}
     fun interrupt(id:String){
         naturalChains.remove(id)
-        runs[id]?.takeIf{it.status==LoopStatus.RUNNING||it.pending||it.waitingForUser()||it.recoverablePause()}?.let{
+        runs[id]?.takeIf{it.status==LoopStatus.RUNNING||it.pending}?.let{
             // Retire the old route, not a user stop. A new verified task may start later.
             runs[id]=it.copy(token=UUID.randomUUID().toString(),status=if(it.expectedUserTurn.isNotEmpty())LoopStatus.STOPPED else LoopStatus.PAUSED,
-                pending=false,agentWaiting=false,waitStarted=null,note="Page changed; verify chat before restarting")
+                pending=false,waitStarted=null,note="Page changed; verify chat before restarting")
             agentRunChanged?.invoke(id)
         }
     }
