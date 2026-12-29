@@ -1045,7 +1045,7 @@ test("private verified send intent survives new document without visible machine
  f.change("AGENT_REPLY");f.setAgent(key,receipt,orch);f.tick();f.advance(1800);f.tick();
  const reply=f.readReply(key,msg);
  assert.ok(reply);assert.equal(reply.agentFreshUserGrant,true);assert.equal(reply.orchestratorFresh,true);
- assert.equal(reply.orchestratorExpected,true);
+ assert.equal(reply.orchestratorExpected,true);assert.equal(reply.nativeReceiptId,receipt.id);
  for(const bad of [{...receipt,before:"assignment"},{...receipt,text:"Different task "+loopInstruction},{...receipt,bound:home+"-other"},{...receipt,key:"b".repeat(32),generation:""}]){
    const g=fixture(url);g.agentUser(msg,{"data-turn-id":"assignment"},false);g.change("AGENT_REPLY");g.setAgent(key,bad);g.tick();g.advance(5000);g.tick();assert.equal(g.readReply(key),null);
  }

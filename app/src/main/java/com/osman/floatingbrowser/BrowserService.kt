@@ -257,7 +257,7 @@ class BrowserService:Service() {
         if(windows.values.any{it!==window&&AgentProject.sameConversation(it.s.url,reply.url)})return
         // A validated completion is also a late receipt for the active child.
         // Manual intervention can resolve the send lock without rewriting the uncertain audit.
-        window.reconcileOrchestratorCompletion(reply.url,reply.userMessageId,o.optBoolean("orchestratorExpected"))
+        window.reconcileOrchestratorCompletion(reply.url,reply.userMessageId,o.optString("nativeReceiptId"))
         updateOrchestratorWorker(root,stage.id,w.copy(boundUrl=reply.url,state=AgentWork.DONE,note="Teslim bildirildi"))
     }
     private fun tickOrchestrator(window:BrowserWindow,url:String,ready:Boolean,draftClear:Boolean,userId:String){
@@ -737,8 +737,10 @@ class BrowserService:Service() {
         // Only live, per-window proof. Never store private message text in the outbox.
         private var liveSendReceipt:LiveSendReceipt?=null
         private fun receiptConfig(url:String):JSONObject?{
-            val p=liveSendReceipt?.takeIf{it.armed}?.bind(url)?:return null
+            val candidate=liveSendReceipt?:return null
+            val p=candidate.bind(url)?:run{liveSendReceipt=null;return null}
             liveSendReceipt=p
+            if(!p.armed)return null
             return JSONObject().put("id",p.id).put("route",p.route).put("bound",p.bound).put("before",p.before)
                 .put("text",p.text).put("key",p.key).put("step",p.step).put("generation",p.generation)
         }
@@ -801,9 +803,10 @@ class BrowserService:Service() {
             uncertainAttemptId=null;uncertainAttempt=null
         }
         internal fun orchestratorHasUncertain()=teamSendUncertain
-        internal fun reconcileOrchestratorCompletion(url:String,userId:String,exact:Boolean){
+        internal fun reconcileOrchestratorCompletion(url:String,userId:String,receiptId:String){
             val attempt=uncertainAttempt
             if(!releaseOrchestratorOnCompletedTurn(attempt,s.id,url,userId,true))return
+            val exact=receiptId.isNotBlank()&&attempt?.id==receiptId
             if(exact)confirmAttempt(attempt!!.id) else releaseAttempt("orchestrator_completed_turn")
             agentSendFailed=false
             teamSendDiagnostic="confirm: "+if(exact)"SENT (late)" else "completed turn"
@@ -927,16 +930,19 @@ class BrowserService:Service() {
                     val orchFresh=o.optBoolean("orchestratorFresh")
                     val orchExact=o.optBoolean("orchestratorExpected")
                     val attempt=uncertainAttempt
-                    if(releaseOrchestratorOnCompletedTurn(attempt,s.id,url,reply.userMessageId,orchFresh||orchExact)){
-                        if(orchExact)confirmAttempt(attempt!!.id) else releaseAttempt("orchestrator_fresh_turn")
+                    val receiptId=o.optString("nativeReceiptId")
+                    val exact=receiptId.isNotBlank()&&attempt?.id==receiptId
+                    if(releaseOrchestratorOnCompletedTurn(attempt,s.id,url,reply.userMessageId,orchFresh||orchExact||exact)){
+                        if(exact)confirmAttempt(attempt!!.id) else releaseAttempt("orchestrator_fresh_turn")
                         agentSendFailed=false
-                        teamSendDiagnostic="confirm: "+if(orchExact)"SENT (late)" else "completed turn"
+                        teamSendDiagnostic="confirm: "+if(exact)"SENT (late)" else "completed turn"
                     }else if(releaseUncertainOnFreshTurn(attempt,url,reply.userMessageId,fresh||orchFresh))releaseAttempt("fresh_user_turn")
                 }
                 // Smart Loop is independent. Only the existing loop envelope is canonicalized.
                 val run=SmartLoops.visibleRun(s)?.takeIf{it.agentKey==grantKey&&!it.obsolete(SystemClock.elapsedRealtime())&&it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)}
                 val wakeProof=loopTeamWakeProof(run,SystemClock.elapsedRealtime(),grantKey,reply,o.optInt("wakeStep",-1))
                 completedReplyWakeProof=wakeProof
+                if(wakeProof)agentSendFailed=false
                 val batch=if(!reply.truncated&&o.optBoolean("relaySafe"))RelayProtocol.parse(reply.text,false)?.takeIf{it.commands.isEmpty()} else null
                 verifiedRelayLoopText=if(fresh||wakeProof)RelayProtocol.canonical(batch,grantKey,run?.count) else null
                 if(SmartLoops.agentEnabled&&grantKey==agentCommandKey()){
@@ -990,7 +996,7 @@ class BrowserService:Service() {
             var confirmationStarted=0L
             var finished=false
             var watchdog:Runnable?=null
-            val token=if(revision==null)java.util.UUID.randomUUID().toString() else ""
+            val token=if(revision==null)outboxId?:java.util.UUID.randomUUID().toString() else ""
             val arg=if(revision==null)JSONObject.quote(token) else ""
             val tracked=outboxId!=null||loopWakeStep>0
             val receiptId=if(tracked){if(outboxId!=null)token else java.util.UUID.randomUUID().toString()}else ""
@@ -1066,10 +1072,11 @@ class BrowserService:Service() {
                     evaluate("window.__floatingQuickCommit("+arg+")"){state->
                         teamSendDiagnostic="commit: "+state.take(40)
                         diagnostic(s.id,"send_commit",state)
-                        if(state in setOf("WAIT_BUTTON","WAIT_INSERT","STALE"))clicked=false
+                        if(state in setOf("WAIT_BUTTON","WAIT_INSERT","STALE")){clicked=false;confirmationStarted=0L}
                         when {
                             state=="WAIT"||tracked&&state in setOf("STALE","")&&pageEpoch!=epoch&&receiptRoute()->{
                                 clicked=true
+                                if(confirmationStarted==0L)confirmationStarted=SystemClock.elapsedRealtime()
                                 root.postDelayed(confirm,300)
                             }
                             state in setOf("WAIT_BUTTON","WAIT_INSERT")&&SystemClock.elapsedRealtime()-started<(if(tracked)15000L else if(revision==null)6500L else 2500L)->root.postDelayed(this,150)
