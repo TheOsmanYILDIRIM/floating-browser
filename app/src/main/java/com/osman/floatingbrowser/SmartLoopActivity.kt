@@ -95,14 +95,6 @@ internal fun loopGlyph(status:LoopStatus)=when(status){
 private fun runNote(note:String)=when(note){
     "Time limit"->tr("Süre doldu","Time limit reached")
     "Timer expired without sending"->tr("Süre doldu, mesaj gönderilmedi","Timer expired without sending")
-    "Agent waiting for setup"->tr("AI kurulum mesajı ve yanıtı bekleniyor","Waiting for AI setup message and reply")
-    "Agent waiting for user reply"->tr("Aynı anahtarla yeni AI yanıtı bekleniyor","Waiting for a new AI reply with the same key")
-    "Agent wake scheduled"->tr("AI uyanma planlandı","AI wake scheduled")
-    "Agent command missing or invalid"->tr("AI komutu eksik veya geçersiz","AI command missing or invalid")
-    "Agent needs user"->tr("AI kullanıcı bilgisi/onayı bekliyor","AI needs user input or approval")
-    "Agent completed"->tr("AI görevi tamamladı","AI completed task")
-    "Agent stopped"->tr("AI döngüyü durdurdu","AI stopped the loop")
-    "Agent reply truncated"->tr("AI yanıtı güvenle okunamadı","AI reply could not be read safely")
     "Chat error"->tr("Sohbet hatası","Chat error")
     "Approval required"->tr("Onay gerekiyor","Approval required")
     "Reply too long to check condition safely"->tr("Yanıt koşulu güvenle kontrol etmek için çok uzun","Reply too long to check safely")
@@ -119,8 +111,6 @@ private fun runNote(note:String)=when(note){
 private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     r.status!=LoopStatus.RUNNING->runStatus(r)
     r.pending->tr("Gönderiliyor…","Sending…")
-    r.note=="Agent waiting for setup"->tr("Kurulum bekleniyor","Waiting for setup")
-    r.note=="Agent waiting for user reply"->tr("Yeni yanıt bekleniyor","Waiting for new reply")
     now>=r.deadline->tr("Süre doluyor","Time limit")
     phase!=Phase.READY||r.seen<0||r.seen<=r.sent->tr("Yanıt bekleniyor","Waiting for reply")
     else->tr("Sonraki: ","Next: ")+((r.due-now).coerceAtLeast(0)+999)/1000+"s"
@@ -165,7 +155,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     Text(s.message,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
     if(s.ask.isNotEmpty())Text(s.ask.size.toString()+tr(" başlangıç ayarı"," launch settings"),fontSize=11.sp,color=Accent)
 }
-@Composable private fun GlobalAgentSwitch(context:Context,onNotice:(String)->Unit){
+@Composable private fun IndependentLoopInfo(){
     Surface(color=Panel,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
         Column(Modifier.fillMaxWidth().padding(10.dp)){
             Text(tr("Bağımsız Smart Loop","Independent Smart Loop"),fontWeight=FontWeight.SemiBold,color=Accent)
@@ -182,18 +172,11 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
             Text(run.spec.name,fontWeight=FontWeight.SemiBold)
             Text(loopGlyph(run.status)+" "+runStatus(run)+" · "+run.count+"/"+run.spec.maxRuns+" · "+timing(run,session?.phase?:Phase.UNKNOWN,clock),fontSize=12.sp,color=loopColor(run.status))
             if(run.note.isNotBlank())Text(runNote(run.note),fontSize=12.sp,color=Muted)
-            if(run.waitingForUser())Text(tr("Gereken bilgiyi sohbette yanıtla. Otomatik devam algılanmazsa Sürdür’e dokun.","Answer in the chat. If automatic continuation is not detected, tap Resume."),fontSize=11.sp,color=Muted)
             Row(Modifier.horizontalScroll(rememberScrollState())){
                 if(run.status==LoopStatus.RUNNING&&run.expectedUserTurn.isEmpty())TextButton(onClick={SmartLoops.pause(id)}){Text(tr("Duraklat","Pause"))}
                 if(run.status==LoopStatus.PAUSED&&run.expectedUserTurn.isEmpty())TextButton(enabled=session!=null&&!run.pending,onClick={
                     if(session==null||!SmartLoops.resume(session))onNotice(tr("Süre doldu veya sohbet değişti.","Expired or chat changed."))
-                    else if(run.waitingForUser())onNotice(tr("Aynı anahtarla devam ediliyor. Gereken bilgiyi sohbette yanıtla.","Continuing with the same key. Answer the request in the chat."))
-                    else if(run.agentKey.isNotEmpty()){
-                        SmartLoops.agentPrompt(session)?.let{copyLoop(context,it)}
-                        onNotice(tr("Yeni prompt kopyalandı; gereken bilgiyle birlikte sohbete gönder.","New prompt copied; send it with the required information."))
-                    }
                 }){Text(tr("Sürdür","Resume"))}
-                if(run.awaitingAgentCommand()&&session!=null)TextButton(onClick={SmartLoops.agentPrompt(session)?.let{copyLoop(context,it)}}){Text(tr("Promptu kopyala","Copy prompt"))}
                 if(run.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED))TextButton(onClick={SmartLoops.stop(id)}){Text(tr("Durdur","Stop"),color=Color(0xFFFFA0A7))}
             }
         }
@@ -264,22 +247,8 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
                 Button(onClick={importText(json)}){Text(tr("Önizle","Preview"))}
             }else{
                 target?.let{session->SmartLoops.runs[session.id]?.let{RunCard(session,it,session.id){notice=it}}}
-                GlobalAgentSwitch(context){notice=it}
-                if(SmartLoops.agentEnabled&&target!=null){
-                    val diagnostic=SmartLoops.agentDiagnostics[target.id]
-                    val detail=when(diagnostic){
-                        "started"->tr("Başlangıç komutu kabul edildi","Start command accepted")
-                        "no-start-command"->tr("Yanıt okundu; geçerli START komutu yok","Reply read; no valid START command")
-                        "grant:matched"->tr("Anahtar eşleşti","Key matched")
-                        "grant:no-grant"->tr("Kullanıcı mesajında anahtar eşleşmedi","User message key did not match")
-                        "grant:no-user","grant:no-id","grant:no-paired-reply"->tr("Kullanıcı/yanıt eşleşmesi bulunamadı","User/reply pairing not found")
-                        "blocked:chat-or-run"->tr("Sohbet veya mevcut görev başlangıcı engelledi","Chat or current run blocked start")
-                        "reply-not-readable"->tr("Tamamlanan yanıt okunamadı","Completed reply could not be read")
-                        "already-consumed"->tr("Bu kullanıcı mesajı zaten işlendi","User turn already consumed")
-                        else->diagnostic?:tr("Tamamlanmış yanıt bekleniyor","Waiting for completed reply")
-                    }
-                    Text(tr("Loop tanısı: ","Loop diagnostic: ")+detail+" · "+target.phase.name,fontSize=11.sp,color=Muted)
-                }
+                IndependentLoopInfo()
+                target?.let{SmartLoops.agentDiagnostics[it.id]?.let{detail->Text(detail,fontSize=11.sp,color=Muted)}}
                 Text(tr("Şablon seç","Choose template"),color=Accent,fontWeight=FontWeight.Medium)
                 if(SmartLoops.templates.isEmpty())Text(tr("Henüz şablon yok. AI'dan aldığın JSON'u aktar.","No templates yet. Import JSON from AI."),color=Muted,fontSize=12.sp)
                 if(SmartLoops.templates.isNotEmpty())Text(tr("Düzenlemek için şablona basılı tut.","Hold a template to edit it."),fontSize=11.sp,color=Muted)
@@ -420,7 +389,7 @@ class SmartLoopActivity:ComponentActivity(){
                 TextButton(onClick={finish()}){Text(tr("Kapat","Close"))}
             }
             if(editing==null&&preview==null&&!manual){
-                GlobalAgentSwitch(ctx){notice=it}
+                IndependentLoopInfo()
                 Button(onClick={parse(runCatching{clipboardLoop(ctx)}.getOrDefault(""))},modifier=Modifier.fillMaxWidth()){Text(tr("+ JSON'u panodan aktar","+ Import clipboard JSON"))}
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                     TextButton(onClick={copyLoop(ctx,LoopSchema.aiPrompt)}){Text(tr("AI promptunu kopyala","Copy AI prompt"))}

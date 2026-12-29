@@ -2,31 +2,10 @@ package com.osman.floatingbrowser
 import org.junit.Assert.*
 import org.junit.Test
 class SmartLoopTest{
-    @Test fun shortLoopCommandsNormalizeOnlyWithCurrentContext(){
-        val k="0123456789abcdef0123456789abcdef"
-        val start=AgentLoopProtocol.compact("FB LOOP 60",k,null)!!
-        assertEquals(60L,AgentLoopProtocol.parseStart(start,k)!!.seconds)
-        assertEquals("NEED_USER",AgentLoopProtocol.parse(AgentLoopProtocol.compact("FB LOOP ASK",k,2)!!,k,2)!!.action)
-        assertNull(AgentLoopProtocol.compact("FB LOOP DONE",k,null))
-        assertNull(AgentLoopProtocol.compact("FB LOOP 9",k,2))
-        assertNull(AgentLoopProtocol.compact("FB HELP\nFB LOOP 60",k,2))
-    }
     private val url="https://chatgpt.com/c/abc"
     private fun spec(trigger:LoopTrigger=LoopTrigger.after_reply,until:String="^DONE$")=LoopSpec("Task","Continue",trigger,5000,until,60000,3)
     private fun run(spec:LoopSpec=spec())=LoopRun("token",spec,url,60000,5000)
     private fun reply(rev:Int,text:String="Working",truncated:Boolean=false)=CompletedReply(url,rev,text,truncated)
-    @Test fun onlyCurrentConfirmedLoopWakeCanGrantExistingTeamCommand(){
-        val key="0123456789abcdef0123456789abcdef"
-        val loop=run().copy(agentKey=key,count=2,sent=4,agentUserId="previous")
-        val answer=CompletedReply(url,5,"FB DONE result",false,userMessageId="new")
-        assertTrue(loopTeamWakeProof(loop,1,key,answer,2))
-        assertFalse(loopTeamWakeProof(loop,1,key,answer,1))
-        assertFalse(loopTeamWakeProof(loop.copy(pending=true),1,key,answer,2))
-        assertFalse(loopTeamWakeProof(loop,60000,key,answer,2))
-        assertFalse(loopTeamWakeProof(loop,1,key,answer.copy(userMessageId="previous"),2))
-        assertFalse(loopTeamWakeProof(loop,1,key,answer.copy(url=url+"2"),2))
-        assertFalse(loopTeamWakeProof(loop.copy(status=LoopStatus.PAUSED,note="Approval required"),1,key,answer,2))
-    }
     @Test fun taskBadgeIsScopedToItsOwnConversation(){
         val session=Session(start=url)
         try{
@@ -37,215 +16,6 @@ class SmartLoopTest{
             session.url="https://chatgpt.com/c/other"
             assertNull(SmartLoops.visibleRun(session))
         }finally{SmartLoops.runs.remove(session.id)}
-    }
-    @Test fun agentProtocolRequiresExactKeyStepAndFinalLine(){
-        val k="0123456789abcdef0123456789abcdef"
-        val cmd="[FB_AGENT:"+k+":0:WAKE:45]"
-        assertEquals(45L,AgentLoopProtocol.parse("Build queued\n"+cmd,k,0)?.seconds)
-        assertNull(AgentLoopProtocol.parse(cmd,k,1))
-        assertNull(AgentLoopProtocol.parse(cmd,"ffffffffffffffffffffffffffffffff",0))
-        assertNull(AgentLoopProtocol.parse(cmd+"\nextra",k,0))
-        assertNull(AgentLoopProtocol.parse(">"+cmd,k,0))
-        assertNull(AgentLoopProtocol.parse("\u0060\u0060\u0060\n"+cmd,k,0))
-        assertNull(AgentLoopProtocol.parse(cmd+"\n"+cmd,k,0))
-        assertNull(AgentLoopProtocol.parse(cmd.replace("45]","1]"),k,0))
-        assertNull(AgentLoopProtocol.parse(cmd.replace("45]","3601]"),k,0))
-        assertTrue(AgentLoopProtocol.prompt(k,3,120000,2).contains("Şu anki adım numarası 2"))
-        assertTrue(AgentLoopProtocol.wakeMessage(k,2).startsWith("[FB_WAKE:"+k+":2]"))
-    }
-    @Test fun manualRunAndHookUseOneKeyAndStopRestoresFreshStart(){
-        val cap="0123456789abcdef0123456789abcdef"
-        val key="ffffffffffffffffffffffffffffffff"
-        val active=run().copy(agentKey=key,note="Agent waiting for setup",deadline=120000)
-        assertEquals(key,AgentLoopProtocol.commandKey(cap,active))
-        val hook=AgentLoopProtocol.activeHook(active,1000)!!
-        assertTrue(hook.contains("[FB_CAP:"+key+"]"))
-        assertTrue(hook.contains(RelayProtocol.LOOP))
-        assertFalse(hook.contains(cap))
-        assertFalse(hook.contains("[FB_START:"))
-        assertFalse(hook.contains("[FB_TEAM:"))
-        assertTrue(AgentLoopProtocol.prompt(key,3,120000).startsWith("[FB_CAP:"+key+"]"))
-        val wrong=reply(1,"[FB_START:"+cap+":WAKE:10]")
-        assertEquals(active,loopDecision(active,1000,Phase.READY,wrong).run)
-        val correct=reply(2,"[FB_AGENT:"+key+":0:WAKE:10]")
-        val scheduled=loopDecision(active,1000,Phase.READY,correct).run
-        assertTrue(scheduled.agentWaiting)
-        assertEquals(11000L,scheduled.due)
-        val stopped=scheduled.copy(status=LoopStatus.STOPPED)
-        assertEquals(cap,AgentLoopProtocol.commandKey(cap,stopped))
-        assertNull(AgentLoopProtocol.activeHook(stopped,2000))
-        assertFalse(loopDecision(stopped,11000,Phase.READY,correct).send)
-        assertNull(AgentLoopProtocol.parseStart(correct.text,cap))
-        assertEquals(10L,AgentLoopProtocol.parseStart("[FB_START:"+cap+":WAKE:10]",cap)?.seconds)
-        val paused=active.copy(status=LoopStatus.PAUSED,note="Paused by user")
-        assertFalse(AgentLoopProtocol.activeHook(paused,1000)!!.contains("[FB_AGENT:"))
-        val needsUser=active.copy(status=LoopStatus.PAUSED,note="Agent needs user")
-        assertEquals(key,AgentLoopProtocol.commandKey(cap,needsUser))
-        assertTrue(AgentLoopProtocol.activeHook(needsUser,1000)!!.contains(key))
-    }
-    @Test fun mixedProtocolCommandsCannotScheduleWake(){
-        val k="0123456789abcdef0123456789abcdef"
-        val wake="[FB_AGENT:"+k+":0:WAKE:10]"
-        assertNull(AgentLoopProtocol.parse("[FB_TEAM:"+k+":WAIT:{}]\n"+wake,k,0))
-        assertNull(AgentLoopProtocol.parse("[FB_START:"+k+":WAKE:10]\n"+wake,k,0))
-        assertNull(AgentLoopProtocol.parseStart("[FB_TEAM:"+k+":WAIT:{}]\n[FB_START:"+k+":WAKE:10]",k))
-    }
-    @Test fun globalAgentOffByDefaultRejectsAutomaticStart(){
-        val k="0123456789abcdef0123456789abcdef"
-        val session=Session(start=url)
-        assertFalse(SmartLoops.agentEnabled)
-        assertFalse(SmartLoops.startFromReply(session,reply(1,"[FB_START:"+k+":WAKE:10]").copy(userMessageId="user-1"),k))
-        assertNull(SmartLoops.runs[session.id])
-    }
-    @Test fun automaticStartRequiresOneExactFinalCommandAndValidDelay(){
-        val k="0123456789abcdef0123456789abcdef"
-        val start="[FB_START:"+k+":WAKE:10]"
-        assertEquals(10L,AgentLoopProtocol.parseStart("Working\n"+start,k)?.seconds)
-        assertNull(AgentLoopProtocol.parseStart(start,"ffffffffffffffffffffffffffffffff"))
-        assertNull(AgentLoopProtocol.parseStart(start+"\nOther text",k))
-        assertNull(AgentLoopProtocol.parseStart(start+"\n"+start,k))
-        assertNull(AgentLoopProtocol.parseStart(start.replace("10]","9]"),k))
-        assertNull(AgentLoopProtocol.parseStart("[FB_AGENT:"+k+":0:WAKE:10]",k))
-        assertTrue(AgentLoopProtocol.capability(k).startsWith("[FB_CAP:"+k+"]"))
-    }
-    @Test fun aiStopIsNotTaskCompletion(){
-        val k="0123456789abcdef0123456789abcdef"
-        val r=run().copy(agentKey=k,deadline=120000)
-        val d=loopDecision(r,1000,Phase.READY,reply(1,"[FB_AGENT:"+k+":0:STOP]"))
-        assertEquals(LoopStatus.STOPPED,d.run.status)
-        assertFalse(d.send)
-    }
-    @Test fun agentWakeSchedulesOnceAndStopsOnMissingOrUserCommand(){
-        val k="0123456789abcdef0123456789abcdef"
-        val r=run().copy(agentKey=k,deadline=120000)
-        val wake=reply(1,"[FB_AGENT:"+k+":0:WAKE:10]")
-        val scheduled=loopDecision(r,1000,Phase.READY,wake)
-        assertFalse(scheduled.send);assertEquals(11000L,scheduled.run.due)
-        assertFalse(loopDecision(scheduled.run,10999,Phase.READY,wake).send)
-        val send=loopDecision(scheduled.run,11000,Phase.READY,wake)
-        assertTrue(send.send)
-        assertFalse(loopDecision(send.run,12000,Phase.READY,wake).send)
-        val sent=loopSent(send.run,12000,"")
-        assertFalse(loopDecision(sent,22000,Phase.READY,wake).send)
-        assertEquals(LoopStatus.PAUSED,loopDecision(sent,23000,Phase.READY,reply(2,"No control line")).run.status)
-        assertEquals(LoopStatus.PAUSED,loopDecision(sent,23000,Phase.READY,reply(2,"[FB_AGENT:"+k+":1:NEED_USER]")).run.status)
-        assertEquals(LoopStatus.DONE,loopDecision(sent,23000,Phase.READY,reply(2,"[FB_AGENT:"+k+":1:DONE]")).run.status)
-        assertEquals(LoopStatus.PAUSED,loopDecision(sent,23000,Phase.ACTION,null).run.status)
-    }
-    @Test fun protocolPauseCanResumeOnlyOnNewGrantedUserTurnWithoutResettingBudget(){
-        val k="0123456789abcdef0123456789abcdef"
-        val r=run().copy(agentKey=k,count=1,seen=1,sent=1,deadline=120000)
-        val bad=reply(2,"No command").copy(userMessageId="old")
-        val paused=loopDecision(r,1000,Phase.READY,bad).run
-        assertTrue(paused.protocolPaused())
-        assertEquals(k,AgentLoopProtocol.commandKey("other",paused))
-        assertTrue(AgentLoopProtocol.activeHook(paused,1000)!!.contains(RelayProtocol.LOOP))
-        val wake=reply(3,"[FB_AGENT:"+k+":1:WAKE:10]").copy(userMessageId="new")
-        assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake).run)
-        assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake.copy(userMessageId="old"),true).run)
-        val resumed=loopDecision(paused,2000,Phase.READY,wake,true)
-        assertFalse(resumed.send);assertEquals(LoopStatus.RUNNING,resumed.run.status)
-        assertEquals(1,resumed.run.count);assertEquals(120000L,resumed.run.deadline);assertEquals(12000L,resumed.run.due)
-        val manual=paused.copy(note="Paused by user")
-        assertEquals(manual,loopDecision(manual,2000,Phase.READY,wake,true).run)
-        assertEquals(LoopStatus.STOPPED,loopDecision(paused,120000,Phase.READY,wake,true).run.status)
-    }
-    @Test fun automatedSendPauseCanContinueOnNewUserTurnWithoutReplayingOrResetting(){
-        val k="0123456789abcdef0123456789abcdef"
-        val original=run(spec().copy(maxRuns=30)).copy(agentKey=k,pending=true,seen=1,sent=1,count=2,deadline=120000,agentUserId="old")
-        val paused=loopSent(original,1000,"uncertain")
-        assertTrue(paused.sendPaused());assertEquals(3,paused.count)
-        assertTrue(AgentLoopProtocol.compactActiveHook(paused,2000)!!.contains("Otomatik duraklama"))
-        assertFalse(AgentLoopProtocol.compactActiveHook(paused,2000)!!.contains("Sürdür seçilmeden"))
-        val next=reply(2,AgentLoopProtocol.compact("FB LOOP 30",k,3)!!).copy(userMessageId="new")
-        assertEquals(paused,loopDecision(paused,2000,Phase.READY,next).run)
-        assertEquals(paused,loopDecision(paused,2000,Phase.READY,next.copy(userMessageId="old"),true).run)
-        val resumed=loopDecision(paused,2000,Phase.READY,next,true)
-        assertEquals(LoopStatus.RUNNING,resumed.run.status);assertFalse(resumed.send)
-        assertEquals(3,resumed.run.count);assertEquals(original.deadline,resumed.run.deadline)
-        assertEquals(32000L,resumed.run.due)
-        val manual=paused.copy(note="Paused by user")
-        assertEquals(manual,loopDecision(manual,2000,Phase.READY,next,true).run)
-        assertTrue(AgentLoopProtocol.compactActiveHook(manual,2000)!!.contains("elle duraklattı"))
-    }
-    @Test fun expiredAndInvalidatedLoopsNeverBlockFreshStartOrReplay(){
-        val k="0123456789abcdef0123456789abcdef"
-        val fresh="ffffffffffffffffffffffffffffffff"
-        val old=run().copy(agentKey=k,status=LoopStatus.PAUSED,note="Agent needs user",deadline=1000)
-        assertFalse(old.blocksNewStart(1000));assertNull(AgentLoopProtocol.compactActiveHook(old,1000))
-        assertEquals(fresh,AgentLoopProtocol.commandKey(fresh,old,1000))
-        assertEquals(LoopStatus.STOPPED,loopDecision(old,1000,Phase.READY,null).run.status)
-        assertTrue(old.copy(pending=true).blocksNewStart(1000))
-        val route=old.copy(deadline=120000,note="Page changed; verify chat before restarting")
-        assertFalse(route.blocksNewStart(2000));assertNull(AgentLoopProtocol.compactActiveHook(route,2000))
-        assertTrue(route.copy(note="Approval required").blocksNewStart(2000))
-        assertTrue(route.copy(note="Paused by user").blocksNewStart(2000))
-        assertTrue(AgentLoopProtocol.compactSetupPrompt(k,30,120000).contains(RelayProtocol.LOOP))
-    }
-
-    @Test fun needUserResumesSameKeyAndStepOnlyWithNewAnswer(){
-        val k="0123456789abcdef0123456789abcdef"
-        val r=run().copy(agentKey=k,count=1,seen=1,sent=1,deadline=120000)
-        val need=reply(2,"[FB_AGENT:"+k+":1:NEED_USER]").copy(userMessageId="u1")
-        val paused=loopDecision(r,1000,Phase.READY,need).run
-        assertTrue(paused.waitingForUser())
-        val wake=reply(3,"[FB_AGENT:"+k+":1:WAKE:10]").copy(userMessageId="u2")
-        assertEquals(paused,loopDecision(paused,2000,Phase.READY,need).run)
-        assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake.copy(userMessageId="u1")).run)
-        assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake.copy(userMessageId="")).run)
-        assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake.copy(text="[FB_AGENT:"+k+":2:WAKE:10]")).run)
-        val resumed=loopDecision(paused,2000,Phase.READY,wake)
-        assertFalse(resumed.send);assertEquals(LoopStatus.RUNNING,resumed.run.status)
-        assertEquals(k,resumed.run.agentKey);assertEquals(1,resumed.run.count)
-        assertEquals(12000L,resumed.run.due)
-        assertTrue(loopDecision(resumed.run,12000,Phase.READY,wake).send)
-        val native=loopDecision(paused.copy(agentUserAnswered=true),2000,Phase.READY,wake.copy(userMessageId=""))
-        assertEquals(LoopStatus.RUNNING,native.run.status)
-        val approval=loopDecision(paused,2000,Phase.ACTION,null).run
-        assertFalse(approval.waitingForUser())
-        assertEquals(LoopStatus.PAUSED,loopDecision(approval,3000,Phase.READY,wake).run.status)
-    }
-    @Test fun explicitResumeDoesNotRotateNeedUserKeyOrReplayOldReply(){
-        val k="0123456789abcdef0123456789abcdef"
-        val need=reply(2,"[FB_AGENT:"+k+":1:NEED_USER]")
-        val paused=loopDecision(run().copy(agentKey=k,count=1,seen=1,sent=1,deadline=120000),1000,Phase.READY,need).run
-        val resumed=resumeAfterAgentUser(paused,2000)
-        assertEquals(k,resumed.agentKey);assertEquals(1,resumed.count)
-        assertTrue(resumed.awaitingAgentCommand())
-        assertEquals(resumed,loopDecision(resumed,3000,Phase.READY,need).run)
-        val next=loopDecision(resumed,4000,Phase.READY,reply(3,"[FB_AGENT:"+k+":1:WAKE:10]"))
-        assertEquals(14000L,next.run.due);assertFalse(next.send)
-        assertEquals(LoopStatus.DONE,loopDecision(resumed,4000,Phase.READY,reply(3,"[FB_AGENT:"+k+":1:DONE]")).run.status)
-        assertEquals(LoopStatus.PAUSED,loopDecision(resumed,4000,Phase.READY,reply(3,"[FB_AGENT:"+k+":1:NEED_USER]")).run.status)
-        assertEquals(LoopStatus.STOPPED,loopDecision(paused,120000,Phase.READY,null).run.status)
-    }
-    @Test fun agentBudgetDoesNotMisreportTaskCompletion(){
-        val k="0123456789abcdef0123456789abcdef"
-        val r=run().copy(agentKey=k,count=2,pending=true,sent=1,seen=1,deadline=120000)
-        val last=loopSent(r,1000,"")
-        assertEquals(3,last.count)
-        assertEquals(LoopStatus.RUNNING,last.status)
-        val wake=reply(2,"[FB_AGENT:"+k+":3:WAKE:10]")
-        assertEquals(LoopStatus.STOPPED,loopDecision(last,2000,Phase.READY,wake).run.status)
-        assertEquals(LoopStatus.DONE,loopDecision(last,2000,Phase.READY,reply(2,"[FB_AGENT:"+k+":3:DONE]")).run.status)
-        assertEquals(LoopStatus.STOPPED,loopDecision(last,120000,Phase.BUSY,null).run.status)
-    }
-    @Test fun haloTracksEachActualWakeInterval(){
-        val k="0123456789abcdef0123456789abcdef"
-        val agent=run().copy(agentKey=k,deadline=120000)
-        val waiting=loopDecision(agent,1000,Phase.READY,reply(1,"[FB_AGENT:"+k+":0:WAKE:60]")).run
-        assertEquals(1f,waiting.haloRemaining(Phase.READY,1000)!!,0.001f)
-        assertEquals(.5f,waiting.haloRemaining(Phase.READY,31000)!!,0.001f)
-        assertEquals(0f,waiting.haloRemaining(Phase.READY,61000)!!,0.001f)
-        assertNull(waiting.haloRemaining(Phase.BUSY,31000))
-        assertNull(waiting.copy(status=LoopStatus.PAUSED).haloRemaining(Phase.READY,31000))
-        assertNull(waiting.copy(pending=true).haloRemaining(Phase.READY,31000))
-        val manual=loopDecision(run(),10000,Phase.READY,reply(1)).run
-        assertEquals(.5f,manual.haloRemaining(Phase.READY,12500)!!,0.001f)
-        val sent=loopSent(loopDecision(manual,15000,Phase.READY,reply(1)).run,16000,"")
-        assertNull(sent.haloRemaining(Phase.READY,17000))
-        val next=loopDecision(sent,20000,Phase.READY,reply(2)).run
-        assertEquals(1f,next.haloRemaining(Phase.READY,20000)!!,0.001f)
     }
     @Test fun haloUsesScheduledStartForIntervalAndAt(){
         for(trigger in listOf(LoopTrigger.interval,LoopTrigger.at,LoopTrigger.once)){
@@ -306,5 +76,17 @@ class SmartLoopTest{
         assertTrue(runCatching{LoopSchema.parse(spec().json().put("until","(?=DONE)").toString())}.isFailure)
         assertTrue(runCatching{LoopSchema.parse(spec().json().put("max_runs",101).toString())}.isFailure)
         assertTrue(runCatching{LoopSchema.parse(spec().json().put("delay","1s").toString())}.isFailure)
+    }
+    @Test fun naturalTimerSendsOnceForItsVerifiedTurn(){
+        val r=run(spec(LoopTrigger.once)).copy(expectedUserTurn="u1",seen=1,waitStarted=0)
+        val reply=reply(1).copy(userMessageId="u1")
+        assertFalse(loopDecision(r,4999,Phase.READY,reply).send)
+        val decision=loopDecision(r,5000,Phase.READY,reply)
+        assertTrue(decision.send)
+        val sent=loopSent(decision.run,5100,"")
+        assertEquals(LoopStatus.DONE,sent.status)
+        assertFalse(loopDecision(sent,10000,Phase.READY,reply).send)
+        assertEquals(LoopStatus.STOPPED,loopSent(decision.run,5100,"uncertain").status)
+        assertFalse(loopDecision(r,5000,Phase.READY,reply.copy(userMessageId="u2")).send)
     }
 }
