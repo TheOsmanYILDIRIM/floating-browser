@@ -110,6 +110,13 @@ class OrchestratorProtocolTest {
         assertEquals(WorkerAlert.WAITING,workerAlert(w.copy(replyAlert=WorkerAlert.WAITING),null))
         assertNull(workerAlert(w.copy(state=AgentWork.DONE,replyAlert=WorkerAlert.WAITING),null))
         assertNull(workerAlert(w.copy(assignmentTurn=""),null,"Approval required"))
+        val two=stage.copy(workers=listOf(w,OrchestratorWorker(b,state=AgentWork.BLOCKED)))
+        val mixed=mapOf("A1" to WorkerAlert.STOPPED,"A2" to WorkerAlert.BLOCKED)
+        assertEquals(mixed,two.nextAlerts(mixed))
+        val multi=two.claimAlerts(mixed).alertNotice!!.message()
+        assertTrue(multi.contains("A1 görevi tamamlanmadan"))
+        assertTrue(multi.contains("A2 görevinde engelle karşılaştı"))
+        assertFalse(two.claimAlerts(mixed).delivered())
     }
     @Test fun onlyExplicitFinalStatusOrValidLoopEnvelopeIsAnAlert(){
         assertEquals(WorkerAlert.BLOCKED,OrchestratorProtocol.workerAlert("Kayıt güncellendi.\n\nGörevim engellendi.",true))

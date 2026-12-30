@@ -74,7 +74,7 @@
      const last=lines.at(-1)||"";
      return last.startsWith(orchestratorMarkers[0]+" ")&&last.endsWith(" "+orchestratorMarkers[1])||
        lines.includes(orchestratorMarkers[0])&&last===orchestratorMarkers[1]||
-       lines.includes(orchestratorMarkers[2])&&(lines.at(-1)===orchestratorMarkers[2]||lines.at(-1)==="İsteklerim bu kadar.");
+       orchestratorMarkers.slice(2).some(marker=>lines.includes(marker)&&(last===marker||last==="İsteklerim bu kadar."));
    }
    function assignmentMatches(user){
      if(!user||!orchestratorConfigured())return false;
