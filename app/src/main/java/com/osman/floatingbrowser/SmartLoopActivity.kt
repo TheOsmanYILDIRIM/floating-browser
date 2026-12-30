@@ -101,6 +101,7 @@ private fun runNote(note:String)=when(note){
     "Agent needs user"->tr("AI kullanıcı bilgisi/onayı bekliyor","AI needs user input or approval")
     "Agent completed"->tr("AI görevi tamamladı","AI completed task")
     "Agent stopped"->tr("AI döngüyü durdurdu","AI stopped the loop")
+    "Task completed by user"->tr("Görev kullanıcı tarafından tamamlandı","Task completed by user")
     "Agent reply truncated"->tr("AI yanıtı güvenle okunamadı","AI reply could not be read safely")
     "Chat error"->tr("Sohbet hatası","Chat error")
     "Approval required"->tr("Onay gerekiyor","Approval required")
@@ -211,6 +212,16 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
                         onNotice(tr("Yeni prompt kopyalandı; gereken bilgiyle birlikte sohbete gönder.","New prompt copied; send it with the required information."))
                     }
                 }){Text(tr("Sürdür","Resume"))}
+                if(run.status==LoopStatus.STOPPED&&run.agentKey.isNotBlank()&&!run.pending&&
+                    session!=null&&run.url==session.url&&SmartLoops.agentEnabled)
+                    TextButton(enabled=session.phase in setOf(Phase.READY,Phase.IDLE),onClick={
+                        val prompt=SmartLoops.restartStopped(session,run.token)
+                        if(prompt==null)onNotice(tr("Sohbet hazır değil veya görev değişti.","Chat not ready or task changed."))
+                        else{
+                            copyLoop(context,prompt)
+                            onNotice(tr("Yeni yetki hazır (+2 saat). Kopyalanan devam mesajını sohbete gönder. Eski gönderim tekrarlanmaz.","New authorization ready (+2 hours). Send the copied continuation in the chat. No old send is replayed."))
+                        }
+                    }){Text(tr("Yeniden başlat","Restart"))}
                 if(run.awaitingAgentCommand()&&session!=null)TextButton(onClick={SmartLoops.agentPrompt(session)?.let{copyLoop(context,it)}}){Text(tr("Promptu kopyala","Copy prompt"))}
                 if(run.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)||run.timeResumeStatus!=null)TextButton(onClick={SmartLoops.stop(id)}){Text(tr("Durdur","Stop"),color=Color(0xFFFFA0A7))}
             }

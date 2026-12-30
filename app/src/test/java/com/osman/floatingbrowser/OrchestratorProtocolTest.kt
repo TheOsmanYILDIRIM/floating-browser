@@ -80,6 +80,12 @@ class OrchestratorProtocolTest {
         assertNull(w.copy(state=AgentWork.DONE).manuallyStarted(chat,"new"))
         assertNull(w.copy(state=AgentWork.STOPPED).manuallyStarted(chat,"new"))
         assertNull(w.copy(baselineKnown=false).manuallyStarted(chat,"new"))
+        val completed=w.manuallyCompleted(chat,"new")!!
+        assertEquals(AgentWork.DONE,completed.state)
+        assertTrue(OrchestratorStage("wave",listOf(completed)).canNotify())
+        assertNull(w.manuallyCompleted(chat,"old"))
+        assertNull(w.manuallyCompleted(root,"new"))
+        assertNull(completed.manuallyCompleted(chat,"new"))
     }
     @Test fun stagesDoNotWakeCoordinatorUntilAllDeliverAndNeverReplayNotice(){
         val first=OrchestratorWorker(a,tab="tab1",baseline="old",baselineKnown=true,state=AgentWork.WORKING)

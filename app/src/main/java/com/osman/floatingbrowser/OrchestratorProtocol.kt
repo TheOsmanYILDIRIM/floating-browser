@@ -92,6 +92,10 @@ internal data class OrchestratorWorker(
         return copy(boundUrl=url,assignmentTurn=assignmentTurn.ifBlank{user},
             state=AgentWork.WORKING,note="Kullanıcı görevin ulaştığını doğruladı")
     }
+    // This is an explicit user decision after inspecting the current reply,
+    // not an inferred AI completion. Route/stage/revision are checked natively.
+    fun manuallyCompleted(url:String,user:String):OrchestratorWorker?=
+        manuallyStarted(url,user)?.copy(state=AgentWork.DONE,note="Kullanıcı görev tamamlanmasını doğruladı")
     fun bindAssignment(user:String,exactAssignment:Boolean):OrchestratorWorker=
         if(exactAssignment&&freshTurn(user)&&assignmentTurn.isBlank())copy(assignmentTurn=user)else this
 }

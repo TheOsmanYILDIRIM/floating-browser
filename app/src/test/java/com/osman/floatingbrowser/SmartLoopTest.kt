@@ -301,6 +301,25 @@ class SmartLoopTest{
         assertEquals(LoopStatus.DONE,loopDecision(last,2000,Phase.READY,reply(2,"[FB_AGENT:"+k+":3:DONE]")).run.status)
         assertEquals(LoopStatus.STOPPED,loopDecision(last,120000,Phase.BUSY,null).run.status)
     }
+    @Test fun explicitRestartOfStoppedAgentRequiresNewSetupAndKeepsCount(){
+        val key="0123456789abcdef0123456789abcdef"
+        val nextKey="abcdef0123456789abcdef0123456789"
+        val old=run().copy(status=LoopStatus.STOPPED,agentKey=key,count=5,seen=9,sent=8,note="Agent stopped")
+        val restarted=restartStoppedAgent(old,url,100000,"new-token",nextKey)!!
+        assertEquals(5,restarted.count)
+        assertEquals(100000L+AI_LOOP_DURATION_MS,restarted.deadline)
+        assertEquals(9,restarted.seen);assertEquals(8,restarted.sent)
+        assertEquals("Agent waiting for setup",restarted.note)
+        assertFalse(loopDecision(restarted,100001,Phase.READY,reply(9,"[FB_AGENT:"+key+":5:WAKE:10]")).send)
+        val answer=reply(10,"[FB_AGENT:"+nextKey+":5:WAKE:10]").copy(userMessageId="new")
+        val planned=loopDecision(restarted,100001,Phase.READY,answer,true).run
+        assertTrue(planned.agentWaiting)
+        assertFalse(loopDecision(planned,109999,Phase.READY,answer,true).send)
+        assertTrue(loopDecision(planned,110001,Phase.READY,answer,true).send)
+        assertNull(restartStoppedAgent(old.copy(pending=true),url,100000,"new-token",nextKey))
+        assertNull(restartStoppedAgent(old,url+"other",100000,"new-token",nextKey))
+        assertNull(restartStoppedAgent(old.copy(status=LoopStatus.DONE),url,100000,"new-token",nextKey))
+    }
     @Test fun aiWakeCountIsNotABudgetAndExpiryExtendsWithoutReplaying(){
         val key="0123456789abcdef0123456789abcdef"
         val initial=run().copy(agentKey=key,count=1001,seen=1,sent=1,deadline=120000,agentUserId="old")

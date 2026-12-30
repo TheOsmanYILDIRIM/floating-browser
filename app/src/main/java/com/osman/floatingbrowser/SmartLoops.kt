@@ -103,6 +103,34 @@ internal fun extendAgentTime(run:LoopRun,url:String,now:Long):LoopRun?{
     return resumed.copy(deadline=maxOf(now,run.deadline)+AI_LOOP_DURATION_MS)
 }
 
+// Explicit restart is a new authorization for the same conversation, not
+// a replay of its last wake. Retain the displayed count and require new setup.
+internal fun restartStoppedAgent(run:LoopRun,url:String,now:Long,token:String,key:String):LoopRun?{
+    if(run.agentKey.isBlank()||run.url!=url||run.status!=LoopStatus.STOPPED||run.pending||
+        key.isBlank()||key==run.agentKey||token==run.token)return null
+    return run.copy(token=token,agentKey=key,status=LoopStatus.RUNNING,
+        deadline=maxOf(run.deadline,now+AI_LOOP_DURATION_MS),due=now,
+        agentWaiting=false,waitStarted=null,note="Agent waiting for setup",
+        agentUserId="",agentUserAnswered=false,timeResumeStatus=null,timeResumeNote="")
+}
+internal fun LoopRun.diagnosticReason()=when{
+    sendPaused()->"send_paused"
+    protocolPaused()->"protocol_paused"
+    waitingForUser()->"user_wait"
+    note=="Time limit"->"time_limit"
+    note=="Agent stopped"->"agent_stop"
+    note=="Agent completed"->"agent_done"
+    note=="Stopped by user"->"user_stop"
+    note=="Task completed by user"->"manual_task_done"
+    note=="Agent route ended"->"route_ended"
+    note=="Approval required"->"approval"
+    note=="Chat error"->"chat_error"
+    note=="Paused by user"->"user_pause"
+    note=="Agent waiting for setup"->"setup_wait"
+    agentWaiting->"wake_scheduled"
+    else->"other"
+}
+
 internal fun LoopRun.waitingForUser()=agentKey.isNotEmpty()&&status==LoopStatus.PAUSED&&note=="Agent needs user"
 internal fun LoopRun.protocolPaused()=agentKey.isNotEmpty()&&status==LoopStatus.PAUSED&&note in setOf("Agent command missing or invalid","Agent reply truncated")&&!pending
 internal fun LoopRun.sendPaused()=agentKey.isNotEmpty()&&status==LoopStatus.PAUSED&&note.startsWith("Agent send paused: ")&&!pending
@@ -431,6 +459,17 @@ internal object SmartLoops{
             else r.copy(status=LoopStatus.RUNNING,due=now+r.spec.delay,seen=-1,note="Resumed",waitStarted=now)
         agentRunChanged?.invoke(session.id)
         return true
+    }
+    fun restartStopped(session:Session,expectedToken:String):String?{
+        if(!agentEnabled||recentChatKey(session.url)==null||session.phase !in setOf(Phase.READY,Phase.IDLE))return null
+        val old=runs[session.id]?.takeIf{it.token==expectedToken}?:return null
+        val now=SystemClock.elapsedRealtime()
+        val key=UUID.randomUUID().toString().replace("-","")
+        val next=restartStoppedAgent(old,session.url,now,UUID.randomUUID().toString(),key)?:return null
+        runs[session.id]=next
+        agentRunChanged?.invoke(session.id)
+        return "Kaldığın mevcut görevden devam et. Önce bu turda yapabildiğin işi yap.\n\n"+
+            AgentLoopProtocol.compactSetupPrompt(key,0,next.deadline-now)
     }
     fun extendTime(session:Session,expectedToken:String):Boolean{
         if(!agentEnabled||recentChatKey(session.url)==null)return false

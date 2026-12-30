@@ -857,10 +857,11 @@ class BrowserService:Service() {
             val ticket=ManualOrchestratorRecovery(s.id,context.generation,stage.id,s.url,orchestratorUser,pageEpoch,worker.assignment.slot)
             return ticket.takeIf{recoveryWorker(it)!=null}
         }
-        internal fun recoverStarted(ticket:ManualOrchestratorRecovery){
+        internal fun recoverStarted(ticket:ManualOrchestratorRecovery,complete:Boolean=false){
             fun safe()=attached&&!rendererUnresponsive&&!quickSending&&!nativeSending&&!nativeOpen&&
                 nativeDraft.text.isBlank()&&!managerOpen&&!Picker.active&&MediaPermissionFlow.current==null&&
-                teamOnline&&teamFault().isBlank()&&s.phase in setOf(Phase.BUSY,Phase.READY)
+                teamOnline&&teamFault().isBlank()&&s.phase in setOf(Phase.BUSY,Phase.READY)&&
+                (!complete||s.phase==Phase.READY&&SmartLoops.visibleRun(s)?.pending!=true)
             if(!safe()||recoveryWorker(ticket)==null){
                 orchestratorError(this,"Sohbeti açıp mevcut görevi kontrol et; gönderim veya onay sürerken kurtarma yapılamaz.")
                 return
@@ -877,6 +878,12 @@ class BrowserService:Service() {
                     orchestratorError(this,"Sohbet veya görev değişti. Yeniden kontrol et.")
                     return@evaluateJavascript
                 }
+                if(complete&&(!o.optBoolean("orchestratorReady")||
+                    completedReply?.let{it.url==ticket.url&&it.userMessageId==ticket.user&&
+                        it.revision==o.optInt("revision")&&it.text.isNotBlank()}!=true)){
+                    orchestratorError(this,"Tamamlanan güncel yanıt henüz okunmadı. Sohbeti kontrol edip tekrar dene.")
+                    return@evaluateJavascript
+                }
                 val attempt=uncertainAttempt
                 // Only release this assignment's send lock. A Loop wake or
                 // another route's uncertain attempt is not covered by this action.
@@ -888,18 +895,26 @@ class BrowserService:Service() {
                     orchestratorError(this,"Başka bir teyitsiz işlem var; bu görev onayı onu kaldıramaz.")
                     return@evaluateJavascript
                 }
-                val next=worker.manuallyStarted(ticket.url,ticket.user)?:return@evaluateJavascript
+                val next=(if(complete)worker.manuallyCompleted(ticket.url,ticket.user)
+                    else worker.manuallyStarted(ticket.url,ticket.user))?:return@evaluateJavascript
                 if(teamSendUncertain)releaseAttempt("manual_assignment_observed")
                 agentSendFailed=false
                 teamSendDiagnostic="confirm: manual"
+                if(complete){
+                    // Explicit completion also closes this child's AI loop.
+                    // Never interrupt an in-flight click or a provider approval.
+                    SmartLoops.visibleRun(s)?.takeIf{it.agentKey.isNotBlank()&&
+                        (it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)||it.timeResumeStatus!=null)}
+                        ?.let{SmartLoops.stop(s.id,"Task completed by user")}
+                }
                 updateOrchestratorWorker(orchestratorRoot(s),ticket.stage,next)
-                diagnostic(s.id,"orchestrator","manual_assignment_observed")
-                // No resend and no DONE. Read the current answer afresh so
+                diagnostic(s.id,"orchestrator",if(complete)"manual_task_completed" else "manual_assignment_observed")
+                // No resend. Read the current answer afresh so
                 // late, already valid receipt/Loop evidence can be consumed.
                 // Command ledger, parser and provider approval guards stay intact.
                 clearCompletedReply()
                 root.removeCallbacks(phasePoll);root.post(phasePoll)
-                Toast.makeText(this@BrowserService,"Görev ulaştı; yanıt yeniden denetleniyor.",Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@BrowserService,if(complete)"Görev tamamlandı; ana sohbet teslimi denetleyecek." else "Görev ulaştı; yanıt yeniden denetleniyor.",Toast.LENGTH_SHORT).show()
             }
         }
         internal fun reconcileOrchestratorCompletion(url:String,userId:String,receiptId:String){
@@ -930,7 +945,10 @@ class BrowserService:Service() {
                 .put("sendStage",diagnosticCode(teamSendDiagnostic))
                 .put("lastDecision",diagnosticCode(SmartLoops.agentDiagnostics[s.id].orEmpty()))
                 .put("loop",JSONObject().put("status",loop?.status?.name?:"NONE").put("count",loop?.count?:0)
-                    .put("pending",loop?.pending==true).put("userWait",loop?.waitingForUser()==true))
+                    .put("pending",loop?.pending==true).put("userWait",loop?.waitingForUser()==true)
+                    .put("reason",loop?.diagnosticReason().orEmpty())
+                    .put("remainingMs",loop?.let{(it.deadline-SystemClock.elapsedRealtime()).coerceAtLeast(0L)}?:0L)
+                    .put("waiting",loop?.agentWaiting==true))
                 .put("eligibleToSend",orchestratorCanSend()).put("managerOpen",managerOpen)
                 .put("routeReady",orchestratorFor(s)!=null)
             if(!permitted||!NativeChatInput.allowed(url)||!attached||rendererUnresponsive){done(native.put("domStatus","unavailable_or_outside_scope"));return}
@@ -2923,6 +2941,12 @@ class BrowserService:Service() {
                         recovery=null
                         ticket?.let{windows[it.tab]?.recoverStarted(it)}
                     })
+                    DropdownMenuItem(text={Text(tr("Görev tamamlandı (Loop durur)","Task complete (stop Loop)"))},
+                        enabled=ticket?.let{windows[it.tab]?.s?.phase==Phase.READY&&SmartLoops.runs[it.tab]?.pending!=true}==true,
+                        onClick={
+                            recovery=null
+                            ticket?.let{windows[it.tab]?.recoverStarted(it,true)}
+                        })
                     DropdownMenuItem(text={Text(tr("İptal","Cancel"))},onClick={recovery=null})
                 }
             }
