@@ -1,14 +1,56 @@
 # Floating Browser for Android
 
-[![Android 8+](https://img.shields.io/badge/Android-8%2B-3DDC84?logo=android&logoColor=white)](https://github.com/TheOsmanYILDIRIM/floating-browser)
-[![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
+**A floating Android browser for multitasking, ChatGPT workflows and local AI-assisted project coordination.**
+
+[![Android 8+](https://img.shields.io/badge/Android-8%2B-3DDC84?logo=android&logoColor=white)](#get-started)
+[![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white)](#build-from-source)
 [![Build](https://github.com/TheOsmanYILDIRIM/floating-browser/actions/workflows/release.yml/badge.svg)](https://github.com/TheOsmanYILDIRIM/floating-browser/actions/workflows/release.yml)
+[![Status](https://img.shields.io/badge/status-beta-f59e0b)](#beta-status)
 
-**A compact floating web browser for Android, built for multitasking, AI chats and one-handed workflows.**
+[**Download verified ARM64 APK**](https://github.com/TheOsmanYILDIRIM/floating-browser/actions/runs/52792746064/artifacts/18258287041) · [All builds](https://github.com/TheOsmanYILDIRIM/floating-browser/actions/workflows/release.yml) · [Feedback](https://github.com/TheOsmanYILDIRIM/floating-browser/issues/6) · [Changes](CHANGELOG.md)
 
-Keep websites and ChatGPT conversations available above other apps, switch between live windows, or minimize everything into a compact status dock. Independently built with Kotlin, Jetpack Compose and Android System WebView.
+## What can it do?
 
-## Download
+Keep a browser above other Android apps, switch between live conversations, and continue multi-step AI tasks without repeatedly reopening chats.
+
+| Floating workspace | Smart Loop | AI orchestration |
+| --- | --- | --- |
+| Move, resize and minimize browser windows. | Schedule the next useful AI check after a verified reply. | Coordinate a main ChatGPT project conversation and up to three agent conversations. |
+| Native composer, quick replies and status indicators. | AI-managed runs use a two-hour initial time budget; extend by two hours with a tap. | Assign GitHub task references, receive completion or exceptional-status notices. |
+| Local bookmarks, archives, downloads and session restoration. | Manual templates and prompt hooks for repetitive work. | Manually recover a stalled assignment without resending it. |
+
+## Get started
+
+1. Download the signed ARM64 APK from the verified build above (or the latest successful release workflow). GitHub may require sign-in.
+2. Extract the APK, install it on an Android 8.0+ ARM64 device, and allow the requested display-over-other-apps permission. Keep Android System WebView updated.
+3. Open a website or ChatGPT conversation in a floating window. Use the window menu to manage appearance, chat tools, Smart Loop and eligible project orchestration.
+
+If a build artifact has expired, use the latest successful ARM64 release workflow instead. An APK update must use the same signing certificate.
+
+## How the automation fits together
+
+| Mode | Start | Stop / handover |
+| --- | --- | --- |
+| Ordinary browsing | Open a website or chat | Close or minimize the window |
+| AI Smart Loop | Enable AI Smart Loop globally, then send an authorized task | Completion, explicit stop, user response, or time limit |
+| 0-Orkestratör | Enable the coordinator in an existing ChatGPT project chat | Verify agent results in project task records; resolve exceptional states before the next stage |
+
+Orchestration is an advanced beta feature. The current build references the maintainer's shared communication rules; that repository may require access. Other installations may need their own accessible rules and configuration. The browser does not independently verify GitHub task completion.
+
+## Beta status
+
+The latest verified build passed JavaScript tests, Android release unit tests, R8 compilation and persistent certificate verification. The new exceptional-state notifications still require physical-device validation. This is a beta, not a guarantee of uninterrupted background execution or compatibility with every ChatGPT interface change.
+
+Real device screenshots are not yet published. No simulated screenshots are presented as actual UI.
+
+## Türkçe
+
+Floating Browser; Android'de diğer uygulamaların üzerinde çalışan, çoklu sohbetleri yönetebilen bir tarayıcıdır. Smart Loop ile mevcut AI görevinin devam kontrollerini zamanlayabilir, orkestratör ile üç ajana kadar görev dağıtabilirsin. [APK indir](https://github.com/TheOsmanYILDIRIM/floating-browser/actions/runs/52792746064/artifacts/18258287041) · [Geri bildirim](https://github.com/TheOsmanYILDIRIM/floating-browser/issues/6).
+
+<details>
+<summary><strong>Full user guide, implementation details and developer notes</strong></summary>
+
+## Installation details
 
 [**Latest APK builds**](https://github.com/TheOsmanYILDIRIM/floating-browser/actions/workflows/release.yml) · [Report a bug](https://github.com/TheOsmanYILDIRIM/floating-browser/issues)
 
@@ -92,3 +134,4 @@ Use the existing tabs for manual intervention. The browser does not replace draf
 
 Four ordinary tabs and three children per eligible coordinator remain supported. Navigation is scoped to the verified ChatGPT project and exact conversation. Device validation of simultaneous WebViews, navigation, completion notices and the tab strip remains required.
 
+</details>
