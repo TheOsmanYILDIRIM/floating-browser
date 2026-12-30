@@ -251,22 +251,59 @@ class BrowserService:Service() {
         val stage=context.stage?:return
         val w=stage.worker(window.s.id)?:return
         if(w.state !in setOf(AgentWork.OPENING,AgentWork.WORKING,AgentWork.BLOCKED,AgentWork.HANDSHAKE)||
-            !w.freshTurn(reply.userMessageId)||!OrchestratorProtocol.workerDone(reply.text))return
+            !w.freshTurn(reply.userMessageId))return
         if(AgentProject.fromChat(reply.url)!=context.project||AgentProject.sameConversation(reply.url,context.rootUrl)||
             w.boundUrl.isNotBlank()&&!AgentProject.sameConversation(w.boundUrl,reply.url))return
         val exact=o.optBoolean("orchestratorExpected")||o.optBoolean("orchestratorAssignmentMatch")
         if(!w.acceptsDelivery(reply.userMessageId,exact,o.optBoolean("orchestratorFresh")))return
         if(windows.values.any{it!==window&&AgentProject.sameConversation(it.s.url,reply.url)})return
+        if(!OrchestratorProtocol.workerDone(reply.text)){
+            val run=SmartLoops.visibleRun(window.s)?.takeIf{it.agentKey.isNotBlank()&&it.seen==reply.revision&&it.url==reply.url}
+            val alert=OrchestratorProtocol.workerAlert(reply.text,o.optBoolean("relaySafe"))
+            val updated=w.bindAssignment(reply.userMessageId,exact).copy(
+                boundUrl=reply.url,replyAlert=alert,loopToken=run?.token?:w.loopToken)
+            if(updated!=w)updateOrchestratorWorker(root,stage.id,updated)
+            return
+        }
         // A validated completion is also a late receipt for the active child.
         // Manual intervention can resolve the send lock without rewriting the uncertain audit.
         window.reconcileOrchestratorCompletion(reply.url,reply.userMessageId,o.optString("nativeReceiptId"))
         updateOrchestratorWorker(root,stage.id,w.bindAssignment(reply.userMessageId,exact).copy(boundUrl=reply.url,state=AgentWork.DONE,note="Teslim bildirildi"))
     }
+    private fun currentOrchestratorAlerts(stage:OrchestratorStage):Map<String,WorkerAlert> =
+        stage.workers.mapNotNull{w->
+            val child=windows[w.tab]
+            val run=child?.let{SmartLoops.visibleRun(it.s)}
+            workerAlert(w,run,child?.teamFault().orEmpty())?.let{w.assignment.slot to it}
+        }.toMap()
     private fun tickOrchestrator(window:BrowserWindow,url:String,ready:Boolean,draftClear:Boolean,userId:String,assignmentMatch:Boolean){
         val context=orchestratorFor(window.s)?:return
         val root=orchestratorRoot(window.s)
         val stage=context.stage?:return
         if(window.s.id==root){
+            if(!stage.delivered()){
+                val alerts=currentOrchestratorAlerts(stage)
+                val observed=stage.observeAlerts(alerts)
+                if(observed!=stage)orchestrators[root]=context.copy(stage=observed)
+                val next=observed.nextAlerts(alerts)
+                if(next.isEmpty()||!ready||!draftClear||!window.orchestratorCanSend()||!context.active(url))return
+                val claimed=observed.claimAlerts(next)
+                orchestrators[root]=context.copy(stage=claimed)
+                fun current()=orchestrators[root]?.let{live->
+                    live.generation==context.generation&&live.active(window.s.url)&&live.stage?.let{wave->
+                        wave.id==stage.id&&wave.alertNotice==claimed.alertNotice&&!wave.delivered()&&
+                            next.all{(slot,kind)->currentOrchestratorAlerts(wave)[slot]==kind}
+                    }==true
+                }==true
+                window.sendOrchestratorMessage(claimed.alertNotice!!.message(),::current){state,error->
+                    val live=orchestrators[root]?.takeIf{it.generation==context.generation&&it.stage?.id==stage.id}?:return@sendOrchestratorMessage
+                    val wave=live.stage!!
+                    if(wave.alertNotice!=claimed.alertNotice)return@sendOrchestratorMessage
+                    orchestrators[root]=live.copy(stage=wave.copy(alertNotice=claimed.alertNotice.copy(state=state)))
+                    if(error.isNotBlank()&&!wave.delivered())orchestratorError(window,"Durum bildirimi teyit edilmedi. Sohbeti kontrol et veya mesajı elle kopyala.")
+                }
+                return
+            }
             if(!stage.canNotify())return
             if(ready&&draftClear&&window.orchestratorHasUncertain()){
                 orchestrators[root]=context.copy(stage=stage.copy(notice=OutboxState.UNCERTAIN))
@@ -334,6 +371,7 @@ class BrowserService:Service() {
         val context=orchestratorFor(session)?:return null
         val stage=context.stage?:return null
         if(session.id==orchestratorRoot(session))return stage.message().takeIf{stage.delivered()&&(stage.notice==null||stage.notice in setOf(OutboxState.DROPPED,OutboxState.UNCERTAIN))}
+            ?:stage.alertRecovery(currentOrchestratorAlerts(stage))?.message()
         val w=stage.worker(session.id)?:return null
         return OrchestratorProtocol.assignmentMessage(w.assignment).takeIf{w.state==AgentWork.BLOCKED}
     }

@@ -87,6 +87,43 @@ class OrchestratorProtocolTest {
         assertNull(w.manuallyCompleted(root,"new"))
         assertNull(completed.manuallyCompleted(chat,"new"))
     }
+    @Test fun exceptionalStatusIsSeparateFromCompletionAndReportedOncePerEpisode(){
+        val w=OrchestratorWorker(a,tab="tab1",baseline="old",baselineKnown=true,state=AgentWork.WORKING,assignmentTurn="new")
+        val stage=OrchestratorStage("wave",listOf(w))
+        val stopped=mapOf("A1" to WorkerAlert.STOPPED)
+        assertEquals(stopped,stage.nextAlerts(stopped))
+        val claimed=stage.claimAlerts(stopped)
+        assertFalse(claimed.delivered());assertFalse(claimed.canNotify())
+        assertTrue(claimed.nextAlerts(stopped).isEmpty())
+        assertFalse(claimed.alertNotice!!.message().contains("görevini tamamladı"))
+        val sent=claimed.copy(alertNotice=claimed.alertNotice.copy(state=OutboxState.CONFIRMED))
+        assertTrue(sent.nextAlerts(stopped).isEmpty())
+        assertNull(sent.alertRecovery(stopped))
+        val failed=sent.copy(alertNotice=sent.alertNotice!!.copy(state=OutboxState.UNCERTAIN))
+        assertNotNull(failed.alertRecovery(stopped));assertTrue(failed.nextAlerts(stopped).isEmpty())
+        val recovered=sent.observeAlerts(emptyMap())
+        assertEquals(stopped,recovered.nextAlerts(stopped))
+        val done=sent.replace(w.copy(state=AgentWork.DONE))
+        assertTrue(done.canNotify());assertTrue(done.nextAlerts(stopped).isEmpty())
+        assertNull(workerAlert(w,null));assertEquals(WorkerAlert.APPROVAL,workerAlert(w,null,"Approval required"))
+        assertEquals(WorkerAlert.BLOCKED,workerAlert(w.copy(state=AgentWork.BLOCKED),null))
+        assertEquals(WorkerAlert.WAITING,workerAlert(w.copy(replyAlert=WorkerAlert.WAITING),null))
+        assertNull(workerAlert(w.copy(state=AgentWork.DONE,replyAlert=WorkerAlert.WAITING),null))
+        assertNull(workerAlert(w.copy(assignmentTurn=""),null,"Approval required"))
+    }
+    @Test fun onlyExplicitFinalStatusOrValidLoopEnvelopeIsAnAlert(){
+        assertEquals(WorkerAlert.BLOCKED,OrchestratorProtocol.workerAlert("Kayıt güncellendi.\n\nGörevim engellendi.",true))
+        assertEquals(WorkerAlert.WAITING,OrchestratorProtocol.workerAlert("Kullanıcı yanıtı bekliyorum.",true))
+        assertEquals(WorkerAlert.STOPPED,OrchestratorProtocol.workerAlert("Görevimi durdurdum.",true))
+        assertNull(OrchestratorProtocol.workerAlert("> Görevim engellendi.",true))
+        assertNull(OrchestratorProtocol.workerAlert("~~~\nGörevim engellendi.",true))
+        assertNull(OrchestratorProtocol.workerAlert("Görevim engellendi.\nGöreve devam ediyorum.",true))
+        val stop=RelayProtocol.BEGIN+"\nDöngüyü durdur.\n"+RelayProtocol.END
+        assertEquals(WorkerAlert.STOPPED,OrchestratorProtocol.workerAlert(stop,true))
+        assertEquals(WorkerAlert.WAITING,OrchestratorProtocol.workerAlert(stop.replace("Döngüyü durdur.","Yanıtımı bekle."),true))
+        assertEquals(WorkerAlert.LOOP_ENDED,OrchestratorProtocol.workerAlert(stop.replace("Döngüyü durdur.","Döngüyü tamamla."),true))
+        assertNull(OrchestratorProtocol.workerAlert(stop,false))
+    }
     @Test fun stagesDoNotWakeCoordinatorUntilAllDeliverAndNeverReplayNotice(){
         val first=OrchestratorWorker(a,tab="tab1",baseline="old",baselineKnown=true,state=AgentWork.WORKING)
         val second=OrchestratorWorker(b,tab="tab2",baselineKnown=true,state=AgentWork.BLOCKED)

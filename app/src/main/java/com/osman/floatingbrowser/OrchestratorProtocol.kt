@@ -63,6 +63,28 @@ internal object OrchestratorProtocol {
         }
         return lines.lastOrNull()==DONE&&outsideFence(lines.dropLast(1))&&lines.count{it==DONE}==1
     }
+    // Status signals never deliver a task. Only exact terminal sentences
+    // or a valid standalone Loop envelope are interpreted.
+    fun workerAlert(text:String,relaySafe:Boolean):WorkerAlert?{
+        val lines=text.trimEnd().lines()
+        val batch=if(relaySafe)RelayProtocol.parse(text,false)?.takeIf{it.commands.isEmpty()}else null
+        val start=lines.indexOfLast{it==RelayProtocol.BEGIN}
+        val head=if(batch!=null&&start>=0)lines.take(start).dropLastWhile{it.isEmpty()}else lines
+        val end=head.lastOrNull()
+        if(end!=null&&outsideFence(head.dropLast(1))&&head.count{it==end}==1){
+            when(end){
+                "Görevim engellendi."->return WorkerAlert.BLOCKED
+                "Kullanıcı yanıtı bekliyorum."->return WorkerAlert.WAITING
+                "Görevimi durdurdum."->return WorkerAlert.STOPPED
+            }
+        }
+        return when(batch?.loop){
+            "STOP"->WorkerAlert.STOPPED
+            "NEED_USER"->WorkerAlert.WAITING
+            "DONE"->WorkerAlert.LOOP_ENDED
+            else->null
+        }
+    }
     fun rolePrompt(slot:String)=
         (if(slot=="0")"0-Orkestratör olarak çalış." else "$slot olarak çalış.")+
             " Ortak haberleşme talimatlarını "+RULES+" dosyasından oku ve uygula. Görev takibini ilgili proje reposunda yürüt."
@@ -76,7 +98,7 @@ internal data class OrchestratorWorker(
     val assignment:OrchestratorProtocol.Assignment,val tab:String="",val boundUrl:String="",
     val baseline:String="",val baselineKnown:Boolean=false,val expected:String="",
     val state:AgentWork=AgentWork.OPENING,val note:String="",val online:Boolean=true,
-    val assignmentTurn:String=""
+    val assignmentTurn:String="",val replyAlert:WorkerAlert?=null,val loopToken:String=""
 ){
     fun freshTurn(user:String)=baselineKnown&&freshTurnIdentity(user,baseline)
     // Unrelated fresh turns cannot establish a task. Once the task is observed,
@@ -102,11 +124,62 @@ internal data class OrchestratorWorker(
 internal data class ManualOrchestratorRecovery(
     val tab:String,val generation:String,val stage:String,val url:String,val user:String,val epoch:Long,val slot:String
 )
-internal data class OrchestratorStage(val id:String,val workers:List<OrchestratorWorker>,val notice:OutboxState?=null){
+internal enum class WorkerAlert(val description:String){
+    BLOCKED("görevinde engelle karşılaştı"),
+    WAITING("kullanıcı yanıtı bekliyor"),
+    STOPPED("görevi tamamlanmadan döngüyü veya çalışmayı durdurdu"),
+    LOOP_ENDED("döngüyü bitirdi ancak görev teslimi henüz doğrulanmadı"),
+    APPROVAL("gerçek kullanıcı onayı bekliyor"),
+    TIME_LIMIT("döngünün süre sınırına ulaştı"),
+    SEND_PAUSED("gönderimi teyit edilemedi"),
+    PROTOCOL_PAUSED("döngü komutu doğrulanamadı"),
+    CHAT_ERROR("sohbet hatası nedeniyle ilerleyemiyor"),
+    USER_PAUSE("kullanıcı tarafından duraklatıldı veya durduruldu")
+}
+internal fun workerAlert(w:OrchestratorWorker,run:LoopRun?,fault:String=""):WorkerAlert?{
+    if(w.state==AgentWork.DONE)return null
+    if(w.state==AgentWork.BLOCKED)return WorkerAlert.BLOCKED
+    if(w.state==AgentWork.STOPPED)return WorkerAlert.STOPPED
+    if(w.assignmentTurn.isBlank())return null
+    if(fault=="Approval required")return WorkerAlert.APPROVAL
+    if(fault in setOf("Context limit","Usage limit; wait for provider"))return WorkerAlert.CHAT_ERROR
+    val loop=run?.takeIf{w.loopToken.isNotBlank()&&it.token==w.loopToken&&!it.pending}
+    val issue=when(loop?.diagnosticReason()){
+        "agent_stop","route_ended"->WorkerAlert.STOPPED
+        "agent_done"->WorkerAlert.LOOP_ENDED
+        "user_wait"->WorkerAlert.WAITING
+        "time_limit"->WorkerAlert.TIME_LIMIT
+        "send_paused"->WorkerAlert.SEND_PAUSED
+        "protocol_paused"->WorkerAlert.PROTOCOL_PAUSED
+        "approval"->WorkerAlert.APPROVAL
+        "chat_error"->WorkerAlert.CHAT_ERROR
+        "user_stop","user_pause"->WorkerAlert.USER_PAUSE
+        else->null
+    }
+    return issue?:w.replyAlert
+}
+internal data class OrchestratorAlertNotice(val alerts:Map<String,WorkerAlert>,val state:OutboxState){
+    fun message()=alerts.entries.joinToString("\n"){(slot,alert)->"$slot ${alert.description}."}+
+        "\nBu bir görev tamamlanma bildirimi değil. Proje reposundaki güncel görev kayıtlarını kontrol et; gerekiyorsa kullanıcıya bildir. Mevcut aşamayı koru."
+}
+internal data class OrchestratorStage(val id:String,val workers:List<OrchestratorWorker>,val notice:OutboxState?=null,
+    val reportedAlerts:Map<String,WorkerAlert> = emptyMap(),val alertNotice:OrchestratorAlertNotice?=null){
     fun worker(tab:String)=workers.firstOrNull{it.tab==tab}
     fun replace(w:OrchestratorWorker)=copy(workers=workers.map{if(it.assignment.slot==w.assignment.slot)w else it})
     fun delivered()=workers.isNotEmpty()&&workers.all{it.state==AgentWork.DONE}
-    fun canNotify()=delivered()&&notice==null
+    fun canNotify()=delivered()&&notice==null&&alertNotice?.state!=OutboxState.PENDING
+    // Retain only reports for the current exceptional state. Recovery followed
+    // by a new interruption may be reported again, but polling alone never repeats.
+    fun observeAlerts(current:Map<String,WorkerAlert>):OrchestratorStage=
+        copy(reportedAlerts=reportedAlerts.filter{(slot,kind)->current[slot]==kind})
+    fun nextAlerts(current:Map<String,WorkerAlert>):Map<String,WorkerAlert> =
+        if(delivered()||alertNotice?.state==OutboxState.PENDING||notice==OutboxState.PENDING)emptyMap()
+        else current.filter{(slot,kind)->reportedAlerts[slot]!=kind}
+    fun claimAlerts(alerts:Map<String,WorkerAlert>)=
+        copy(reportedAlerts=reportedAlerts+alerts,alertNotice=OrchestratorAlertNotice(alerts,OutboxState.PENDING))
+    fun alertRecovery(current:Map<String,WorkerAlert>):OrchestratorAlertNotice?=
+        alertNotice?.takeIf{it.state in setOf(OutboxState.DROPPED,OutboxState.UNCERTAIN)&&
+            !delivered()&&it.alerts.all{(slot,kind)->current[slot]==kind}}
     fun message()=OrchestratorProtocol.completionMessage(workers.map{it.assignment.slot})
 }
 internal data class OrchestratorSession(val rootUrl:String,val project:String,val generation:String,

@@ -64,7 +64,7 @@
    // Orchestrator is explicitly enabled per chat. These values never enter a chat message.
    let orchestratorKey="",orchestratorScope="",orchestratorBaseline="",orchestratorExpected="",orchestratorAssignment="",orchestratorCandidate="",orchestratorSince=0;
    function orchestratorConfigured(){return !!orchestratorKey&&orchestratorScope===hookScope();}
-   const orchestratorMarkers=["Ajanlara görev ver:","Görev dağılımı bu kadar.","Görevimi tamamladım."];
+   const orchestratorMarkers=["Ajanlara görev ver:","Görev dağılımı bu kadar.","Görevimi tamamladım.","Görevim engellendi.","Kullanıcı yanıtı bekliyorum.","Görevimi durdurdum."];
    function orchestratorSafe(e){
      return !Array.from(e?.querySelectorAll?.("pre,blockquote,code")||[]).some(n=>
        orchestratorMarkers.some(marker=>(n.innerText||n.textContent||"").includes(marker)));
