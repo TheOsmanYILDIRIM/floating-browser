@@ -2295,10 +2295,17 @@ class BrowserService:Service() {
             // area. Real page layout changes only for window size/mode/zoom.
             val nominalH=when(mode){Mode.MINI->miniH;Mode.FULL->h;Mode.FLOAT->baseH}
             val geometry=Triple(cw,nominalH,mode)
-            if(attached&&lastPageGeometry!=null&&geometry!=lastPageGeometry&&mode!=Mode.MINI&&
+            if(attached&&lastPageGeometry!=null&&geometry!=lastPageGeometry&&
                 chatHost(Uri.parse(web.url?:s.url).host)){
-                // Read-only DOM anchor capture; never recreate or reload the chat.
-                runCatching{web.evaluateJavascript("window.__floatingPrepareResize?.()",null)}
+                // Retain the reading anchor across a hidden orientation change,
+                // even if reopening produces no actual resize event.
+                val code=when{
+                    mode==Mode.MINI&&lastPageGeometry?.third!=Mode.MINI->"window.__floatingViewportHidden?.(true)"
+                    mode!=Mode.MINI&&lastPageGeometry?.third==Mode.MINI->"window.__floatingViewportHidden?.(false)"
+                    mode!=Mode.MINI->"window.__floatingPrepareResize?.()"
+                    else->null
+                }
+                if(code!=null)runCatching{web.evaluateJavascript(code,null)}
             }
             lastPageGeometry=geometry
             pageViewport.setHidden(mode==Mode.MINI)

@@ -55,6 +55,7 @@
    // Preserve the reading position during native viewport changes. The
    // anchor is a DOM reference, not message text, and never leaves the page.
    let stableScroll=null,pendingScroll=null,scrollSerial=0,scrollCaptureTimer=0,scrollExpiry=0;
+   let hiddenScroll=null,scrollHidden=false;
    const viewportSize=()=>[window.innerWidth,window.innerHeight];
    const sameSize=(a,b)=>a[0]===b[0]&&a[1]===b[1];
    function chatScroller(){
@@ -107,6 +108,7 @@
    }
    window.__floatingPrepareResize=()=>{
      try{
+       if(scrollHidden)return false;
        if(pendingScroll?.url===location.href)return armScroll(pendingScroll);
        const old=stableScroll?.url===location.href&&!sameSize(stableScroll.size,viewportSize())?stableScroll:null;
        return armScroll(old||captureScroll());
@@ -127,22 +129,39 @@
      if(typeof e.scrollTo==="function")e.scrollTo({top:target,behavior:"instant"});
      else e.scrollTop=target;
    }
+   function scheduleScrollRestore(anchor){
+     if(scrollHidden||!armScroll(anchor))return;
+     const serial=++scrollSerial;
+     // Native metrics and responsive DOM settle in separate frames.
+     for(const delay of [40,180,420])setTimeout(()=>{
+       if(serial!==scrollSerial||pendingScroll!==anchor)return;
+       try{restoreScroll(anchor);}catch(_){}
+       if(delay===420){pendingScroll=null;clearTimeout(scrollExpiry);try{stableScroll=captureScroll();}catch(_){stableScroll=null;}}
+     },delay);
+   }
+   window.__floatingViewportHidden=hidden=>{
+     try{
+       if(!!hidden===scrollHidden)return;
+       if(hidden){
+         hiddenScroll=(pendingScroll?.url===location.href?pendingScroll:null)||captureScroll();
+         cancelScrollRestore();scrollHidden=true;
+       }else{
+         scrollHidden=false;
+         const anchor=hiddenScroll;hiddenScroll=null;
+         scheduleScrollRestore(anchor);
+       }
+     }catch(_){hiddenScroll=null;scrollHidden=!!hidden;}
+   };
    window.addEventListener?.("resize",()=>{
+     if(scrollHidden)return;
      try{
        const anchor=pendingScroll?.url===location.href?pendingScroll:
          stableScroll?.url===location.href&&!sameSize(stableScroll.size,viewportSize())?stableScroll:null;
-       if(!armScroll(anchor))return;
-       const serial=++scrollSerial;
-       // Native metrics and responsive DOM settle in separate frames.
-       for(const delay of [40,180,420])setTimeout(()=>{
-         if(serial!==scrollSerial||pendingScroll!==anchor)return;
-         try{restoreScroll(anchor);}catch(_){}
-         if(delay===420){pendingScroll=null;clearTimeout(scrollExpiry);try{stableScroll=captureScroll();}catch(_){stableScroll=null;}}
-       },delay);
+       scheduleScrollRestore(anchor);
      }catch(_){}
    });
    document.addEventListener("scroll",()=>{
-     if(pendingScroll||scrollCaptureTimer)return;
+     if(scrollHidden||pendingScroll||scrollCaptureTimer)return;
      // A resize-induced scroll event must not replace the pre-resize anchor.
      if(stableScroll?.url===location.href&&!sameSize(stableScroll.size,viewportSize()))return;
      scrollCaptureTimer=setTimeout(()=>{

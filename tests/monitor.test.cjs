@@ -75,7 +75,7 @@ function scrollFixture(){
  f.win.innerWidth=320;f.win.innerHeight=h;f.win.getComputedStyle=()=>({overflowY:"auto"});
  const query=f.doc.querySelectorAll;
  f.doc.querySelectorAll=s=>s==="[data-message-author-role]"||s.startsWith("[data-message-author-role],")?[message]:query(s);
- return {...f,scroller,prepare:()=>f.win.__floatingPrepareResize(),
+ return {...f,scroller,prepare:()=>f.win.__floatingPrepareResize(),hide:value=>f.win.__floatingViewportHidden(value),
    resize:(newY,newH,newExtent)=>{y=newY;h=newH;extent=newExtent;f.win.innerWidth+=50;f.win.innerHeight=h;scroller.scrollTop=0;
       for(const cb of f.listeners["window:resize"]||[])cb();},
    scroll:()=>{for(const cb of f.listeners.scroll||[])cb({});},
@@ -94,6 +94,14 @@ test('resize restoration never fights a new gesture or crosses conversations',()
  f.scroller.scrollTop=123;f.advance(450);assert.equal(f.scroller.scrollTop,123);
  const g=scrollFixture();g.prepare();g.resize(300,700,2500);g.loc.href="https://chatgpt.com/c/other";
  g.advance(450);assert.equal(g.scroller.scrollTop,0);
+});
+test('reopening a minimized chat restores the reading anchor after hidden rotation even without a resize event',()=>{
+ const f=scrollFixture();f.hide(true);
+ f.resize(300,700,2500);f.advance(5000);
+ assert.equal(f.scroller.scrollTop,0);
+ f.hide(false);f.advance(420);assert.equal(f.scroller.scrollTop,320);
+ const g=scrollFixture();g.hide(true);g.loc.href="https://chatgpt.com/c/new";
+ g.scroller.scrollTop=10;g.hide(false);g.advance(420);assert.equal(g.scroller.scrollTop,10);
 });
 test('cached reading anchor survives viewport change before native prepare arrives',()=>{
  const f=scrollFixture();f.scroll();f.advance(80);f.resize(350,700,2500);
