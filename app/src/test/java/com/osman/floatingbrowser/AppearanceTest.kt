@@ -60,17 +60,17 @@ class AppearanceTest {
         assertFalse(BrowserMenuLayout.useColumns(209))
         assertTrue(BrowserMenuLayout.useColumns(210))
         assertTrue(BrowserMenuLayout.useColumns(284))
-        assertEquals(1,BrowserMenuLayout.actionColumns(120,4))
-        assertEquals(2,BrowserMenuLayout.actionColumns(180,4))
-        assertEquals(2,BrowserMenuLayout.actionColumns(224,4))
-        assertEquals(4,BrowserMenuLayout.actionColumns(295,4))
-        assertEquals(2,BrowserMenuLayout.actionColumns(295,4,1.6f))
-        assertEquals(3,BrowserMenuLayout.actionColumns(480,3))
         for(width in listOf(48,100,155,207,256,464)){
-            val columns=BrowserMenuLayout.utilityColumns(width)
-            assertTrue(columns*48+(columns-1)*4<=width)
+            val cell=BrowserMenuLayout.actionCellWidth(width,4)
+            assertTrue(cell>=80)
+            assertTrue(cell*4+15>=minOf(width-3,335))
         }
-        assertEquals(5,BrowserMenuLayout.utilityColumns(256))
+        assertEquals(80,BrowserMenuLayout.actionCellWidth(120,4))
+        assertEquals(80,BrowserMenuLayout.actionCellWidth(295,4))
+        assertEquals(112,BrowserMenuLayout.actionCellWidth(464,4))
+        assertEquals(128,BrowserMenuLayout.actionCellWidth(295,4,1.6f))
+        assertEquals(256,BrowserMenuLayout.utilityWidth(5))
+        assertEquals(0,BrowserMenuLayout.utilityWidth(0))
     }
     @Test fun hamburgerMenuNeverExceedsFloatingWindowBounds(){
         for(width in listOf(120,240,320,480,800))assertTrue(BrowserMenuLayout.width(width)<=width-12)

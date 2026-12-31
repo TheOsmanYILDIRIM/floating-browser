@@ -2975,25 +2975,20 @@ class BrowserService:Service() {
         }
         @Composable private fun MenuActionGrid(actions:List<@Composable ()->Unit>){
             BoxWithConstraints(Modifier.fillMaxWidth()){
-                val columns=BrowserMenuLayout.actionColumns(maxWidth.value.toInt(),actions.size,LocalDensity.current.fontScale)
-                Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(5.dp)){
-                    actions.chunked(columns).forEach{row->
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                            row.forEach{action->Box(Modifier.weight(1f)){action()}}
-                            repeat(columns-row.size){Spacer(Modifier.weight(1f))}
-                        }
-                    }
+                val cell=BrowserMenuLayout.actionCellWidth(maxWidth.value.toInt(),actions.size,LocalDensity.current.fontScale).dp
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                    actions.forEach{action->Box(Modifier.width(cell)){action()}}
                 }
             }
         }
         @Composable private fun MenuUtilityStrip(actions:List<@Composable ()->Unit>){
             BoxWithConstraints(Modifier.fillMaxWidth()){
-                val columns=BrowserMenuLayout.utilityColumns(maxWidth.value.toInt())
-                Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                    actions.chunked(columns).forEach{row->
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp,Alignment.End)){
-                            row.asReversed().forEach{action->action()}
-                        }
+                // Rightmost action is visible first, even in the narrowest window.
+                val stripWidth=maxOf(maxWidth,BrowserMenuLayout.utilityWidth(actions.size).dp)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState(),reverseScrolling=true)){
+                    Row(Modifier.width(stripWidth),horizontalArrangement=Arrangement.spacedBy(4.dp,Alignment.End)){
+                        actions.asReversed().forEach{action->action()}
                     }
                 }
             }
@@ -3245,12 +3240,12 @@ internal enum class MenuIcon{ORCHESTRA,LOOP,COMPACT,HOOK,NEW_TAB,ADDRESS,REFRESH
 internal enum class BrowserMenuSection{MAIN,REOPEN}
 internal object BrowserMenuLayout{
     fun useColumns(contentDp:Int)=contentDp>=210
-    fun actionColumns(contentDp:Int,count:Int,fontScale:Float=1f):Int{
-        val cell=(70f*fontScale.coerceAtLeast(1f)).roundToInt()
-        val fitting=((contentDp+5)/(cell+5)).coerceIn(1,count.coerceIn(1,4))
-        return if(count==4&&fitting==3)2 else fitting
+    fun actionCellWidth(contentDp:Int,count:Int,fontScale:Float=1f):Int{
+        val n=count.coerceAtLeast(1)
+        val minimum=(80f*fontScale.coerceAtLeast(1f)).roundToInt()
+        return maxOf(minimum,(contentDp-5*(n-1))/n)
     }
-    fun utilityColumns(contentDp:Int)=((contentDp+4)/52).coerceIn(1,5)
+    fun utilityWidth(count:Int)=if(count<=0)0 else count*48+(count-1)*4
     fun width(windowDp:Int)=(windowDp-12).coerceIn(1,480)
     fun height(windowDp:Int)=(windowDp-12).coerceAtLeast(1)
 }
