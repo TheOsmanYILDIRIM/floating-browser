@@ -3015,7 +3015,15 @@ class BrowserService:Service() {
                         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                         MenuGlyph(icon,tint)
                         Spacer(Modifier.height(4.dp))
-                        Text(label,color=Color.White,fontSize=if(maxWidth.value<65)10.sp else 11.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        val available=maxWidth.value/LocalDensity.current.fontScale.coerceAtLeast(1f)
+                        val shortLabel=when(icon){
+                            MenuIcon.ORCHESTRA->if(available<72)tr("Ork.","Orch.")else label
+                            MenuIcon.LOOP->if(available<65)"Loop" else label
+                            MenuIcon.COMPACT->if(available<48)"Comp." else label
+                            MenuIcon.HOOK->if(available<42)"Pr." else label
+                            else->label
+                        }
+                        Text(shortLabel,color=Color.White,fontSize=if(maxWidth.value<65)10.sp else 11.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
                         if(detail!=null)Text(detail,color=tint,fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                     }
                 }
@@ -3244,7 +3252,8 @@ internal object BrowserMenuLayout{
         val available=contentDp.coerceAtLeast(0)
         val spare=available-count*preferredCell
         return if(spare>=0)minOf(preferredGap,spare/(count-1))
-            else if(available>=count*44+2*(count-1))2 else 0
+            else if(available>=count*44+2*(count-1))2
+            else if(available>=count*28+(count-1))1 else 0
     }
     fun utilityWidth(count:Int)=if(count<=0)0 else count*48+(count-1)*4
     fun width(windowDp:Int)=(windowDp-12).coerceIn(1,480)

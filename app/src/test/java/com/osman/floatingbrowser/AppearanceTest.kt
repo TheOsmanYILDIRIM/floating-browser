@@ -70,7 +70,7 @@ class AppearanceTest {
                 assertEquals(width.toFloat(),cell*count+gap*(count-1),0.01f)
             }
         }
-        assertEquals(0,BrowserMenuLayout.stripGap(180,5,48,4))
+        assertEquals(1,BrowserMenuLayout.stripGap(180,5,48,4))
         assertEquals(2,BrowserMenuLayout.stripGap(230,5,48,4))
         assertEquals(4,BrowserMenuLayout.stripGap(256,5,48,4))
         assertEquals(5,BrowserMenuLayout.stripGap(335,4,80,5))
