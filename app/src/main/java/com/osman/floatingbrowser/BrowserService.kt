@@ -2914,9 +2914,11 @@ class BrowserService:Service() {
                                             },detail="Sohbeti kontrol et; otomatik tekrar yok")
                                         }
                                         if(contextTransfer.available(SystemClock.elapsedRealtime())!=null)MenuRow(tr("Bağlamı yapıştır","Paste context"),onClick={close();pasteChatContext()})
-                                        if(eligible)MenuPair(hookAction,{
-                                            MenuQuickAction(MenuIcon.DOWNLOAD,ui("İndirmeler"),onClick={close();showDownloads()})
-                                        })else MenuRow(ui("İndirmeler"),onClick={close();showDownloads()})
+                                        if(eligible)MenuPair({
+                                            MenuSlimAction(MenuIcon.HOOK,"Prompt / Hook",onClick={openPromptHooks()})
+                                        },{
+                                            MenuSlimAction(MenuIcon.DOWNLOAD,ui("İndirmeler"),onClick={close();showDownloads()})
+                                        })else MenuSlimAction(MenuIcon.DOWNLOAD,ui("İndirmeler"),onClick={close();showDownloads()})
                                     }
                                     MenuQuickRow({
                                         MenuQuickAction(MenuIcon.NEW_TAB,tr("Yeni sekme","New tab"),onClick={close();change(Mode.MINI);showSessionChooser(true)})
@@ -2966,7 +2968,8 @@ class BrowserService:Service() {
                                         },{
                                             MenuRow(ui("Oturumlar"),onClick={showManager(true,0)})
                                         })
-                                        MenuPair({
+                                        if(chat)MenuRow(tr("Medya / ekler","Media / attachments"),onClick={close();change(Mode.MINI);MediaHistory.open(this@BrowserService)})
+                                        else MenuPair({
                                             MenuRow(tr("Medya / ekler","Media / attachments"),onClick={close();change(Mode.MINI);MediaHistory.open(this@BrowserService)})
                                         },{
                                             MenuRow(ui("İndirmeler"),onClick={close();showDownloads()})
@@ -3008,6 +3011,14 @@ class BrowserService:Service() {
                 Spacer(Modifier.height(4.dp))
                 Text(label,color=Color.White,fontSize=11.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
                 if(detail!=null)Text(detail,color=tint,fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+        }
+        @Composable private fun MenuSlimAction(icon:MenuIcon,label:String,onClick:()->Unit){
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clip(RoundedCornerShape(9.dp)).background(Ink)
+                .clickable(onClickLabel=label,onClick=onClick).padding(horizontal=7.dp,vertical=4.dp),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                MenuGlyph(icon,Accent)
+                Text(label,color=Color.White,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
             }
         }
         @Composable private fun MenuGlyph(icon:MenuIcon,tint:Color){
