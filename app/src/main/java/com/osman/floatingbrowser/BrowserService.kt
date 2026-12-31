@@ -2852,6 +2852,7 @@ class BrowserService:Service() {
             val section=menuSection
             val chat=chatHost(Uri.parse(web.url?:s.url).host)
             val loop=SmartLoops.visibleRun(s)
+            var more by remember{mutableStateOf(false)}
             val close={showManager(false)}
             val title=if(section==BrowserMenuSection.REOPEN)tr("WebView'i yeniden aç","Reopen WebView")else tr("Menü","Menu")
             BoxWithConstraints(Modifier.fillMaxSize()){
@@ -2861,13 +2862,15 @@ class BrowserService:Service() {
                 Surface(color=Panel,shape=RoundedCornerShape(13.dp),modifier=Modifier.align(if(bottomBar)Alignment.BottomEnd else Alignment.TopEnd)
                     .padding(6.dp).width(menuWidth).heightIn(max=maxMenuHeight)){
                     Column(Modifier.fillMaxWidth().padding(8.dp)){
-                        Row(Modifier.fillMaxWidth().heightIn(min=42.dp),verticalAlignment=Alignment.CenterVertically){
+                        Row(Modifier.fillMaxWidth().heightIn(min=44.dp),verticalAlignment=Alignment.CenterVertically){
                             if(section==BrowserMenuSection.REOPEN)TextButton(onClick={menuSection=BrowserMenuSection.MAIN},modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("‹",fontSize=24.sp)}
                             Text(title,fontSize=16.sp,fontWeight=FontWeight.SemiBold,color=Color.White,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+                            if(section==BrowserMenuSection.MAIN)Box(Modifier.size(44.dp).clickable(onClickLabel=ui("Ayarlar")){showManager(true,1)}
+                                .semantics{contentDescription=ui("Ayarlar")},contentAlignment=Alignment.Center){MenuGlyph(MenuIcon.SETTINGS,Accent)}
                             TextButton(onClick=close,modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("×",fontSize=24.sp,modifier=Modifier.semantics{contentDescription=tr("Kapat","Close")})}
                         }
                         key(section){
-                            Column(Modifier.weight(1f,fill=false).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                            Column(Modifier.weight(1f,fill=false).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(5.dp)){
                                 if(section==BrowserMenuSection.REOPEN){
                                     Text(tr("Adres ve hesap korunur. Gönderilmemiş taslaklar, üretim ve indirme kesilebilir.","URL and sign-in are retained. Unsent drafts, generation and downloads may be interrupted."),fontSize=12.sp,color=Muted,modifier=Modifier.padding(6.dp))
                                     MenuTiles(tr("Vazgeç","Cancel"),{menuSection=BrowserMenuSection.MAIN},tr("Yeniden aç","Reopen"),{close();replaceWebView()})
@@ -2875,18 +2878,22 @@ class BrowserService:Service() {
                                     if(chat){
                                         val eligible=s.agentParent.isBlank()&&AgentProject.fromChat(s.url)!=null
                                         val active=orchestratorFor(s)!=null
-                                        MenuHeading(tr("Sohbet ve AI","Chat & AI"))
+                                        val loopAction:@Composable ()->Unit={
+                                            MenuQuickAction(MenuIcon.LOOP,"Smart Loop",detail=loop?.let{runStatus(it)+" · "+loopCountLabel(it)},
+                                                tint=loop?.let{loopColor(it.status)}?:Accent,onClick={showManager(true,3)})
+                                        }
+                                        val compactAction:@Composable ()->Unit={
+                                            MenuQuickAction(MenuIcon.COMPACT,"Compact",onClick={close();openChatCompact()})
+                                        }
+                                        val hookAction:@Composable ()->Unit={
+                                            MenuQuickAction(MenuIcon.HOOK,tr("Prompt / Hook","Prompt / Hook"),onClick={openPromptHooks()})
+                                        }
                                         if(eligible){
-                                            MenuPair({
-                                                MenuRow("0-Orkestratör",onClick={close();toggleOrchestrator(this@BrowserWindow)},
-                                                    color=if(active)Accent else Color.White,
-                                                    detail=if(active)tr("Açık · kapat","On · turn off")else tr("Kapalı · aç","Off · turn on"))
-                                            },{
-                                                MenuRow("Smart Loop",onClick={showManager(true,3)},color=loop?.let{loopColor(it.status)}?:Accent,
-                                                    detail=loop?.let{loopGlyph(it.status)+" "+runStatus(it)+" "+loopCountLabel(it)},arrow=true)
-                                            })
-                                        }else MenuRow("Smart Loop",onClick={showManager(true,3)},color=loop?.let{loopColor(it.status)}?:Accent,
-                                            detail=loop?.let{loopGlyph(it.status)+" "+runStatus(it)+" "+loopCountLabel(it)},arrow=true)
+                                            MenuQuickRow({
+                                                MenuQuickAction(MenuIcon.ORCHESTRA,tr("Orkestratör","Orchestrator"),detail=if(active)tr("Açık","On")else tr("Kapalı","Off"),
+                                                    tint=if(active)Color(0xFF79DCC1)else Accent,active=active,onClick={close();toggleOrchestrator(this@BrowserWindow)})
+                                            },loopAction,compactAction)
+                                        }else MenuQuickRow(loopAction,compactAction,hookAction)
                                         orchestratorRecoveryMessage(s)?.let{message->
                                             MenuRow("İletilemeyen mesajı kopyala",onClick={
                                                 val cm=overlayContext.getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -2906,24 +2913,20 @@ class BrowserService:Service() {
                                                 }
                                             },detail="Sohbeti kontrol et; otomatik tekrar yok")
                                         }
-                                        MenuPair({
-                                            MenuRow(tr("Prompt / Hook","Prompt / Hook"),onClick={openPromptHooks()},detail=PromptHooks.displayName(s.url),arrow=true)
-                                        },{
-                                            MenuRow("Compact",onClick={close();openChatCompact()},detail=tr("Sohbet dışa aktar","Export chat"),arrow=true)
-                                        })
-                                        MenuPair({
-                                            MenuRow(tr("Tanıla","Diagnostics"),onClick={close();exportGroupDiagnostics(this@BrowserWindow)},detail=tr("JSON · son 2 mesaj","JSON · last 2 messages"))
-                                        },{
-                                            MenuRow(if(nativeEnabled)tr("Yaz'ı gizle","Hide Write")else tr("Yaz'ı göster","Show Write"),onClick={close();nativeEnabled=!nativeEnabled;closeNativeComposer()})
-                                        })
-                                        Text(tr("Tanı dosyasını paylaşmadan kontrol et.","Review diagnostics before sharing."),fontSize=10.sp,color=Muted,modifier=Modifier.padding(horizontal=3.dp))
                                         if(contextTransfer.available(SystemClock.elapsedRealtime())!=null)MenuRow(tr("Bağlamı yapıştır","Paste context"),onClick={close();pasteChatContext()})
+                                        if(eligible)MenuPair(hookAction,{
+                                            MenuQuickAction(MenuIcon.DOWNLOAD,ui("İndirmeler"),onClick={close();showDownloads()})
+                                        })else MenuRow(ui("İndirmeler"),onClick={close();showDownloads()})
                                     }
-                                    MenuHeading(tr("Sayfa","Page"))
-                                    MenuTiles(tr("+ Yeni sekme","+ New tab"),{close();change(Mode.MINI);showSessionChooser(true)},tr("Yenile","Refresh"),{
-                                        if(rendererUnresponsive)menuSection=BrowserMenuSection.REOPEN else{close();if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()}
+                                    MenuQuickRow({
+                                        MenuQuickAction(MenuIcon.NEW_TAB,tr("Yeni sekme","New tab"),onClick={close();change(Mode.MINI);showSessionChooser(true)})
+                                    },{
+                                        MenuQuickAction(MenuIcon.ADDRESS,tr("Adres","Address"),onClick={close();menuAddressRequest=true})
+                                    },{
+                                        MenuQuickAction(MenuIcon.REFRESH,tr("Yenile","Refresh"),onClick={
+                                            if(rendererUnresponsive)menuSection=BrowserMenuSection.REOPEN else{close();if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()}
+                                        })
                                     })
-                                    MenuTiles(tr("Adres aç","Open address"),{close();menuAddressRequest=true},tr("İleri","Forward"),{close();if(web.canGoForward())web.goForward()},rightEnabled=web.canGoForward())
                                     Row(Modifier.fillMaxWidth().background(Ink,RoundedCornerShape(8.dp)).padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically){
                                         TextButton(onClick={setPageZoom(s.zoom-10)},enabled=s.zoom>PageZoom.MIN,modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("−",fontSize=21.sp)}
                                         Column(Modifier.weight(1f).clickable(onClickLabel=tr("Sayfa ölçeğini sıfırla","Reset page zoom")){setPageZoom(100)},horizontalAlignment=Alignment.CenterHorizontally){
@@ -2932,7 +2935,16 @@ class BrowserService:Service() {
                                         }
                                         TextButton(onClick={setPageZoom(s.zoom+10)},enabled=s.zoom<PageZoom.MAX,modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("+",fontSize=21.sp)}
                                     }
-                                    val favorite=PageLibrary.favorites.any{it.url==s.url}
+                                    HorizontalDivider(color=Ink)
+                                    MenuRow(if(more)tr("Diğer işlemleri gizle","Hide more actions")else tr("Diğer işlemler","More actions"),onClick={more=!more},color=Accent,arrow=!more)
+                                    if(more){
+                                        if(chat){
+                                            MenuRow(tr("Tanıla","Diagnostics"),onClick={close();exportGroupDiagnostics(this@BrowserWindow)},
+                                                detail=tr("JSON · son 2 mesaj; paylaşmadan kontrol et","JSON · last 2 messages; review before sharing"))
+                                        }
+                                        MenuHeading(tr("Sayfa","Page"))
+                                        MenuRow(tr("İleri","Forward"),enabled=web.canGoForward(),onClick={close();if(web.canGoForward())web.goForward()})
+                                                                            val favorite=PageLibrary.favorites.any{it.url==s.url}
                                     MenuPair({
                                         MenuRow(if(favorite)tr("Favoriden çıkar","Remove favorite")else tr("Favoriye ekle","Add favorite"),enabled=LibraryPolicy.recordable(s.url),onClick={close();PageLibrary.toggleFavorite(this@BrowserService,s.url,s.title)})
                                     },{
@@ -2948,20 +2960,73 @@ class BrowserService:Service() {
                                     },{
                                         MenuRow(if(rendererUnresponsive)tr("WebView yanıt vermiyor","WebView not responding")else tr("WebView'i yeniden aç","Reopen WebView"),onClick={menuSection=BrowserMenuSection.REOPEN},color=if(rendererUnresponsive)Color(0xFFFF8189)else Color.White)
                                     })
-                                    MenuHeading(tr("Çalışma alanı","Workspace"))
-                                    MenuTiles(ui("Ana sayfa"),{close();change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))},ui("İndirmeler"),{close();showDownloads()})
-                                    MenuTiles(tr("Medya / ekler","Media / attachments"),{close();change(Mode.MINI);MediaHistory.open(this@BrowserService)},ui("Oturumlar"),{showManager(true,0)})
-                                    MenuRow(ui("Ayarlar"),onClick={showManager(true,1)})
-                                    HorizontalDivider(color=Ink)
-                                    MenuPair({
-                                        MenuRow(tr("Pencereyi kapat","Close window"),color=Color(0xFFFFA0A7),onClick={close();remove(this@BrowserWindow)})
-                                    },{
-                                        MenuRow(tr("Uygulamayı kapat","Exit app"),detail=tr("Kaydet ve çık","Save and exit"),color=Color(0xFFFFA0A7),onClick={close();saveAndCloseApplication()})
-                                    })
+                                        MenuHeading(tr("Çalışma alanı","Workspace"))
+                                        MenuPair({
+                                            MenuRow(ui("Ana sayfa"),onClick={close();change(Mode.MINI);startActivity(Intent(this@BrowserService,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))})
+                                        },{
+                                            MenuRow(ui("Oturumlar"),onClick={showManager(true,0)})
+                                        })
+                                        MenuPair({
+                                            MenuRow(tr("Medya / ekler","Media / attachments"),onClick={close();change(Mode.MINI);MediaHistory.open(this@BrowserService)})
+                                        },{
+                                            MenuRow(ui("İndirmeler"),onClick={close();showDownloads()})
+                                        })
+                                        HorizontalDivider(color=Ink)
+                                        MenuPair({
+                                            MenuRow(tr("Pencereyi kapat","Close window"),color=Color(0xFFFFA0A7),onClick={close();remove(this@BrowserWindow)})
+                                        },{
+                                            MenuRow(tr("Uygulamayı kapat","Exit app"),detail=tr("Kaydet ve çık","Save and exit"),color=Color(0xFFFFA0A7),onClick={close();saveAndCloseApplication()})
+                                        })
+                                    }
                                 }
                             }
                         }
                     }
+                }
+            }
+        }
+        @Composable private fun MenuQuickRow(left:@Composable ()->Unit,middle:@Composable ()->Unit,right:@Composable ()->Unit){
+            BoxWithConstraints(Modifier.fillMaxWidth()){
+                if(BrowserMenuLayout.useQuickTriple(maxWidth.value.toInt())){
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                        Box(Modifier.weight(1f)){left()}
+                        Box(Modifier.weight(1f)){middle()}
+                        Box(Modifier.weight(1f)){right()}
+                    }
+                }else Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                    MenuPair(left,middle)
+                    right()
+                }
+            }
+        }
+        @Composable private fun MenuQuickAction(icon:MenuIcon,label:String,detail:String?=null,tint:Color=Accent,active:Boolean=false,onClick:()->Unit){
+            Column(Modifier.fillMaxWidth().heightIn(min=70.dp)
+                .clip(RoundedCornerShape(10.dp)).background(if(active)PrimaryFill.copy(alpha=.26f)else Ink)
+                .clickable(onClickLabel=label,onClick=onClick).padding(horizontal=3.dp,vertical=6.dp),
+                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                MenuGlyph(icon,tint)
+                Spacer(Modifier.height(4.dp))
+                Text(label,color=Color.White,fontSize=11.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
+                if(detail!=null)Text(detail,color=tint,fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+        }
+        @Composable private fun MenuGlyph(icon:MenuIcon,tint:Color){
+            Canvas(Modifier.size(21.dp)){
+                val u=size.minDimension/24f
+                val sw=1.8f*u
+                fun line(x:Float,y:Float,a:Float,b:Float)=drawLine(tint,Offset(x*u,y*u),Offset(a*u,b*u),sw,StrokeCap.Round)
+                fun circle(x:Float,y:Float,r:Float)=drawCircle(tint,r*u,Offset(x*u,y*u),style=Stroke(sw))
+                fun rect(x:Float,y:Float,w:Float,h:Float)=drawRoundRect(tint,Offset(x*u,y*u),Size(w*u,h*u),CornerRadius(2*u,2*u),style=Stroke(sw))
+                when(icon){
+                    MenuIcon.ORCHESTRA->{rect(9f,2f,6f,5f);line(12f,7f,12f,12f);line(4f,12f,20f,12f);for(x in listOf(4f,12f,20f)){line(x,12f,x,16f);rect(x-3f,16f,6f,5f)}}
+                    MenuIcon.LOOP->{drawArc(tint,35f,270f,false,Offset(3*u,3*u),Size(18*u,18*u),style=Stroke(sw,cap=StrokeCap.Round));line(16f,2f,20f,5f);line(20f,5f,20f,1f);line(10f,9f,15f,12f);line(15f,12f,10f,15f);line(10f,15f,10f,9f)}
+                    MenuIcon.COMPACT->{rect(4f,3f,16f,18f);line(8f,8f,16f,8f);line(8f,12f,16f,12f);line(8f,16f,13f,16f)}
+                    MenuIcon.HOOK->{line(12f,3f,12f,21f);line(3f,12f,21f,12f);line(6f,6f,18f,18f);line(6f,18f,18f,6f);circle(12f,12f,3f)}
+                    MenuIcon.NEW_TAB->{rect(3f,4f,18f,16f);line(12f,8f,12f,16f);line(8f,12f,16f,12f)}
+                    MenuIcon.ADDRESS->{circle(9f,9f,5f);line(13f,13f,21f,21f)}
+                    MenuIcon.REFRESH->{drawArc(tint,25f,295f,false,Offset(3*u,3*u),Size(18*u,18*u),style=Stroke(sw,cap=StrokeCap.Round));line(20f,4f,20f,10f);line(20f,10f,14f,10f)}
+                    MenuIcon.DOWNLOAD->{line(12f,3f,12f,15f);line(7f,10f,12f,15f);line(12f,15f,17f,10f);line(4f,17f,4f,21f);line(4f,21f,20f,21f);line(20f,21f,20f,17f)}
+                    MenuIcon.SETTINGS->{circle(12f,12f,4f);circle(12f,12f,8f);for(i in 0..7){val a=i*Math.PI/4;val x=kotlin.math.cos(a).toFloat();val y=kotlin.math.sin(a).toFloat();line(12+8*x,12+8*y,12+11*x,12+11*y)}}
                 }
             }
         }
@@ -3108,6 +3173,10 @@ class BrowserService:Service() {
                                 AutomationSettings.save(this@BrowserService,AutomationSettings.value.copy(minimizeOutside=it))
                             }
                             ReplyControls(this@BrowserService)
+                            AutomationToggle(tr("Yaz düğmesi","Write button"),tr("Bu penceredeki sohbet araç çubuğunda göster.","Show in this window’s chat toolbar."),nativeEnabled){enabled->
+                                nativeEnabled=enabled
+                                if(!enabled)closeNativeComposer()
+                            }
                             AppearanceControls(this@BrowserService)
                             Text(tr("Mikrofon ve kamera","Microphone and camera"),fontSize=13.sp,color=Accent,modifier=Modifier.padding(8.dp))
                             Text(tr("Siteye özel tek seferlik veya kalıcı izin.","One-time or remembered permission per site."),fontSize=12.sp,color=Color.Gray,modifier=Modifier.padding(horizontal=8.dp))
@@ -3143,9 +3212,11 @@ class BrowserService:Service() {
 internal enum class ChromeAction(val label:String){
     BACK("Geri"),SESSIONS("Oturum"),MINIMIZE("Küçült"),EXPAND("Büyüt"),FLOAT("Yüzen"),WRITE("Yaz"),TASK("Görev"),MENU("Menü")
 }
+internal enum class MenuIcon{ORCHESTRA,LOOP,COMPACT,HOOK,NEW_TAB,ADDRESS,REFRESH,DOWNLOAD,SETTINGS}
 internal enum class BrowserMenuSection{MAIN,REOPEN}
 internal object BrowserMenuLayout{
     fun useColumns(contentDp:Int)=contentDp>=210
+    fun useQuickTriple(contentDp:Int)=contentDp>=224
     fun width(windowDp:Int)=(windowDp-12).coerceIn(1,300)
     fun height(windowDp:Int)=(windowDp-12).coerceIn(1,390)
 }

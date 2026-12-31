@@ -60,6 +60,9 @@ class AppearanceTest {
         assertFalse(BrowserMenuLayout.useColumns(209))
         assertTrue(BrowserMenuLayout.useColumns(210))
         assertTrue(BrowserMenuLayout.useColumns(284))
+        assertFalse(BrowserMenuLayout.useQuickTriple(223))
+        assertTrue(BrowserMenuLayout.useQuickTriple(224))
+        assertTrue(BrowserMenuLayout.useQuickTriple(284))
     }
     @Test fun hamburgerMenuNeverExceedsFloatingWindowBounds(){
         for(width in listOf(120,240,320,480,800))assertTrue(BrowserMenuLayout.width(width)<=width-12)

@@ -111,7 +111,7 @@ AI-managed Smart Loop is separate from manual templates. Enable the persistent A
 
 Hold any saved Smart Loop template (or tap its three-dot menu) to edit, duplicate, copy JSON, copy the AI edit prompt, or delete. Editing and deletion work directly in the floating panel, without opening the main app; deletion requires confirmation and running tasks retain their original configuration.
 
-The three-dot menu draws inside the existing floating window, with direct chat/AI, page and workspace actions grouped in one scrollable view. Pairs of actions fall back to a single column in narrow windows. WebView reopening still requires its separate confirmation. The menu uses a bounded scroll area, a persistent close control, and does not resize the WebView or open a separate system popup.
+The three-dot menu prioritizes icon-labelled Orchestrator, Smart Loop, Compact, prompt tools and common navigation actions. Less-used page and workspace actions appear under an inline More actions disclosure; Write visibility is in window Settings. Recovery actions remain visible when needed. Narrow windows use fewer columns. WebView reopening still requires its separate confirmation. The menu uses a bounded scroll area and does not resize the WebView or open a separate system popup.
 
 After NEED_USER, the same run key and step remain valid. A confirmed native user send or a new stable web user-turn ID followed by a fresh matching assistant command can continue that task. If user-turn evidence is unavailable, Resume explicitly re-arms the same key and waits for a newer matching reply; no old command is replayed. Other pauses still require explicit resume and may require a new setup prompt. Platform approvals, errors, navigation and budgets remain guarded.
 
