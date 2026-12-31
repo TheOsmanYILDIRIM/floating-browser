@@ -3003,14 +3003,29 @@ class BrowserService:Service() {
             }
         }
         @Composable private fun MenuQuickAction(icon:MenuIcon,label:String,detail:String?=null,tint:Color=Accent,active:Boolean=false,onClick:()->Unit){
-            Column(Modifier.fillMaxWidth().heightIn(min=70.dp)
-                .clip(RoundedCornerShape(10.dp)).background(if(active)PrimaryFill.copy(alpha=.26f)else Ink)
-                .clickable(onClickLabel=label,onClick=onClick).padding(horizontal=3.dp,vertical=6.dp),
-                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                MenuGlyph(icon,tint)
-                Spacer(Modifier.height(4.dp))
-                Text(label,color=Color.White,fontSize=11.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
-                if(detail!=null)Text(detail,color=tint,fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+            val background=if(active)PrimaryFill.copy(alpha=.26f)else Ink
+            BoxWithConstraints(Modifier.fillMaxWidth()){
+                if(maxWidth.value>=140){
+                    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clip(RoundedCornerShape(10.dp)).background(background)
+                        .clickable(onClickLabel=label,onClick=onClick).padding(horizontal=8.dp,vertical=5.dp),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                        MenuGlyph(icon,tint)
+                        Column(Modifier.weight(1f)){
+                            Text(label,color=Color.White,fontSize=11.sp,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            if(detail!=null)Text(detail,color=tint,fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }
+                    }
+                }else{
+                    Column(Modifier.fillMaxWidth().heightIn(min=70.dp)
+                        .clip(RoundedCornerShape(10.dp)).background(background)
+                        .clickable(onClickLabel=label,onClick=onClick).padding(horizontal=3.dp,vertical=6.dp),
+                        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                        MenuGlyph(icon,tint)
+                        Spacer(Modifier.height(4.dp))
+                        Text(label,color=Color.White,fontSize=11.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        if(detail!=null)Text(detail,color=tint,fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
         @Composable private fun MenuSlimAction(icon:MenuIcon,label:String,onClick:()->Unit){
@@ -3227,7 +3242,7 @@ internal enum class MenuIcon{ORCHESTRA,LOOP,COMPACT,HOOK,NEW_TAB,ADDRESS,REFRESH
 internal enum class BrowserMenuSection{MAIN,REOPEN}
 internal object BrowserMenuLayout{
     fun useColumns(contentDp:Int)=contentDp>=210
-    fun useQuickTriple(contentDp:Int)=contentDp>=224
+    fun useQuickTriple(contentDp:Int)=contentDp>=210
     fun width(windowDp:Int)=(windowDp-12).coerceIn(1,300)
     fun height(windowDp:Int)=(windowDp-12).coerceIn(1,390)
 }
