@@ -2791,10 +2791,14 @@ class BrowserService:Service() {
                         Row(Modifier.fillMaxWidth()
                             .onGloballyPositioned{agentStripBounds=it.boundsInRoot()}
                             .horizontalScroll(rememberScrollState()).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically){
-                            TextButton(onClick={selectWindow(groupId)},contentPadding=PaddingValues(horizontal=6.dp)){
+                            Box(Modifier.height(CompactToolbar.AGENT_HEIGHT.dp).clip(RoundedCornerShape(8.dp))
+                                .clickable(onClickLabel=tr("Ana sohbet","Coordinator chat")){selectWindow(groupId)}.padding(horizontal=6.dp),
+                                contentAlignment=Alignment.Center){
                                 AgentStripLabel((if(groupId==s.id)"● " else "")+"0",rootStage,11)
                             }
-                            if(group!=null)TextButton(onClick={windows[groupId]?.let{toggleOrchestrator(it)}},contentPadding=PaddingValues(horizontal=5.dp)){Text("■",color=Color(0xFFFF7585),fontSize=12.sp)}
+                            if(group!=null)Box(Modifier.size(32.dp,CompactToolbar.AGENT_HEIGHT.dp)
+                                .clickable(onClickLabel=tr("Orkestratörü durdur","Stop orchestrator")){windows[groupId]?.let{toggleOrchestrator(it)}},
+                                contentAlignment=Alignment.Center){Text("■",color=Color(0xFFFF7585),fontSize=12.sp)}
                             children.forEach{child->
                                 val w=group?.stage?.worker(child.id)
                                 val stage=if(w==null)AgentVisualStage.STOPPED else windows[child.id]?.visualAgentStage(group,w)?:agentWorkVisual(w.state)
@@ -2829,7 +2833,8 @@ class BrowserService:Service() {
                             if(action==ChromeAction.MENU){
                                 Box(Modifier.weight(1f),contentAlignment=Alignment.Center){
                                     ChromeButton(action,Modifier.fillMaxWidth(),active=managerOpen&&managerTab==4,badge=if(loop!=null&&ChromeAction.TASK !in actions)loopCountLabel(loop) else null,statusColor=if(loop!=null&&ChromeAction.TASK !in actions)loopColor(loop.status) else null){
-                                        menuSection=BrowserMenuSection.MAIN;showManager(true,4)
+                                        if(managerOpen&&managerTab==4)showManager(false)
+                                        else{menuSection=BrowserMenuSection.MAIN;showManager(true,4)}
                                     }
                                 }
                             }else ChromeButton(action,Modifier.weight(1f),active=action==ChromeAction.WRITE&&nativeDraft.text.isNotBlank(),badge=if(action==ChromeAction.TASK)loop?.let{loopCountLabel(it)} else null,statusColor=if(action==ChromeAction.TASK)loop?.let{loopColor(it.status)} else null,taskStatus=if(action==ChromeAction.TASK)loop?.status else null){
@@ -2859,17 +2864,13 @@ class BrowserService:Service() {
                 val maxMenuHeight=BrowserMenuLayout.height(maxHeight.value.toInt()).dp
                 val menuWidth=BrowserMenuLayout.width(maxWidth.value.toInt()).dp
                 Box(Modifier.matchParentSize().background(Color.Black.copy(alpha=.32f)).clickable(onClickLabel=tr("Menüyü kapat","Close menu")){close()})
-                Surface(color=Panel,shape=RoundedCornerShape(13.dp),modifier=Modifier.align(if(bottomBar)Alignment.BottomEnd else Alignment.TopEnd)
+                Surface(color=Panel,shape=RoundedCornerShape(13.dp),modifier=Modifier.align(Alignment.BottomEnd)
                     .padding(6.dp).width(menuWidth).heightIn(max=maxMenuHeight)){
                     Column(Modifier.fillMaxWidth().padding(8.dp)){
-                        Row(Modifier.fillMaxWidth().heightIn(min=44.dp),verticalAlignment=Alignment.CenterVertically){
-                            if(section==BrowserMenuSection.REOPEN)TextButton(onClick={menuSection=BrowserMenuSection.MAIN},modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("‹",fontSize=24.sp)}
-                            Text(title,fontSize=16.sp,fontWeight=FontWeight.SemiBold,color=Color.White,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
-                            TextButton(onClick=close,modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("×",fontSize=24.sp,modifier=Modifier.semantics{contentDescription=tr("Kapat","Close")})}
-                        }
                         key(section){
                             Column(Modifier.weight(1f,fill=false).fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(5.dp)){
                                 if(section==BrowserMenuSection.REOPEN){
+                                    Text(title,color=Color.White,fontSize=15.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(4.dp))
                                     Text(tr("Adres ve hesap korunur. Gönderilmemiş taslaklar, üretim ve indirme kesilebilir.","URL and sign-in are retained. Unsent drafts, generation and downloads may be interrupted."),fontSize=12.sp,color=Muted,modifier=Modifier.padding(6.dp))
                                     MenuTiles(tr("Vazgeç","Cancel"),{menuSection=BrowserMenuSection.MAIN},tr("Yeniden aç","Reopen"),{close();replaceWebView()})
                                 }else{
@@ -2969,6 +2970,15 @@ class BrowserService:Service() {
                                 }
                             }
                         }
+                        HorizontalDivider(color=Ink)
+                        Row(Modifier.fillMaxWidth().height(40.dp),verticalAlignment=Alignment.CenterVertically){
+                            Text(tr("Menü","Menu"),fontSize=12.sp,color=Muted,modifier=Modifier.weight(1f).padding(start=4.dp))
+                            Box(Modifier.width(56.dp).fillMaxHeight().clip(RoundedCornerShape(9.dp))
+                                .background(Ink).clickable(onClickLabel=tr("Menüyü kapat","Close menu"),onClick=close)
+                                .semantics{contentDescription=tr("Menüyü kapat","Close menu")},contentAlignment=Alignment.Center){
+                                Text("×",fontSize=26.sp,color=Accent)
+                            }
+                        }
                     }
                 }
             }
@@ -2998,7 +3008,8 @@ class BrowserService:Service() {
         @Composable private fun MenuQuickAction(icon:MenuIcon,label:String,detail:String?=null,tint:Color=Accent,active:Boolean=false,onClick:()->Unit){
             val background=if(active)PrimaryFill.copy(alpha=.26f)else Ink
             BoxWithConstraints(Modifier.fillMaxWidth()){
-                if(maxWidth.value>=140){
+                val cellWidth=maxWidth.value
+                if(cellWidth>=140){
                     Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clip(RoundedCornerShape(10.dp)).background(background)
                         .clickable(onClickLabel=label,onClick=onClick).padding(horizontal=8.dp,vertical=5.dp),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
@@ -3011,11 +3022,11 @@ class BrowserService:Service() {
                 }else{
                     Column(Modifier.fillMaxWidth().heightIn(min=70.dp)
                         .clip(RoundedCornerShape(10.dp)).background(background)
-                        .clickable(onClickLabel=label,onClick=onClick).padding(horizontal=if(maxWidth.value<65)1.dp else 3.dp,vertical=6.dp),
+                        .clickable(onClickLabel=label,onClick=onClick).padding(horizontal=if(cellWidth<65)1.dp else 3.dp,vertical=6.dp),
                         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                         MenuGlyph(icon,tint)
                         Spacer(Modifier.height(4.dp))
-                        val available=maxWidth.value/LocalDensity.current.fontScale.coerceAtLeast(1f)
+                        val available=cellWidth/LocalDensity.current.fontScale.coerceAtLeast(1f)
                         val shortLabel=when(icon){
                             MenuIcon.ORCHESTRA->if(available<72)tr("Ork.","Orch.")else label
                             MenuIcon.LOOP->if(available<65)"Loop" else label
@@ -3023,7 +3034,7 @@ class BrowserService:Service() {
                             MenuIcon.HOOK->if(available<42)"Pr." else label
                             else->label
                         }
-                        Text(shortLabel,color=Color.White,fontSize=if(maxWidth.value<65)10.sp else 11.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        Text(shortLabel,color=Color.White,fontSize=if(cellWidth<65)10.sp else 11.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
                         if(detail!=null)Text(detail,color=tint,fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                     }
                 }
@@ -3079,7 +3090,7 @@ class BrowserService:Service() {
             var recovery by remember(child.id){mutableStateOf<ManualOrchestratorRecovery?>(null)}
             val label=(if(child.id==s.id)"● " else "")+child.agentAlias
             Box{
-                Box(Modifier.defaultMinSize(minWidth=58.dp,minHeight=48.dp)
+                Box(Modifier.defaultMinSize(minWidth=54.dp,minHeight=CompactToolbar.AGENT_HEIGHT.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .combinedClickable(onClick={selectWindow(child.id)},onLongClick={
                         val ticket=windows[child.id]?.manualRecoveryTicket()
@@ -3127,11 +3138,14 @@ class BrowserService:Service() {
         }
         @Composable private fun ChromeButton(action:ChromeAction,modifier:Modifier,active:Boolean=false,badge:String?=null,statusColor:Color?=null,taskStatus:LoopStatus?=null,onClick:()->Unit){
             val shape=RoundedCornerShape(10.dp)
-            val base=modifier.fillMaxHeight().padding(horizontal=1.dp,vertical=3.dp).background(if(active)PrimaryFill else Color.Transparent,shape)
-            val touch=base.clickable(onClickLabel=ui(action.label),onClick=onClick)
-            Column(touch,horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+            val description=ui(action.label)+(badge?.let{" · "+it}.orEmpty())
+            val base=modifier.fillMaxHeight().padding(horizontal=1.dp,vertical=2.dp).clip(shape)
+                .background(if(active)PrimaryFill else Color.Transparent)
+                .clickable(onClickLabel=ui(action.label),onClick=onClick).semantics{contentDescription=description}
+            BoxWithConstraints(base,contentAlignment=Alignment.Center){
                 val tint=statusColor?:if(active)Color.White else Accent
-                Canvas(Modifier.size(17.dp)){
+                val iconSize=minOf(maxWidth,22.dp)
+                Canvas(Modifier.size(iconSize)){
                     val k=size.minDimension/24f;val sw=1.9f*k
                     fun line(x1:Float,y1:Float,x2:Float,y2:Float)=drawLine(tint,Offset(x1*k,y1*k),Offset(x2*k,y2*k),sw,StrokeCap.Round)
                     fun box(x:Float,y:Float,w:Float,h:Float)=drawRect(tint,Offset(x*k,y*k),androidx.compose.ui.geometry.Size(w*k,h*k),style=Stroke(sw))
@@ -3151,7 +3165,10 @@ class BrowserService:Service() {
                         ChromeAction.MENU->{for(x in listOf(5f,12f,19f))drawCircle(tint,1.6f*k,Offset(x*k,12f*k))}
                     }
                 }
-                Text(badge?:ui(action.label),fontSize=10.sp,fontWeight=FontWeight.Medium,color=statusColor?:if(active)Color.White else Color(0xFFE8E5F0),maxLines=1,overflow=TextOverflow.Ellipsis)
+                if(badge!=null)Text(badge,fontSize=8.sp,fontWeight=FontWeight.SemiBold,
+                    color=statusColor?:Color.White,maxLines=1,overflow=TextOverflow.Ellipsis,
+                    modifier=Modifier.align(Alignment.TopEnd).widthIn(max=22.dp)
+                        .background(Ink,RoundedCornerShape(5.dp)).padding(horizontal=2.dp))
             }
         }
         @Composable private fun ManagerPanel(){
@@ -3260,7 +3277,8 @@ internal object BrowserMenuLayout{
     fun height(windowDp:Int)=(windowDp-12).coerceAtLeast(1)
 }
 internal object CompactToolbar{
-    const val HEIGHT=46
+    const val HEIGHT=40
+    const val AGENT_HEIGHT=36
     fun actions(mode:Mode,write:Boolean=false,task:Boolean=false,widthDp:Int=400):List<ChromeAction> = buildList{
         add(ChromeAction.BACK)
         if(mode==Mode.FULL)add(ChromeAction.SESSIONS)

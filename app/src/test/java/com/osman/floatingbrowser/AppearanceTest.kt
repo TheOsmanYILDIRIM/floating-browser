@@ -44,7 +44,8 @@ class AppearanceTest {
         val full=CompactToolbar.actions(Mode.FULL)
         assertEquals(listOf("Geri","Büyüt","Küçült","Menü"),floating.map{it.label})
         assertEquals(listOf("Geri","Oturum","Yüzen","Küçült","Menü"),full.map{it.label})
-        assertEquals(46,CompactToolbar.HEIGHT)
+        assertEquals(40,CompactToolbar.HEIGHT)
+        assertEquals(36,CompactToolbar.AGENT_HEIGHT)
         assertEquals(4,floating.distinct().size);assertEquals(5,full.distinct().size)
     }
     @Test fun chatWriteFitsExistingToolbarAndTaskFallsBackToMenuWhenNarrow(){
