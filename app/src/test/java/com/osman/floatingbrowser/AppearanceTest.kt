@@ -55,6 +55,12 @@ class AppearanceTest {
         assertFalse(CompactToolbar.actions(Mode.MINI,true,true,400).contains(ChromeAction.WRITE))
         assertFalse(CompactToolbar.actions(Mode.MINI,true,true,400).contains(ChromeAction.TASK))
     }
+    @Test fun flatMenuUsesTwoColumnsOnlyWhenLabelsHaveRoom(){
+        assertFalse(BrowserMenuLayout.useColumns(120))
+        assertFalse(BrowserMenuLayout.useColumns(209))
+        assertTrue(BrowserMenuLayout.useColumns(210))
+        assertTrue(BrowserMenuLayout.useColumns(284))
+    }
     @Test fun hamburgerMenuNeverExceedsFloatingWindowBounds(){
         for(width in listOf(120,240,320,480,800))assertTrue(BrowserMenuLayout.width(width)<=width-12)
         for(height in listOf(100,180,220,400,800))assertTrue(BrowserMenuLayout.height(height)<=height-12)
