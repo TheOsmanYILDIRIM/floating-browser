@@ -62,7 +62,7 @@ class AppearanceTest {
         assertTrue(BrowserMenuLayout.useColumns(284))
         assertEquals(1,BrowserMenuLayout.actionColumns(120,4))
         assertEquals(2,BrowserMenuLayout.actionColumns(180,4))
-        assertEquals(3,BrowserMenuLayout.actionColumns(224,4))
+        assertEquals(2,BrowserMenuLayout.actionColumns(224,4))
         assertEquals(4,BrowserMenuLayout.actionColumns(295,4))
         assertEquals(2,BrowserMenuLayout.actionColumns(295,4,1.6f))
         assertEquals(3,BrowserMenuLayout.actionColumns(480,3))

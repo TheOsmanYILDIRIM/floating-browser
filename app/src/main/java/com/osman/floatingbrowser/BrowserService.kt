@@ -3247,7 +3247,8 @@ internal object BrowserMenuLayout{
     fun useColumns(contentDp:Int)=contentDp>=210
     fun actionColumns(contentDp:Int,count:Int,fontScale:Float=1f):Int{
         val cell=(70f*fontScale.coerceAtLeast(1f)).roundToInt()
-        return ((contentDp+5)/(cell+5)).coerceIn(1,count.coerceIn(1,4))
+        val fitting=((contentDp+5)/(cell+5)).coerceIn(1,count.coerceIn(1,4))
+        return if(count==4&&fitting==3)2 else fitting
     }
     fun utilityColumns(contentDp:Int)=((contentDp+4)/52).coerceIn(1,5)
     fun width(windowDp:Int)=(windowDp-12).coerceIn(1,480)
