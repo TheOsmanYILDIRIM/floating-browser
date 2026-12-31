@@ -60,15 +60,20 @@ class AppearanceTest {
         assertFalse(BrowserMenuLayout.useColumns(209))
         assertTrue(BrowserMenuLayout.useColumns(210))
         assertTrue(BrowserMenuLayout.useColumns(284))
-        for(width in listOf(48,100,155,207,256,464)){
-            val cell=BrowserMenuLayout.actionCellWidth(width,4)
-            assertTrue(cell>=80)
-            assertTrue(cell*4+15>=minOf(width-3,335))
+        for(width in listOf(48,100,155,207,256,295,464)){
+            for(count in listOf(3,4,5)){
+                val gap=BrowserMenuLayout.stripGap(width,count,if(count==5)48 else 80,if(count==5)4 else 5)
+                assertTrue(gap in 0..5)
+                assertTrue(gap*(count-1)<=width)
+                val cell=(width-gap*(count-1)).toFloat()/count
+                assertTrue(cell>=0f)
+                assertEquals(width.toFloat(),cell*count+gap*(count-1),0.01f)
+            }
         }
-        assertEquals(80,BrowserMenuLayout.actionCellWidth(120,4))
-        assertEquals(80,BrowserMenuLayout.actionCellWidth(295,4))
-        assertEquals(112,BrowserMenuLayout.actionCellWidth(464,4))
-        assertEquals(128,BrowserMenuLayout.actionCellWidth(295,4,1.6f))
+        assertEquals(0,BrowserMenuLayout.stripGap(180,5,48,4))
+        assertEquals(2,BrowserMenuLayout.stripGap(230,5,48,4))
+        assertEquals(4,BrowserMenuLayout.stripGap(256,5,48,4))
+        assertEquals(5,BrowserMenuLayout.stripGap(335,4,80,5))
         assertEquals(256,BrowserMenuLayout.utilityWidth(5))
         assertEquals(0,BrowserMenuLayout.utilityWidth(0))
     }

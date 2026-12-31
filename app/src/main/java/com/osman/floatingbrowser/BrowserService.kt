@@ -2975,26 +2975,23 @@ class BrowserService:Service() {
         }
         @Composable private fun MenuActionGrid(actions:List<@Composable ()->Unit>){
             BoxWithConstraints(Modifier.fillMaxWidth()){
-                val cell=BrowserMenuLayout.actionCellWidth(maxWidth.value.toInt(),actions.size,LocalDensity.current.fontScale).dp
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                    actions.forEach{action->Box(Modifier.width(cell)){action()}}
+                val gap=BrowserMenuLayout.stripGap(maxWidth.value.toInt(),actions.size,80,5).dp
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(gap)){
+                    actions.forEach{action->Box(Modifier.weight(1f)){action()}}
                 }
             }
         }
         @Composable private fun MenuUtilityStrip(actions:List<@Composable ()->Unit>){
-            BoxWithConstraints(Modifier.fillMaxWidth()){
-                // Rightmost action is visible first, even in the narrowest window.
-                val stripWidth=maxOf(maxWidth,BrowserMenuLayout.utilityWidth(actions.size).dp)
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState(),reverseScrolling=true)){
-                    Row(Modifier.width(stripWidth),horizontalArrangement=Arrangement.spacedBy(4.dp,Alignment.End)){
-                        actions.asReversed().forEach{action->action()}
-                    }
+            BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterEnd){
+                val stripWidth=minOf(maxWidth,BrowserMenuLayout.utilityWidth(actions.size).dp)
+                val gap=BrowserMenuLayout.stripGap(stripWidth.value.toInt(),actions.size,48,4).dp
+                Row(Modifier.width(stripWidth),horizontalArrangement=Arrangement.spacedBy(gap)){
+                    actions.asReversed().forEach{action->Box(Modifier.weight(1f)){action()}}
                 }
             }
         }
         @Composable private fun MenuIconAction(icon:MenuIcon,label:String,tint:Color=Accent,onClick:()->Unit){
-            Box(Modifier.size(48.dp).clip(RoundedCornerShape(9.dp)).background(Ink)
+            Box(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(9.dp)).background(Ink)
                 .clickable(onClickLabel=label,onClick=onClick).semantics{contentDescription=label},
                 contentAlignment=Alignment.Center){MenuGlyph(icon,tint)}
         }
@@ -3014,11 +3011,11 @@ class BrowserService:Service() {
                 }else{
                     Column(Modifier.fillMaxWidth().heightIn(min=70.dp)
                         .clip(RoundedCornerShape(10.dp)).background(background)
-                        .clickable(onClickLabel=label,onClick=onClick).padding(horizontal=3.dp,vertical=6.dp),
+                        .clickable(onClickLabel=label,onClick=onClick).padding(horizontal=if(maxWidth.value<65)1.dp else 3.dp,vertical=6.dp),
                         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
                         MenuGlyph(icon,tint)
                         Spacer(Modifier.height(4.dp))
-                        Text(label,color=Color.White,fontSize=11.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        Text(label,color=Color.White,fontSize=if(maxWidth.value<65)10.sp else 11.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis)
                         if(detail!=null)Text(detail,color=tint,fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                     }
                 }
@@ -3240,10 +3237,14 @@ internal enum class MenuIcon{ORCHESTRA,LOOP,COMPACT,HOOK,NEW_TAB,ADDRESS,REFRESH
 internal enum class BrowserMenuSection{MAIN,REOPEN}
 internal object BrowserMenuLayout{
     fun useColumns(contentDp:Int)=contentDp>=210
-    fun actionCellWidth(contentDp:Int,count:Int,fontScale:Float=1f):Int{
-        val n=count.coerceAtLeast(1)
-        val minimum=(80f*fontScale.coerceAtLeast(1f)).roundToInt()
-        return maxOf(minimum,(contentDp-5*(n-1))/n)
+    // Prefer the normal spacing; reduce gutters before compressing cells.
+    // The caller distributes all remaining width equally with Row weights.
+    fun stripGap(contentDp:Int,count:Int,preferredCell:Int,preferredGap:Int):Int{
+        if(count<=1)return 0
+        val available=contentDp.coerceAtLeast(0)
+        val spare=available-count*preferredCell
+        return if(spare>=0)minOf(preferredGap,spare/(count-1))
+            else if(available>=count*44+2*(count-1))2 else 0
     }
     fun utilityWidth(count:Int)=if(count<=0)0 else count*48+(count-1)*4
     fun width(windowDp:Int)=(windowDp-12).coerceIn(1,480)
