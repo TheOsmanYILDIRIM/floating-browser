@@ -2865,8 +2865,6 @@ class BrowserService:Service() {
                         Row(Modifier.fillMaxWidth().heightIn(min=44.dp),verticalAlignment=Alignment.CenterVertically){
                             if(section==BrowserMenuSection.REOPEN)TextButton(onClick={menuSection=BrowserMenuSection.MAIN},modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("‹",fontSize=24.sp)}
                             Text(title,fontSize=16.sp,fontWeight=FontWeight.SemiBold,color=Color.White,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
-                            if(section==BrowserMenuSection.MAIN)Box(Modifier.size(44.dp).clickable(onClickLabel=ui("Ayarlar")){showManager(true,1)}
-                                .semantics{contentDescription=ui("Ayarlar")},contentAlignment=Alignment.Center){MenuGlyph(MenuIcon.SETTINGS,Accent)}
                             TextButton(onClick=close,modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("×",fontSize=24.sp,modifier=Modifier.semantics{contentDescription=tr("Kapat","Close")})}
                         }
                         key(section){
@@ -2878,22 +2876,18 @@ class BrowserService:Service() {
                                     if(chat){
                                         val eligible=s.agentParent.isBlank()&&AgentProject.fromChat(s.url)!=null
                                         val active=orchestratorFor(s)!=null
-                                        val loopAction:@Composable ()->Unit={
-                                            MenuQuickAction(MenuIcon.LOOP,"Smart Loop",detail=loop?.let{runStatus(it)+" · "+loopCountLabel(it)},
+                                        val actions=mutableListOf<@Composable ()->Unit>()
+                                        if(eligible)actions.add({
+                                            MenuQuickAction(MenuIcon.ORCHESTRA,tr("Orkestratör","Orchestrator"),
+                                                tint=if(active)Color(0xFF79DCC1)else Accent,active=active,onClick={close();toggleOrchestrator(this@BrowserWindow)})
+                                        })
+                                        actions.add({
+                                            MenuQuickAction(MenuIcon.LOOP,"Smart Loop",detail=loop?.let{loopGlyph(it.status)+" "+loopCountLabel(it)},
                                                 tint=loop?.let{loopColor(it.status)}?:Accent,onClick={showManager(true,3)})
-                                        }
-                                        val compactAction:@Composable ()->Unit={
-                                            MenuQuickAction(MenuIcon.COMPACT,"Compact",onClick={close();openChatCompact()})
-                                        }
-                                        val hookAction:@Composable ()->Unit={
-                                            MenuQuickAction(MenuIcon.HOOK,tr("Prompt / Hook","Prompt / Hook"),onClick={openPromptHooks()})
-                                        }
-                                        if(eligible){
-                                            MenuQuickRow({
-                                                MenuQuickAction(MenuIcon.ORCHESTRA,tr("Orkestratör","Orchestrator"),detail=if(active)tr("Açık","On")else tr("Kapalı","Off"),
-                                                    tint=if(active)Color(0xFF79DCC1)else Accent,active=active,onClick={close();toggleOrchestrator(this@BrowserWindow)})
-                                            },loopAction,compactAction)
-                                        }else MenuQuickRow(loopAction,compactAction,hookAction)
+                                        })
+                                        actions.add({MenuQuickAction(MenuIcon.COMPACT,"Compact",onClick={close();openChatCompact()})})
+                                        actions.add({MenuQuickAction(MenuIcon.HOOK,"Prompt",onClick={openPromptHooks()})})
+                                        MenuActionGrid(actions)
                                         orchestratorRecoveryMessage(s)?.let{message->
                                             MenuRow("İletilemeyen mesajı kopyala",onClick={
                                                 val cm=overlayContext.getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -2914,20 +2908,11 @@ class BrowserService:Service() {
                                             },detail="Sohbeti kontrol et; otomatik tekrar yok")
                                         }
                                         if(contextTransfer.available(SystemClock.elapsedRealtime())!=null)MenuRow(tr("Bağlamı yapıştır","Paste context"),onClick={close();pasteChatContext()})
-                                        if(eligible)MenuPair({
-                                            MenuSlimAction(MenuIcon.HOOK,"Prompt / Hook",onClick={openPromptHooks()})
-                                        },{
-                                            MenuSlimAction(MenuIcon.DOWNLOAD,ui("İndirmeler"),onClick={close();showDownloads()})
-                                        })else MenuSlimAction(MenuIcon.DOWNLOAD,ui("İndirmeler"),onClick={close();showDownloads()})
                                     }
-                                    MenuQuickRow({
-                                        MenuQuickAction(MenuIcon.NEW_TAB,tr("Yeni sekme","New tab"),onClick={close();change(Mode.MINI);showSessionChooser(true)})
+                                    MenuPair({
+                                        MenuSlimAction(MenuIcon.ADDRESS,tr("Adres","Address"),onClick={close();menuAddressRequest=true})
                                     },{
-                                        MenuQuickAction(MenuIcon.ADDRESS,tr("Adres","Address"),onClick={close();menuAddressRequest=true})
-                                    },{
-                                        MenuQuickAction(MenuIcon.REFRESH,tr("Yenile","Refresh"),onClick={
-                                            if(rendererUnresponsive)menuSection=BrowserMenuSection.REOPEN else{close();if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()}
-                                        })
+                                        MenuSlimAction(MenuIcon.DOWNLOAD,ui("İndirmeler"),onClick={close();showDownloads()})
                                     })
                                     Row(Modifier.fillMaxWidth().background(Ink,RoundedCornerShape(8.dp)).padding(horizontal=3.dp),verticalAlignment=Alignment.CenterVertically){
                                         TextButton(onClick={setPageZoom(s.zoom-10)},enabled=s.zoom>PageZoom.MIN,modifier=Modifier.width(44.dp),contentPadding=PaddingValues(0.dp)){Text("−",fontSize=21.sp)}
@@ -2968,19 +2953,19 @@ class BrowserService:Service() {
                                         },{
                                             MenuRow(ui("Oturumlar"),onClick={showManager(true,0)})
                                         })
-                                        if(chat)MenuRow(tr("Medya / ekler","Media / attachments"),onClick={close();change(Mode.MINI);MediaHistory.open(this@BrowserService)})
-                                        else MenuPair({
-                                            MenuRow(tr("Medya / ekler","Media / attachments"),onClick={close();change(Mode.MINI);MediaHistory.open(this@BrowserService)})
-                                        },{
-                                            MenuRow(ui("İndirmeler"),onClick={close();showDownloads()})
-                                        })
-                                        HorizontalDivider(color=Ink)
-                                        MenuPair({
-                                            MenuRow(tr("Pencereyi kapat","Close window"),color=Color(0xFFFFA0A7),onClick={close();remove(this@BrowserWindow)})
-                                        },{
-                                            MenuRow(tr("Uygulamayı kapat","Exit app"),detail=tr("Kaydet ve çık","Save and exit"),color=Color(0xFFFFA0A7),onClick={close();saveAndCloseApplication()})
-                                        })
+                                        MenuRow(tr("Medya / ekler","Media / attachments"),onClick={close();change(Mode.MINI);MediaHistory.open(this@BrowserService)})
                                     }
+                                    HorizontalDivider(color=Ink)
+                                    // Right to left: refresh, new tab, close window, exit app, settings.
+                                    MenuUtilityStrip(listOf(
+                                        {MenuIconAction(MenuIcon.REFRESH,tr("Yenile","Refresh")){
+                                            if(rendererUnresponsive)menuSection=BrowserMenuSection.REOPEN else{close();if(s.error.isNotEmpty())web.loadUrl(normalizeUrl(s.url))else web.reload()}
+                                        }},
+                                        {MenuIconAction(MenuIcon.NEW_TAB,tr("Yeni sekme","New tab")){close();change(Mode.MINI);showSessionChooser(true)}},
+                                        {MenuIconAction(MenuIcon.CLOSE_TAB,tr("Pencereyi kapat","Close window"),Color(0xFFFFA0A7)){close();remove(this@BrowserWindow)}},
+                                        {MenuIconAction(MenuIcon.EXIT,tr("Uygulamayı kapat","Exit app"),Color(0xFFFFA0A7)){close();saveAndCloseApplication()}},
+                                        {MenuIconAction(MenuIcon.SETTINGS,ui("Ayarlar")){showManager(true,1)}}
+                                    ))
                                 }
                             }
                         }
@@ -2988,19 +2973,35 @@ class BrowserService:Service() {
                 }
             }
         }
-        @Composable private fun MenuQuickRow(left:@Composable ()->Unit,middle:@Composable ()->Unit,right:@Composable ()->Unit){
+        @Composable private fun MenuActionGrid(actions:List<@Composable ()->Unit>){
             BoxWithConstraints(Modifier.fillMaxWidth()){
-                if(BrowserMenuLayout.useQuickTriple(maxWidth.value.toInt())){
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                        Box(Modifier.weight(1f)){left()}
-                        Box(Modifier.weight(1f)){middle()}
-                        Box(Modifier.weight(1f)){right()}
+                val columns=BrowserMenuLayout.actionColumns(maxWidth.value.toInt(),actions.size,LocalDensity.current.fontScale)
+                Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                    actions.chunked(columns).forEach{row->
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                            row.forEach{action->Box(Modifier.weight(1f)){action()}}
+                            repeat(columns-row.size){Spacer(Modifier.weight(1f))}
+                        }
                     }
-                }else Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(5.dp)){
-                    MenuPair(left,middle)
-                    right()
                 }
             }
+        }
+        @Composable private fun MenuUtilityStrip(actions:List<@Composable ()->Unit>){
+            BoxWithConstraints(Modifier.fillMaxWidth()){
+                val columns=BrowserMenuLayout.utilityColumns(maxWidth.value.toInt())
+                Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                    actions.chunked(columns).forEach{row->
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp,Alignment.End)){
+                            row.asReversed().forEach{action->action()}
+                        }
+                    }
+                }
+            }
+        }
+        @Composable private fun MenuIconAction(icon:MenuIcon,label:String,tint:Color=Accent,onClick:()->Unit){
+            Box(Modifier.size(48.dp).clip(RoundedCornerShape(9.dp)).background(Ink)
+                .clickable(onClickLabel=label,onClick=onClick).semantics{contentDescription=label},
+                contentAlignment=Alignment.Center){MenuGlyph(icon,tint)}
         }
         @Composable private fun MenuQuickAction(icon:MenuIcon,label:String,detail:String?=null,tint:Color=Accent,active:Boolean=false,onClick:()->Unit){
             val background=if(active)PrimaryFill.copy(alpha=.26f)else Ink
@@ -3053,6 +3054,8 @@ class BrowserService:Service() {
                     MenuIcon.REFRESH->{drawArc(tint,25f,295f,false,Offset(3*u,3*u),Size(18*u,18*u),style=Stroke(sw,cap=StrokeCap.Round));line(20f,4f,20f,10f);line(20f,10f,14f,10f)}
                     MenuIcon.DOWNLOAD->{line(12f,3f,12f,15f);line(7f,10f,12f,15f);line(12f,15f,17f,10f);line(4f,17f,4f,21f);line(4f,21f,20f,21f);line(20f,21f,20f,17f)}
                     MenuIcon.SETTINGS->{circle(12f,12f,4f);circle(12f,12f,8f);for(i in 0..7){val a=i*Math.PI/4;val x=kotlin.math.cos(a).toFloat();val y=kotlin.math.sin(a).toFloat();line(12+8*x,12+8*y,12+11*x,12+11*y)}}
+                    MenuIcon.CLOSE_TAB->{rect(3f,4f,18f,16f);line(8f,8f,16f,16f);line(16f,8f,8f,16f)}
+                    MenuIcon.EXIT->{drawArc(tint,-48f,276f,false,Offset(3*u,4*u),Size(18*u,18*u),style=Stroke(sw,cap=StrokeCap.Round));line(12f,2f,12f,12f)}
                 }
             }
         }
@@ -3238,13 +3241,17 @@ class BrowserService:Service() {
 internal enum class ChromeAction(val label:String){
     BACK("Geri"),SESSIONS("Oturum"),MINIMIZE("Küçült"),EXPAND("Büyüt"),FLOAT("Yüzen"),WRITE("Yaz"),TASK("Görev"),MENU("Menü")
 }
-internal enum class MenuIcon{ORCHESTRA,LOOP,COMPACT,HOOK,NEW_TAB,ADDRESS,REFRESH,DOWNLOAD,SETTINGS}
+internal enum class MenuIcon{ORCHESTRA,LOOP,COMPACT,HOOK,NEW_TAB,ADDRESS,REFRESH,DOWNLOAD,SETTINGS,CLOSE_TAB,EXIT}
 internal enum class BrowserMenuSection{MAIN,REOPEN}
 internal object BrowserMenuLayout{
     fun useColumns(contentDp:Int)=contentDp>=210
-    fun useQuickTriple(contentDp:Int)=contentDp>=210
-    fun width(windowDp:Int)=(windowDp-12).coerceIn(1,300)
-    fun height(windowDp:Int)=(windowDp-12).coerceIn(1,390)
+    fun actionColumns(contentDp:Int,count:Int,fontScale:Float=1f):Int{
+        val cell=(70f*fontScale.coerceAtLeast(1f)).roundToInt()
+        return ((contentDp+5)/(cell+5)).coerceIn(1,count.coerceIn(1,4))
+    }
+    fun utilityColumns(contentDp:Int)=((contentDp+4)/52).coerceIn(1,5)
+    fun width(windowDp:Int)=(windowDp-12).coerceIn(1,480)
+    fun height(windowDp:Int)=(windowDp-12).coerceAtLeast(1)
 }
 internal object CompactToolbar{
     const val HEIGHT=46

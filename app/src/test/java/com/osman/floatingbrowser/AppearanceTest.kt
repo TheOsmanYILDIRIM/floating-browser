@@ -60,15 +60,23 @@ class AppearanceTest {
         assertFalse(BrowserMenuLayout.useColumns(209))
         assertTrue(BrowserMenuLayout.useColumns(210))
         assertTrue(BrowserMenuLayout.useColumns(284))
-        assertFalse(BrowserMenuLayout.useQuickTriple(209))
-        assertTrue(BrowserMenuLayout.useQuickTriple(210))
-        assertTrue(BrowserMenuLayout.useQuickTriple(284))
+        assertEquals(1,BrowserMenuLayout.actionColumns(120,4))
+        assertEquals(2,BrowserMenuLayout.actionColumns(180,4))
+        assertEquals(3,BrowserMenuLayout.actionColumns(224,4))
+        assertEquals(4,BrowserMenuLayout.actionColumns(295,4))
+        assertEquals(2,BrowserMenuLayout.actionColumns(295,4,1.6f))
+        assertEquals(3,BrowserMenuLayout.actionColumns(480,3))
+        for(width in listOf(48,100,155,207,256,464)){
+            val columns=BrowserMenuLayout.utilityColumns(width)
+            assertTrue(columns*48+(columns-1)*4<=width)
+        }
+        assertEquals(5,BrowserMenuLayout.utilityColumns(256))
     }
     @Test fun hamburgerMenuNeverExceedsFloatingWindowBounds(){
         for(width in listOf(120,240,320,480,800))assertTrue(BrowserMenuLayout.width(width)<=width-12)
         for(height in listOf(100,180,220,400,800))assertTrue(BrowserMenuLayout.height(height)<=height-12)
-        assertEquals(300,BrowserMenuLayout.width(600))
-        assertEquals(390,BrowserMenuLayout.height(800))
+        assertEquals(480,BrowserMenuLayout.width(600))
+        assertEquals(788,BrowserMenuLayout.height(800))
     }
     @Test fun minimizeAlwaysImmediatelyPrecedesMenu(){
         for(mode in Mode.entries)for(write in listOf(false,true))for(task in listOf(false,true))for(width in listOf(200,240,280,320,400)){
