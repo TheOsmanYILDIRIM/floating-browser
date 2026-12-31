@@ -52,6 +52,107 @@
      }
      return latest;
    }
+   // Preserve the reading position during native viewport changes. The
+   // anchor is a DOM reference, not message text, and never leaves the page.
+   let stableScroll=null,pendingScroll=null,scrollSerial=0,scrollCaptureTimer=0,scrollExpiry=0;
+   const viewportSize=()=>[window.innerWidth,window.innerHeight];
+   const sameSize=(a,b)=>a[0]===b[0]&&a[1]===b[1];
+   function chatScroller(){
+     const message=latestMessage();
+     if(!message)return null;
+     for(let e=message.parentElement;e;e=e.parentElement){
+       if(e===document.scrollingElement)break;
+       if(e.clientHeight>0&&/^(auto|scroll|overlay)$/.test(window.getComputedStyle?.(e)?.overflowY||""))return e;
+     }
+     return document.scrollingElement?.contains?.(message)?document.scrollingElement:null;
+   }
+   function scrollBounds(e){
+     if(e===document.scrollingElement)return {top:0,bottom:window.innerHeight||e.clientHeight};
+     const rect=e.getBoundingClientRect();
+     return {top:Math.max(0,rect.top),bottom:Math.min(window.innerHeight||rect.bottom,rect.bottom)};
+   }
+   function captureScroll(){
+     const e=chatScroller();
+     if(!e||!e.clientHeight)return null;
+     const size=viewportSize(),bounds=scrollBounds(e);
+     if(bounds.bottom<=bounds.top)return null;
+     const base={url:location.href,size,scroller:e,bottom:e.scrollHeight-e.clientHeight-e.scrollTop<=48};
+     if(base.bottom)return base;
+     const candidates=all('[data-message-author-role],[data-message-role],[data-testid="assistant-message"],[data-testid="user-message"],article[data-turn],section[data-turn],[data-chatgpt-search-unit-key],[data-testid^="conversation-turn-"]');
+     for(const h of all('h4[data-conversation-role]'))if(h.parentElement)candidates.push(h.parentElement);
+     const reading=candidates.filter(n=>e.contains(n)&&["user","assistant"].includes(role(n))&&n.getBoundingClientRect)
+       .map(n=>({n,r:n.getBoundingClientRect()}))
+       .filter(({r})=>r.bottom>bounds.top&&r.top<bounds.bottom)
+       .sort((a,b)=>Math.max(a.r.top,bounds.top)-Math.max(b.r.top,bounds.top))[0];
+     if(!reading)return null;
+     // A paragraph is a better anchor than the top of a long answer.
+     const blocks=Array.from(reading.n.querySelectorAll?.("p,li,pre,h1,h2,h3,h4,table,blockquote")||[])
+       .filter(n=>n.getBoundingClientRect)
+       .map(n=>({n,r:n.getBoundingClientRect()}))
+       .filter(({r})=>r.bottom>bounds.top&&r.top<bounds.bottom);
+     const chosen=blocks[0]||reading;
+     return {...base,element:chosen.n,offset:chosen.r.top-bounds.top};
+   }
+   function cancelScrollRestore(){
+     scrollSerial++;
+     pendingScroll=null;stableScroll=null;
+     clearTimeout(scrollExpiry);clearTimeout(scrollCaptureTimer);scrollCaptureTimer=0;
+   }
+   function armScroll(anchor){
+     if(!anchor||anchor.url!==location.href)return false;
+     pendingScroll=anchor;
+     clearTimeout(scrollExpiry);
+     scrollExpiry=setTimeout(()=>{scrollSerial++;pendingScroll=null;stableScroll=null;},2000);
+     return true;
+   }
+   window.__floatingPrepareResize=()=>{
+     try{
+       if(pendingScroll?.url===location.href)return armScroll(pendingScroll);
+       const old=stableScroll?.url===location.href&&!sameSize(stableScroll.size,viewportSize())?stableScroll:null;
+       return armScroll(old||captureScroll());
+     }catch(_){return false;}
+   };
+   function restoreScroll(anchor){
+     if(anchor.url!==location.href)return;
+     const e=chatScroller();if(!e)return;
+     let target;
+     if(anchor.bottom)target=e.scrollHeight-e.clientHeight;
+     else {
+       // A removed/replaced anchor is not a licence to jump to another turn.
+       if(anchor.scroller!==e||!e.contains(anchor.element))return;
+       target=e.scrollTop+anchor.element.getBoundingClientRect().top-scrollBounds(e).top-anchor.offset;
+     }
+     target=Math.max(0,Math.min(target,e.scrollHeight-e.clientHeight));
+     if(Math.abs(e.scrollTop-target)<1)return;
+     if(typeof e.scrollTo==="function")e.scrollTo({top:target,behavior:"instant"});
+     else e.scrollTop=target;
+   }
+   window.addEventListener?.("resize",()=>{
+     try{
+       const anchor=pendingScroll?.url===location.href?pendingScroll:
+         stableScroll?.url===location.href&&!sameSize(stableScroll.size,viewportSize())?stableScroll:null;
+       if(!armScroll(anchor))return;
+       const serial=++scrollSerial;
+       // Native metrics and responsive DOM settle in separate frames.
+       for(const delay of [40,180,420])setTimeout(()=>{
+         if(serial!==scrollSerial||pendingScroll!==anchor)return;
+         try{restoreScroll(anchor);}catch(_){}
+         if(delay===420){pendingScroll=null;clearTimeout(scrollExpiry);try{stableScroll=captureScroll();}catch(_){stableScroll=null;}}
+       },delay);
+     }catch(_){}
+   });
+   document.addEventListener("scroll",()=>{
+     if(pendingScroll||scrollCaptureTimer)return;
+     // A resize-induced scroll event must not replace the pre-resize anchor.
+     if(stableScroll?.url===location.href&&!sameSize(stableScroll.size,viewportSize()))return;
+     scrollCaptureTimer=setTimeout(()=>{
+       scrollCaptureTimer=0;
+       if(!pendingScroll)try{stableScroll=captureScroll();}catch(_){stableScroll=null;}
+     },80);
+   },{capture:true,passive:true});
+   for(const event of ["pointerdown","touchstart","wheel","keydown"])document.addEventListener(event,e=>{
+     if(e.isTrusted)cancelScrollRestore();
+   },{capture:true,passive:true});
    function headingBody(e){
      const h=Array.from(e?.children||[]).find(n=>n.tagName?.toLowerCase()==="h4"&&["user","assistant"].includes(n.getAttribute?.("data-conversation-role")));
      return h?.nextElementSibling||null;

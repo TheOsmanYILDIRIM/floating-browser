@@ -14,7 +14,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  const editor={tagName:"DIV",getClientRects:()=>[{}],innerText:"",closest:()=>form};
  const loc={hostname:'chatgpt.com',href:initialUrl,origin:'https://chatgpt.com'};
  class Anchor{click(){}}
- const w={FloatingBridge:{postMessage:v=>{const o=JSON.parse(v);if(o.kind==='phase')out.push(o.value);if(o.kind==='media-error')mediaErrors.push(o)}}};w.top=w;if(!bridge)delete w.FloatingBridge;
+ const w={FloatingBridge:{postMessage:v=>{const o=JSON.parse(v);if(o.kind==='phase')out.push(o.value);if(o.kind==='media-error')mediaErrors.push(o)}}};w.top=w;w.addEventListener=(name,fn)=>{(listeners["window:"+name]??=[]).push(fn)};if(!bridge)delete w.FloatingBridge;
  const ctx={window:w,location:loc,navigator:{mediaDevices},HTMLAnchorElement:Anchor,
   Date:{now:()=>now},
   document:{documentElement:{},addEventListener(name,fn){(listeners[name]??=[]).push(fn)},querySelectorAll(s){
@@ -50,7 +50,7 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
  };
  vm.runInNewContext(source,ctx);
  function advance(ms){const until=now+ms;while(true){const match=[...timers.entries()].filter(([,v])=>v.due<=until).sort((a,b)=>a[1].due-b[1].due)[0];if(!match)break;timers.delete(match[0]);now=match[1].due;match[1].cb();}now=until;}
- return{out,loc,mediaErrors,diagnostics:(include=false)=>w.__floatingDiagnostics(include),headingMode:()=>{headingMode=true},scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key,expected)=>w.__floatingReadReply(key,expected),orchSnapshot:()=>w.__floatingSnapshot(),setOrchestrator:(key,expected="")=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',orchestratorKey:key,orchestratorExpected:expected}),setAgent:(key,receipt=null,orch="")=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:loopInstruction,agentKey:key,loopInstruction,nativeReceipt:receipt,orchestratorKey:orch}),agentResponse(text){agentResponse=text},quoteRelay(v){quotedRelay=v},agentUser(text,attrs={},localSend=true){
+ return{out,loc,mediaErrors,win:w,doc:ctx.document,listeners,diagnostics:(include=false)=>w.__floatingDiagnostics(include),headingMode:()=>{headingMode=true},scanStatus:()=>w.__floatingSnapshot().agentScanStatus,identity:(ticket)=>w.__floatingSnapshot(false,false,ticket).identity,readReply:(key,expected)=>w.__floatingReadReply(key,expected),orchSnapshot:()=>w.__floatingSnapshot(),setOrchestrator:(key,expected="")=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:'',orchestratorKey:key,orchestratorExpected:expected}),setAgent:(key,receipt=null,orch="")=>w.__floatingSetPromptHook({scope:'chatgpt.com'+loc.href.replace(/^https:\/\/[^/]+/,'').split(/[?#]/)[0].replace(/\/$/,'').replace(/^$/,'/'),prefix:'',suffix:loopInstruction,agentKey:key,loopInstruction,nativeReceipt:receipt,orchestratorKey:orch}),agentResponse(text){agentResponse=text},quoteRelay(v){quotedRelay=v},agentUser(text,attrs={},localSend=true){
    if(localSend&&text.includes(loopInstruction)){
      editor.innerText=text;
      let prevented=false;
@@ -65,6 +65,40 @@ function fixture(initialUrl='https://chatgpt.com/c/1',bridge=true,mediaDevices=u
    agentUser.querySelectorAll=s=>s==='button,[role="button"]'?[node]:s==="a[href]"&&wrongLink?[{innerText:"https://github.com/owner/repo/issues/4",getAttribute:()=>"https://github.com/owner/repo/issues/5"}]:[];
  },prepare:(url,revision,text)=>w.__floatingQuickPrepare(url,revision,text),snapshot:()=>w.__floatingPhase(),change(s){state=s;observer();advance(180)},advance,tick(){periodic()}};
 }
+function scrollFixture(){
+ const f=fixture();let y=200,h=500,extent=2000;
+ const scroller={scrollTop:220,get clientHeight(){return h},get scrollHeight(){return extent},
+   getBoundingClientRect:()=>({top:0,bottom:h}),contains:n=>n===message,
+   scrollTo:({top})=>{scroller.scrollTop=top}};
+ const message={parentElement:scroller,getClientRects:()=>[{}],getAttribute:k=>k==="data-message-author-role"?"assistant":null,
+   getBoundingClientRect:()=>({top:y-scroller.scrollTop,bottom:y+160-scroller.scrollTop}),querySelectorAll:()=>[]};
+ f.win.innerWidth=320;f.win.innerHeight=h;f.win.getComputedStyle=()=>({overflowY:"auto"});
+ const query=f.doc.querySelectorAll;
+ f.doc.querySelectorAll=s=>s==="[data-message-author-role]"||s.startsWith("[data-message-author-role],")?[message]:query(s);
+ return {...f,scroller,prepare:()=>f.win.__floatingPrepareResize(),
+   resize:(newY,newH,newExtent)=>{y=newY;h=newH;extent=newExtent;f.win.innerWidth+=50;f.win.innerHeight=h;scroller.scrollTop=0;
+      for(const cb of f.listeners["window:resize"]||[])cb();},
+   scroll:()=>{for(const cb of f.listeners.scroll||[])cb({});},
+   touch:()=>{for(const cb of f.listeners.pointerdown||[])cb({isTrusted:true});}};
+}
+test('resize retains the visible reading anchor instead of jumping backwards',()=>{
+ const f=scrollFixture();assert.equal(f.prepare(),true);
+ f.resize(300,700,2500);f.advance(420);assert.equal(f.scroller.scrollTop,320);
+});
+test('resize preserves the bottom only if the reader was already at the bottom',()=>{
+ const f=scrollFixture();f.scroller.scrollTop=1500;assert.equal(f.prepare(),true);
+ f.resize(300,700,2600);f.advance(420);assert.equal(f.scroller.scrollTop,1900);
+});
+test('resize restoration never fights a new gesture or crosses conversations',()=>{
+ const f=scrollFixture();f.prepare();f.resize(300,700,2500);f.touch();
+ f.scroller.scrollTop=123;f.advance(450);assert.equal(f.scroller.scrollTop,123);
+ const g=scrollFixture();g.prepare();g.resize(300,700,2500);g.loc.href="https://chatgpt.com/c/other";
+ g.advance(450);assert.equal(g.scroller.scrollTop,0);
+});
+test('cached reading anchor survives viewport change before native prepare arrives',()=>{
+ const f=scrollFixture();f.scroll();f.advance(80);f.resize(350,700,2500);
+ f.advance(420);assert.equal(f.scroller.scrollTop,370);
+});
 test('diagnostic export reports command type without transcript or capability',()=>{
  const f=fixture(),key='0123456789abcdef0123456789abcdef';
  f.setAgent(key);f.agentUser('private user text '+loopInstruction);

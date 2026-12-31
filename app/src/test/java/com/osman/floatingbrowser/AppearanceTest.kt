@@ -90,6 +90,15 @@ class AppearanceTest {
             assertEquals(listOf(ChromeAction.MINIMIZE,ChromeAction.MENU),actions.takeLast(2))
         }
     }
+    @Test fun minimizedChatKeepsItsMeasuredViewportDuringRotation(){
+        val portrait=StablePageViewport.childSize(420,900,null,false)
+        assertEquals(420 to 900,portrait)
+        assertEquals(portrait,StablePageViewport.childSize(900,420,portrait,true))
+        assertEquals(portrait,StablePageViewport.childSize(420,940,portrait,true))
+        assertEquals(420 to 940,StablePageViewport.childSize(420,940,portrait,false))
+        assertEquals(900 to 420,StablePageViewport.childSize(900,420,portrait,false))
+        assertEquals(420 to 900,StablePageViewport.childSize(420,900,null,true))
+    }
     @Test fun permanentAgentStripNeverCropsTheChatHeader(){
         assertEquals(704,StablePageViewport.measuredHeight(704,800,96,false))
         assertEquals(0,StablePageViewport.offset(704,704,true))

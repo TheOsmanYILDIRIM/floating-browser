@@ -625,8 +625,19 @@ class BrowserService:Service() {
         super.onLowMemory()
         windows.values.toList().forEach{it.trimIdleResources()}
     }
-    override fun onConfigurationChanged(newConfig:android.content.res.Configuration){super.onConfigurationChanged(newConfig);closeSessionChooser();closeReplyPopup();windows.values.forEach{it.layout()};downloadBar?.sync()}
-    override fun onDestroy(){persistAgentRuntime();shuttingDown=true;PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;SmartLoops.agentRunChanged=null;SmartLoops.agentTimeExtended=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    private val settleConfiguration=Runnable{
+        if(!shuttingDown){windows.values.toList().forEach{it.layout()};downloadBar?.sync()}
+    }
+    override fun onConfigurationChanged(newConfig:android.content.res.Configuration){
+        super.onConfigurationChanged(newConfig)
+        closeSessionChooser();closeReplyPopup()
+        windows.values.toList().forEach{it.layout()}
+        downloadBar?.sync()
+        // WindowMetrics and insets can settle after the configuration callback.
+        contextHandler.removeCallbacks(settleConfiguration)
+        contextHandler.postDelayed(settleConfiguration,180)
+    }
+    override fun onDestroy(){persistAgentRuntime();shuttingDown=true;PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;SmartLoops.agentRunChanged=null;SmartLoops.agentTimeExtended=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextHandler.removeCallbacks(settleConfiguration);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -1754,6 +1765,7 @@ class BrowserService:Service() {
         }
         private var lastX=0
         private var lastY=0
+        private var lastPageGeometry:Triple<Int,Int,Mode>?=null
         private var baseW=0
         private var baseH=0
         private var dragX=0f
@@ -2282,6 +2294,14 @@ class BrowserService:Service() {
             // A keyboard or multiline native draft changes only the clip
             // area. Real page layout changes only for window size/mode/zoom.
             val nominalH=when(mode){Mode.MINI->miniH;Mode.FULL->h;Mode.FLOAT->baseH}
+            val geometry=Triple(cw,nominalH,mode)
+            if(attached&&lastPageGeometry!=null&&geometry!=lastPageGeometry&&mode!=Mode.MINI&&
+                chatHost(Uri.parse(web.url?:s.url).host)){
+                // Read-only DOM anchor capture; never recreate or reload the chat.
+                runCatching{web.evaluateJavascript("window.__floatingPrepareResize?.()",null)}
+            }
+            lastPageGeometry=geometry
+            pageViewport.setHidden(mode==Mode.MINI)
             pageViewport.setWindowGeometry(nominalH,dp(CompactToolbar.HEIGHT)+dp(2),mode!=Mode.MINI&&(nativeOpen||keyboard>0))
             pageViewport.setBottomAnchor(chatHost(Uri.parse(s.url).host))
             val cp=content.layoutParams
