@@ -203,7 +203,7 @@ class SmartLoopTest{
         assertEquals(LoopStatus.DONE,loopDecision(sent,23000,Phase.READY,reply(2,"[FB_AGENT:"+k+":1:DONE]")).run.status)
         assertEquals(LoopStatus.PAUSED,loopDecision(sent,23000,Phase.ACTION,null).run.status)
     }
-    @Test fun protocolPauseCanResumeOnlyOnNewGrantedUserTurnWithoutResettingBudget(){
+    @Test fun protocolPauseCanResumeOnNewUserTurnWithoutSeparateGrant(){
         val k="0123456789abcdef0123456789abcdef"
         val r=run().copy(agentKey=k,count=1,seen=1,sent=1,deadline=120000)
         val bad=reply(2,"No command").copy(userMessageId="old")
@@ -212,7 +212,7 @@ class SmartLoopTest{
         assertEquals(k,AgentLoopProtocol.commandKey("other",paused))
         assertTrue(AgentLoopProtocol.compactActiveHook(paused,1000)!!.contains(RelayProtocol.LOOP))
         val wake=reply(3,"[FB_AGENT:"+k+":1:WAKE:10]").copy(userMessageId="new")
-        assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake).run)
+        assertEquals(LoopStatus.RUNNING,loopDecision(paused,2000,Phase.READY,wake).run.status)
         assertEquals(paused,loopDecision(paused,2000,Phase.READY,wake.copy(userMessageId="old"),true).run)
         val resumed=loopDecision(paused,2000,Phase.READY,wake,true)
         assertFalse(resumed.send);assertEquals(LoopStatus.RUNNING,resumed.run.status)
@@ -229,7 +229,7 @@ class SmartLoopTest{
         assertTrue(AgentLoopProtocol.compactActiveHook(paused,2000)!!.contains("Otomatik duraklama"))
         assertFalse(AgentLoopProtocol.compactActiveHook(paused,2000)!!.contains("Sürdür seçilmeden"))
         val next=reply(2,relay("30 saniye sonra bana tekrar yaz.",k,3)!!).copy(userMessageId="new")
-        assertEquals(paused,loopDecision(paused,2000,Phase.READY,next).run)
+        assertEquals(LoopStatus.RUNNING,loopDecision(paused,2000,Phase.READY,next).run.status)
         assertEquals(paused,loopDecision(paused,2000,Phase.READY,next.copy(userMessageId="old"),true).run)
         val resumed=loopDecision(paused,2000,Phase.READY,next,true)
         assertEquals(LoopStatus.RUNNING,resumed.run.status);assertFalse(resumed.send)

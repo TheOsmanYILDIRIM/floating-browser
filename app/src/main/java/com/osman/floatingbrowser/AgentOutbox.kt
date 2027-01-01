@@ -6,7 +6,7 @@ internal enum class OutboxState { PENDING, SENT, CONFIRMED, UNCERTAIN, DROPPED }
 // A tracked click may be followed by a transient WebView route or missing
 // JavaScript callback. Only retry the read, never the click, within its original
 // confirmation budget. Explicit success is still exact receipt evidence.
-internal const val TRACKED_CONFIRM_MS=45000L
+internal const val TRACKED_CONFIRM_MS=90000L
 internal fun trackedConfirmationWait(started:Long,now:Long,attached:Boolean,sameView:Boolean):Boolean=
     attached&&sameView&&started>0L&&now>=started&&now-started<TRACKED_CONFIRM_MS
 /** In-memory only. A verified click can outlive the originating document.

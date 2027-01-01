@@ -1041,7 +1041,7 @@ test("orchestrator transport requires exact new turn and never overwrites or rep
  assert.equal(g.w.__floatingQuickCommit("two"),"WAIT");
  assert.equal(g.w.__floatingQuickStatus("two"),"WAIT");
  g.advance(15000);assert.equal(g.w.__floatingQuickStatus("two"),"WAIT");
- g.advance(30000);assert.equal(g.w.__floatingQuickStatus("two"),"UNCERTAIN");
+ g.advance(75000);assert.equal(g.w.__floatingQuickStatus("two"),"UNCERTAIN");
  assert.equal(g.w.__floatingQuickCommit("two"),"STALE");
  assert.equal(g.counts().clicks,1);
 });
@@ -1073,7 +1073,7 @@ test("orchestrator never confirms a different new user message",()=>{
  f.setSendMode("different");
  assert.equal(f.w.__floatingOrchestratorPrepare(url,"Expected task","one"),"PREPARED");
  assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
- f.advance(45000);assert.equal(f.w.__floatingQuickStatus("one"),"UNCERTAIN");
+ f.advance(90000);assert.equal(f.w.__floatingQuickStatus("one"),"UNCERTAIN");
  assert.equal(f.counts().clicks,1);
 });
 
@@ -1139,7 +1139,7 @@ test("AI wake cannot confirm from busy or an unrelated new user turn",()=>{
  f.advance(15000);assert.equal(f.w.__floatingQuickStatus(),"WAIT");
  f.user.id="wrong";f.user.innerText=f.user.textContent="Different";f.change("sent");
  assert.equal(f.w.__floatingQuickStatus(),"WAIT");
- f.advance(30000);assert.equal(f.w.__floatingQuickStatus(),"UNCERTAIN");
+ f.advance(75000);assert.equal(f.w.__floatingQuickStatus(),"UNCERTAIN");
  assert.equal(f.counts().clicks,1);
 });
 
@@ -1207,7 +1207,7 @@ test("literal or nonterminal show more text cannot prove a different assignment"
    else if(mode==="nonterminal")f.bubbleToggle("Daha fazla göster"," extra text");
    else{f.user.innerText=f.user.textContent="A3, different assignment";f.bubbleToggle();}
    assert.equal(f.w.__floatingQuickStatus("one"),"WAIT");
-   f.advance(45000);assert.equal(f.w.__floatingQuickStatus("one"),"UNCERTAIN");assert.equal(f.counts().clicks,1);
+   f.advance(90000);assert.equal(f.w.__floatingQuickStatus("one"),"UNCERTAIN");assert.equal(f.counts().clicks,1);
  }
 });
 test("expanded assignment bubble preserves private Loop grant and orchestrator receipt after navigation",()=>{
@@ -1253,7 +1253,7 @@ test("same assignment in ID-less reused chat confirms only a structurally append
      assert.equal(f.w.__floatingSnapshot().orchestratorUserId,before);
    }else{
      assert.equal(f.w.__floatingQuickStatus("one"),"WAIT");
-     f.advance(45000);assert.equal(f.w.__floatingQuickStatus("one"),"UNCERTAIN");
+     f.advance(90000);assert.equal(f.w.__floatingQuickStatus("one"),"UNCERTAIN");
    }
    assert.equal(f.counts().clicks,1);
  }

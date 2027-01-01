@@ -255,13 +255,21 @@ class BrowserService:Service() {
         if(AgentProject.fromChat(reply.url)!=context.project||AgentProject.sameConversation(reply.url,context.rootUrl)||
             w.boundUrl.isNotBlank()&&!AgentProject.sameConversation(w.boundUrl,reply.url))return
         val exact=o.optBoolean("orchestratorExpected")||o.optBoolean("orchestratorAssignmentMatch")
-        if(!w.acceptsDelivery(reply.userMessageId,exact,o.optBoolean("orchestratorFresh")))return
         if(windows.values.any{it!==window&&AgentProject.sameConversation(it.s.url,reply.url)})return
+        if(!w.acceptsDelivery(reply.userMessageId,exact,o.optBoolean("orchestratorFresh"))){
+            if(w.expected.isNotBlank()&&w.state in setOf(AgentWork.HANDSHAKE,AgentWork.WORKING,AgentWork.BLOCKED)){
+                val alert=OrchestratorProtocol.workerAlert(reply.text,o.optBoolean("relaySafe"))?:WorkerAlert.UNVERIFIED_REPLY
+                updateOrchestratorWorker(root,stage.id,w.copy(boundUrl=reply.url,replyAlert=alert,
+                    observedReply=reply.text.takeLast(600),note="Yanıt gözlendi; teslim teyitsiz"))
+            }
+            return
+        }
         if(!OrchestratorProtocol.workerDone(reply.text)){
             val run=SmartLoops.visibleRun(window.s)?.takeIf{it.agentKey.isNotBlank()&&it.seen==reply.revision&&it.url==reply.url}
             val alert=OrchestratorProtocol.workerAlert(reply.text,o.optBoolean("relaySafe"))
+                ?:if(run?.status==LoopStatus.RUNNING)null else WorkerAlert.UNVERIFIED_REPLY
             val updated=w.bindAssignment(reply.userMessageId,exact).copy(
-                boundUrl=reply.url,replyAlert=alert,loopToken=run?.token?:w.loopToken)
+                boundUrl=reply.url,replyAlert=alert,loopToken=run?.token?:w.loopToken,observedReply=reply.text.takeLast(600))
             if(updated!=w)updateOrchestratorWorker(root,stage.id,updated)
             return
         }
@@ -287,7 +295,13 @@ class BrowserService:Service() {
                 if(observed!=stage)orchestrators[root]=context.copy(stage=observed)
                 val next=observed.nextAlerts(alerts)
                 if(next.isEmpty()||!ready||!draftClear||!window.orchestratorCanSend()||!context.active(url))return
-                val claimed=observed.claimAlerts(next)
+                val details=observed.workers.associate{w->
+                    val child=windows[w.tab]
+                    w.assignment.slot to ("Aşama: "+w.state.name+"; sohbet: "+(child?.s?.phase?.name?:"UNKNOWN")+
+                        "; "+w.note.take(100)+if(w.observedReply.isBlank())"" else
+                        "; son ajan yanıtı: "+JSONObject.quote(w.observedReply.takeLast(500)))
+                }
+                val claimed=observed.claimAlerts(next,details)
                 orchestrators[root]=context.copy(stage=claimed)
                 fun current()=orchestrators[root]?.let{live->
                     live.generation==context.generation&&live.active(window.s.url)&&live.stage?.let{wave->
@@ -1130,14 +1144,14 @@ class BrowserService:Service() {
                 completedReplyWakeProof=wakeProof
                 if(wakeProof)agentSendFailed=false
                 val batch=if(!reply.truncated&&o.optBoolean("relaySafe"))RelayProtocol.parse(reply.text,false)?.takeIf{it.commands.isEmpty()} else null
-                verifiedRelayLoopText=if(fresh||wakeProof)RelayProtocol.canonical(batch,grantKey,run?.count) else null
+                verifiedRelayLoopText=RelayProtocol.canonical(batch,grantKey,run?.count)
                 if(SmartLoops.agentEnabled&&grantKey==agentCommandKey()){
                     val command=AgentLoopProtocol.parseStart(verifiedRelayLoopText.orEmpty(),grantKey)
-                    val turnKey=url+"|"+reply.userMessageId
+                    val turnKey=url+"|"+o.optString("replyIdentity",reply.userMessageId)
                     val diagnostic=when{
                         run!=null&&run.blocksNewStart(SystemClock.elapsedRealtime())->"loop:continuation"
                         reply.truncated->"truncated"
-                        !fresh->"grant:"+o.optString("agentGrantStatus","unknown")
+                        reply.userMessageId.isBlank()->"reply-identity-missing"
                         command==null->if(batch==null&&RelayProtocol.hasEnvelope(reply.text))"relay:invalid-envelope" else "no-start-command"
                         !commandLedger.canTry(turnKey,revision)->"already-consumed"
                         teamFault().isBlank()&&SmartLoops.startFromReply(s,reply.copy(text=verifiedRelayLoopText.orEmpty()),grantKey)->{
@@ -1149,7 +1163,7 @@ class BrowserService:Service() {
                     }
                     SmartLoops.agentDiagnostics[s.id]=commandDecisionLabel(diagnostic)
                     this@BrowserService.diagnostic(s.id,"decision",diagnostic)
-                    if((fresh||wakeProof)&&diagnostic=="relay:invalid-envelope")Toast.makeText(this@BrowserService,"Döngü istek bölümü geçersiz.",Toast.LENGTH_LONG).show()
+                    if(diagnostic=="relay:invalid-envelope")Toast.makeText(this@BrowserService,"Döngü istek bölümü geçersiz.",Toast.LENGTH_LONG).show()
                 }
                 if(SmartLoops.watchesReply(s.id))tickLoop(revision,url)
                 readOrchestratorReply(this@BrowserWindow,reply,o)
@@ -1246,7 +1260,7 @@ class BrowserService:Service() {
                     diagnostic(s.id,"send_confirm",reason)
                     if(canWaitForReceipt()){
                         teamSendDiagnostic="confirm: WAIT"
-                        root.postDelayed(this,300)
+                        root.postDelayed(this,800)
                     }else{
                         diagnostic(s.id,"send_confirm","CONFIRM_WINDOW_ENDED")
                         finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))
@@ -1256,14 +1270,14 @@ class BrowserService:Service() {
                     if(finished)return
                     if(tracked&&!current()){retryRead("ROUTE_WAIT");return}
                     val statusCode=if(tracked)
-                        "(typeof window.__floatingReceiptStatus==='function'&&window.__floatingReceiptStatus("+JSONObject.quote(receiptId)+")==='SENT')?'SENT':(typeof window.__floatingQuickStatus==='function'?window.__floatingQuickStatus("+arg+"):'WAIT')"
+                        "(()=>{const r=typeof window.__floatingReceiptStatus==='function'?window.__floatingReceiptStatus("+JSONObject.quote(receiptId)+"):'WAIT';return r==='SENT'||r==='PROGRESS'?r:(typeof window.__floatingQuickStatus==='function'?window.__floatingQuickStatus("+arg+"):'WAIT');})()"
                     else "window.__floatingQuickStatus("+arg+")"
                     evaluate(statusCode,if(tracked)({reason:String->retryRead(reason)}) else null){rawState->
                         val state=if(tracked&&rawState in setOf("STALE","")&&receiptRoute())"WAIT" else rawState
                         teamSendDiagnostic="confirm: "+state.take(40)
                         diagnostic(s.id,"send_confirm",state)
                         when {
-                            state=="SENT"->finish("")
+                            state=="SENT"||state=="PROGRESS"->finish("")
                             // For tracked sends even a transient STALE/empty/
                             // UNCERTAIN result cannot shorten the native window.
                             // There is no call to prepare or commit here.
@@ -1291,7 +1305,7 @@ class BrowserService:Service() {
                         // again on an ambiguous callback.
                         if(canWaitForReceipt()){
                             diagnostic(s.id,"send_confirm","COMMIT_CALLBACK_WAIT")
-                            root.postDelayed(confirm,300)
+                            root.postDelayed(confirm,800)
                         }else{
                             diagnostic(s.id,"send_confirm",reason)
                             finish(tr("Gönderim doğrulanamadı. Sohbeti kontrol et.","Send not confirmed. Check the chat."))
@@ -1304,7 +1318,7 @@ class BrowserService:Service() {
                             state=="WAIT"||tracked&&state in setOf("STALE","")&&pageEpoch!=epoch&&receiptRoute()->{
                                 clicked=true
                                 if(confirmationStarted==0L)confirmationStarted=SystemClock.elapsedRealtime()
-                                root.postDelayed(confirm,300)
+                                root.postDelayed(confirm,800)
                             }
                             state in setOf("WAIT_BUTTON","WAIT_INSERT")&&SystemClock.elapsedRealtime()-started<(if(tracked)15000L else if(revision==null)6500L else 2500L)->root.postDelayed(this,150)
                             state=="WAIT_INSERT"->finish(tr("Web alanındaki metin doğrulanamadı. Taslağı kontrol et; otomatik tekrar yapılmadı.","Web composer text could not be verified. Check the draft; no automatic retry."))
@@ -1323,7 +1337,7 @@ class BrowserService:Service() {
                 diagnostic(s.id,"send_confirm","WATCHDOG_EXPIRED")
                 finish(tr("Gönderim doğrulanamadı. Tekrar göndermeden önce sohbeti kontrol et.","Send not confirmed. Check the chat before retrying."))
             }}
-            watchdog=expiry;root.postDelayed(expiry,if(tracked)65000L else if(revision==null)18000L else 12000L)
+            watchdog=expiry;root.postDelayed(expiry,if(tracked)115000L else if(revision==null)18000L else 12000L)
             if(guard!=null&&!guard()){finish(tr("Gönderim durduruldu; web taslağını kontrol et.","Send stopped; check the web draft."));return}
             evaluate(prepare){state->
                 teamSendDiagnostic="prepare: "+state.take(40)

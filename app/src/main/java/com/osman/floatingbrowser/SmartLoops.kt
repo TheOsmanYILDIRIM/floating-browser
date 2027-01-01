@@ -214,7 +214,7 @@ internal object AgentLoopProtocol {
             "Approval required"->"Smart Loop: gerçek onay bekleniyor. Onayı atlama."
             else->"Smart Loop: sohbet hatası nedeniyle güvenli duraklama. Hata giderilmeden otomatik gönderim yok."
         }
-        val context=if(run.recoverablePause())"Otomatik duraklama; sen durdurmadın. Yeni yetkili kullanıcı mesajında mevcut işi kontrol et; eski gönderimi tekrarlama. Kalan bütçeyle devam edebilirsin."
+        val context=if(run.recoverablePause())"Otomatik duraklama; sen durdurmadın. Yeni kullanıcı mesajından sonraki yanıtı değerlendir; eski gönderimi tekrarlama. Kalan bütçeyle devam edebilirsin."
             else if(run.waitingForUser())"Kullanıcı yanıtı bekleniyor; gerçek onay varsa yanıtından sonra devam et."
             else "Döngü etkin."
         return "Smart Loop: "+context+" "+instruction()
@@ -246,7 +246,7 @@ internal fun loopDecision(input:LoopRun,now:Long,phase:Phase,reply:CompletedRepl
         // Native sends carry explicit acceptance evidence. Web sends need a
         // different stable user-turn ID, never a recycled DOM position.
         val newUser=reply.userMessageId.isNotEmpty()&&reply.userMessageId!=run.agentUserId&&(recovery||run.agentUserId.isNotEmpty())
-        if(recovery&&(!newUser||!freshUserGrant)||!recovery&&!run.agentUserAnswered&&!newUser)return LoopDecision(run)
+        if(recovery&&!newUser||!recovery&&!run.agentUserAnswered&&!newUser)return LoopDecision(run)
         if(AgentLoopProtocol.parse(reply.text,run.agentKey,run.count)==null)return LoopDecision(run)
         run=run.copy(status=LoopStatus.RUNNING,agentWaiting=false,waitStarted=null,agentUserAnswered=false,note="Agent waiting for user reply")
     }

@@ -70,7 +70,7 @@ class AgentOutboxTest{
         val clicked=1000L
         for(elapsed in listOf(0L,3670L,7923L,25949L,44999L))
             assertTrue(trackedConfirmationWait(clicked,clicked+elapsed,true,true))
-        assertFalse(trackedConfirmationWait(clicked,clicked+45000L,true,true))
+        assertFalse(trackedConfirmationWait(clicked,clicked+90000L,true,true))
         assertFalse(trackedConfirmationWait(clicked,clicked+1000L,false,true))
         assertFalse(trackedConfirmationWait(clicked,clicked+1000L,true,false))
         assertFalse(trackedConfirmationWait(0L,1000L,true,true))

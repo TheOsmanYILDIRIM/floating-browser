@@ -35,8 +35,9 @@
      // latest matching turn in document order, not the first selector family.
      let latest=null;
      for(const selector of ['[data-message-author-role]','[data-message-role]','[data-testid="assistant-message"],[data-testid="user-message"]','article[data-turn],section[data-turn]','[data-chatgpt-search-unit-key]','[data-testid^="conversation-turn-"]']){
-       const messages=all(selector).filter(e=>wanted?role(e)===wanted:["assistant","user"].includes(role(e)));
-       const candidate=messages[messages.length-1];
+       const messages=document.querySelectorAll(selector);
+       let candidate=null;
+       for(let i=messages.length-1;i>=0;i--){const e=messages[i];if((wanted?role(e)===wanted:["assistant","user"].includes(role(e)))&&visible(e)){candidate=e;break;}}
        if(candidate&&(!latest||(latest.compareDocumentPosition?.(candidate)&4)))latest=candidate;
      }
      // Some ChatGPT turns expose only a role heading and its adjacent body.
@@ -288,7 +289,14 @@
      return !!p&&freshIdentity(id,p.before)&&manualDestination(p.route,location.href)&&
        (!p.bound||p.bound===location.href)&&orchestratorMessageMatches(user,p.text)?p:null;
    }
-   window.__floatingReceiptStatus=id=>nativeReceipt?.id===id&&nativeReceiptEvidence()?"SENT":"WAIT";
+   window.__floatingReceiptStatus=id=>{
+     const p=nativeReceipt;
+     if(p?.id!==id||!manualDestination(p.route,location.href)||p.bound&&p.bound!==location.href)return "WAIT";
+     if(nativeReceiptEvidence())return "SENT";
+     const u=latestUser(),e=composer();
+     if(observed().state==="BUSY"&&e&&!draft(e)&&(!u||!freshIdentity(grantIdentity(u),p.before)))return "PROGRESS";
+     return "WAIT";
+   };
    const flatLoop=s=>String(s??"").replace(/\s+/g," ").trim();
    const hasLoopInstruction=text=>!!loopInstruction&&flatLoop(text).includes(flatLoop(loopInstruction));
    const wakeText=()=> "Önceki görevi kontrol et. "+loopInstruction;
@@ -505,7 +513,7 @@
      // snapshot. Prepare/commit still independently rescan the actual DOM.
      const observation=lastObservation||observed(),editor=monitor?composer():null;
      const fault=monitor?agentFault(observation.state):"",user=orch?latestUser():null;
-     const ready=!!editor&&!composerHasAttachment(editor)&&observation.state==="IDLE"&&!busySeen&&!fault;
+     const ready=document.readyState!=="loading"&&!!editor&&!composerHasAttachment(editor)&&observation.state==="IDLE"&&!busySeen&&!fault;
      return {phase:last||"UNKNOWN",title:title.slice(0,100),url:location.href,revision,agentScanStatus:agentKey?agentScanStatus:"not-configured",online:typeof navigator==="undefined"||navigator.onLine!==false,progress:monitor?observation.signature:"",fault,draftClear:monitor?agentDraftClear(editor,fault):false,teamReady:!!agentKey&&agentScope===hookScope()&&ready,
        orchestratorConfigured:orch,orchestratorUserId:orch?grantIdentity(user):"",
        orchestratorAssignmentMatch:orch&&assignmentMatches(user),
@@ -545,8 +553,10 @@
      if(!text)return null;
      const user=latestUser(),grant=agentEvidence(agentKey),orch=orchestratorEvidence(expected);
      const receipt=nativeReceiptEvidence(user);
-     const userMessageId=String(user?.getAttribute?.("data-message-id")||grant.id||orch.id||"").slice(0,128);
-     return {url:location.href,revision,text:text.slice(0,32000),truncated:text.length>32000,relaySafe:relayTextAllowed(e),attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200),orchestratorFresh:orch.fresh,orchestratorExpected:orch.expected,orchestratorAssignmentMatch:assignmentMatches(user),orchestratorSafe:orchestratorSafe(e),nativeReceiptId:receipt?.id||""};
+     let hash=2166136261;for(let i=0;i<text.length;i++)hash=Math.imul(hash^text.charCodeAt(i),16777619);
+     const replyIdentity="reply:"+String(e.getAttribute?.("data-message-id")||e.id||"").slice(0,64)+":"+text.length+":"+(hash>>>0).toString(16);
+     const userMessageId=String(user?.getAttribute?.("data-message-id")||grant.id||orch.id||replyIdentity).slice(0,128);
+     return {url:location.href,revision,replyIdentity,text:text.slice(0,32000),truncated:text.length>32000,relaySafe:relayTextAllowed(e),attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200),orchestratorFresh:orch.fresh,orchestratorExpected:orch.expected,orchestratorAssignmentMatch:assignmentMatches(user),orchestratorSafe:orchestratorSafe(e),nativeReceiptId:receipt?.id||""};
    };
    window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
      scan();
@@ -920,7 +930,7 @@
    const userText=e=>{const b=messageBody(e);return (b?.innerText||b?.textContent||"").trim();};
    const userId=e=>e?.getAttribute?.("data-message-id")||e?.id||"";
    function manualReady(expectedUrl){
-     return location.href===expectedUrl&&manualRoute(expectedUrl)&&observed().state==="IDLE"&&!busySeen;
+     return document.readyState!=="loading"&&location.href===expectedUrl&&manualRoute(expectedUrl)&&observed().state==="IDLE"&&!busySeen;
    }
    // Same verified insertion and send-button path. Manual sends may start a fresh chat;
    // automated replies still require the original confirmed completion revision.
@@ -935,7 +945,7 @@
      if(quick?.state==="WAIT"){
        // An interrupted native callback must not permanently lock the composer.
        // Expiry retires the transaction, never clicks again or clears its draft.
-       if(Date.now()-quick.clickedAt>=(quick.exactOrchestrator||quick.loopStep>0?45000:12000))quick.state="UNCERTAIN";
+       if(Date.now()-quick.clickedAt>=(quick.exactOrchestrator||quick.loopStep>0?90000:12000))quick.state="UNCERTAIN";
        else return "PENDING";
      }
      const e=composer();
@@ -1063,6 +1073,7 @@
    window.__floatingQuickStatus=(token="")=>{
      if(!quick||(quick.manual&&quick.token!==token))return "STALE";
      if(quick.state!=="WAIT")return quick.state;
+     scan();
      if(quick.manual){
        if(!manualDestination(quick.url,location.href))return "UNCERTAIN";
        const u=latestUser(),id=userId(u);
@@ -1070,7 +1081,8 @@
        if(quick.exactOrchestrator){
          const turn=grantIdentity(u);
          if(freshIdentity(turn,quick.beforeOrchestratorUser)&&orchestratorMessageMatches(u,quick.text)){quick.state="SENT";return "SENT";}
-         return Date.now()-quick.clickedAt>=45000?"UNCERTAIN":"WAIT";
+         if(quick.accepted&&(!freshIdentity(turn,quick.beforeOrchestratorUser)||!u)){quick.state="PROGRESS";return "PROGRESS";}
+         return Date.now()-quick.clickedAt>=90000?"UNCERTAIN":"WAIT";
        }
        if(changed&&nativeDraftMatches(messageBody(u)||u,quick.text)){quick.state="SENT";return "SENT";}
        // ChatGPT may virtualize or format the user message so exact DOM text
@@ -1087,7 +1099,8 @@
      if(quick.loopStep>0){
        const u=latestUser(),turn=grantIdentity(u);
        if(freshIdentity(turn,quick.beforeLoopUser)&&orchestratorMessageMatches(u,quick.text)){quick.state="SENT";return "SENT";}
-       return Date.now()-quick.clickedAt>=45000?"UNCERTAIN":"WAIT";
+       if(quick.accepted&&(!freshIdentity(turn,quick.beforeLoopUser)||!u)){quick.state="PROGRESS";return "PROGRESS";}
+       return Date.now()-quick.clickedAt>=90000?"UNCERTAIN":"WAIT";
      }
      const e=composer(),u=latestUser(),id=userId(u);
      const changed=!!u&&(id?id!==quick.beforeUserId:u!==quick.beforeUser&&userText(u)!==quick.beforeUserText);
