@@ -159,10 +159,10 @@ class SmartLoopTest{
         assertNull(AgentLoopProtocol.parseStart("[FB_TEAM:"+k+":WAIT:{}]\n[FB_START:"+k+":WAKE:10]",k))
     }
     @Test fun globalAgentOffByDefaultRejectsAutomaticStart(){
-        val k="0123456789abcdef0123456789abcdef"
         val session=Session(start=url)
         assertFalse(SmartLoops.agentEnabled)
-        assertFalse(SmartLoops.startFromReply(session,reply(1,"[FB_START:"+k+":WAKE:10]").copy(userMessageId="user-1"),k))
+        val text=RelayProtocol.BEGIN+"\n10 saniye sonra bana tekrar yaz.\n"+RelayProtocol.END
+        assertFalse(SmartLoops.startFromReply(session,reply(1,text).copy(userMessageId="user-1")))
         assertNull(SmartLoops.runs[session.id])
     }
     @Test fun automaticStartRequiresOneExactFinalCommandAndValidDelay(){
