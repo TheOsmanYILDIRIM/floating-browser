@@ -239,26 +239,28 @@ class BrowserService:Service() {
     }
     private fun readOrchestratorReply(window:BrowserWindow,reply:CompletedReply,o:JSONObject){
         val context=orchestratorFor(window.s)?:return
-        if(reply.truncated||!o.optBoolean("orchestratorSafe")||reply.userMessageId.isBlank())return
         val root=orchestratorRoot(window.s)
         if(window.s.id==root){
-            if(!o.optBoolean("orchestratorFresh")||reply.userMessageId in context.consumed)return
+            if(reply.truncated||!o.optBoolean("orchestratorSafe"))return
+            val identity=o.optString("replyIdentity").ifBlank{reply.userMessageId}
+            if(identity.isBlank()||identity in context.consumed)return
             val plan=OrchestratorProtocol.parse(reply.text)
-            if(plan!=null)startOrchestratorStage(window,reply,plan)
+            if(plan!=null)startOrchestratorStage(window,reply.copy(userMessageId=identity),plan)
             else if(OrchestratorProtocol.hasPlan(reply.text))orchestratorError(window,"Görev dağılımı biçimi geçersiz. İstekleri ve GitHub bağlantılarını kontrol et.")
             return
         }
         val stage=context.stage?:return
         val w=stage.worker(window.s.id)?:return
-        if(w.state !in setOf(AgentWork.OPENING,AgentWork.WORKING,AgentWork.BLOCKED,AgentWork.HANDSHAKE)||
-            !w.freshTurn(reply.userMessageId))return
+        if(w.state !in setOf(AgentWork.OPENING,AgentWork.WORKING,AgentWork.BLOCKED,AgentWork.HANDSHAKE))return
         if(AgentProject.fromChat(reply.url)!=context.project||AgentProject.sameConversation(reply.url,context.rootUrl)||
             w.boundUrl.isNotBlank()&&!AgentProject.sameConversation(w.boundUrl,reply.url))return
         val exact=o.optBoolean("orchestratorExpected")||o.optBoolean("orchestratorAssignmentMatch")
         if(windows.values.any{it!==window&&AgentProject.sameConversation(it.s.url,reply.url)})return
-        if(!w.acceptsDelivery(reply.userMessageId,exact,o.optBoolean("orchestratorFresh"))){
+        if(reply.truncated||!o.optBoolean("orchestratorSafe")||!w.acceptsDelivery(reply.userMessageId,exact,o.optBoolean("orchestratorFresh"))){
             if(w.expected.isNotBlank()&&w.state in setOf(AgentWork.HANDSHAKE,AgentWork.WORKING,AgentWork.BLOCKED)){
-                val alert=OrchestratorProtocol.workerAlert(reply.text,o.optBoolean("relaySafe"))?:WorkerAlert.UNVERIFIED_REPLY
+                val alert=if(!reply.truncated&&o.optBoolean("orchestratorSafe"))
+                    OrchestratorProtocol.workerAlert(reply.text,o.optBoolean("relaySafe"))?:WorkerAlert.UNVERIFIED_REPLY
+                    else WorkerAlert.UNVERIFIED_REPLY
                 updateOrchestratorWorker(root,stage.id,w.copy(boundUrl=reply.url,replyAlert=alert,
                     observedReply=reply.text.takeLast(600),note="Yanıt gözlendi; teslim teyitsiz"))
             }
@@ -276,7 +278,7 @@ class BrowserService:Service() {
         // A validated completion is also a late receipt for the active child.
         // Manual intervention can resolve the send lock without rewriting the uncertain audit.
         window.reconcileOrchestratorCompletion(reply.url,reply.userMessageId,o.optString("nativeReceiptId"))
-        updateOrchestratorWorker(root,stage.id,w.bindAssignment(reply.userMessageId,exact).copy(boundUrl=reply.url,state=AgentWork.DONE,note="Teslim bildirildi"))
+        updateOrchestratorWorker(root,stage.id,w.bindAssignment(reply.userMessageId,exact).copy(boundUrl=reply.url,state=AgentWork.DONE,note="Teslim bildirildi",observedReply=reply.text.takeLast(600)))
     }
     private fun currentOrchestratorAlerts(stage:OrchestratorStage):Map<String,WorkerAlert> =
         stage.workers.mapNotNull{w->
@@ -991,6 +993,8 @@ class BrowserService:Service() {
         private var teamSendDiagnostic by mutableStateOf("")
         private var teamDraftClear=false
         private var teamObservedRevision=0
+        private var teamReadySince=0L
+        private var teamReadyUrl=""
         private var teamLastSnapshot=0L
         private var teamProgress=""
         private var teamProgressAt=0L
@@ -1042,6 +1046,7 @@ class BrowserService:Service() {
         private var nativeOpen by mutableStateOf(false)
         fun matchesReply(reply:CompletedReply):Boolean =
             attached&&s.mode==Mode.MINI&&s.phase==Phase.READY&&completedReply==reply&&web.url==reply.url&&chatHost(Uri.parse(reply.url).host)
+        private var completedLoopIdentity=""
         private var completedReplyFreshGrant=false
         private var completedReplyWakeProof=false
         private var verifiedRelayLoopText:String?=null
@@ -1055,7 +1060,7 @@ class BrowserService:Service() {
         }
         private fun clearCompletedReply(){
             replyReadTicket++;agentReplyReading=false;agentScanSettling=false
-            completedReplyFreshGrant=false;completedReplyWakeProof=false;verifiedRelayLoopText=null;completedReply=null;readRevision=-1;readUrl=""
+            completedLoopIdentity="";completedReplyFreshGrant=false;completedReplyWakeProof=false;verifiedRelayLoopText=null;completedReply=null;readRevision=-1;readUrl=""
             if(replyPopupId==s.id)closeReplyPopup()
         }
         private fun tickLoop(revision:Int,url:String){
@@ -1065,7 +1070,7 @@ class BrowserService:Service() {
             if(managerOpen&&s.phase==Phase.READY&&activeRun?.agentKey?.isNotBlank()==true&&
                 SystemClock.elapsedRealtime()<activeRun.deadline)return
             val reply=completedReply?.takeIf{it.revision==revision&&it.url==url}
-            val internalReply=if(SmartLoops.visibleRun(s)?.agentKey?.isNotBlank()==true)reply?.copy(text=verifiedRelayLoopText.orEmpty()) else reply
+            val internalReply=if(SmartLoops.visibleRun(s)?.agentKey?.isNotBlank()==true)reply?.copy(text=verifiedRelayLoopText.orEmpty(),userMessageId=completedLoopIdentity) else reply
             SmartLoops.tick(s.id,url,s.phase,internalReply,completedReplyFreshGrant||completedReplyWakeProof){message,guard,done->
                 if(reply==null){done("No confirmed reply");return@tick}
                 sendQuickReply(reply,message,done,guard)
@@ -1117,6 +1122,7 @@ class BrowserService:Service() {
                     return@evaluateJavascript
                 }
                 completedReply=reply
+                completedLoopIdentity=o.optString("replyIdentity").ifBlank{reply.userMessageId}.take(300)
                 completedReplyFreshGrant=o.optBoolean("agentGrant")&&o.optBoolean("agentFreshUserGrant")
                 val fresh=completedReplyFreshGrant
                 if(!quickSending){
@@ -1147,14 +1153,14 @@ class BrowserService:Service() {
                 verifiedRelayLoopText=RelayProtocol.canonical(batch,grantKey,run?.count)
                 if(SmartLoops.agentEnabled&&grantKey==agentCommandKey()){
                     val command=AgentLoopProtocol.parseStart(verifiedRelayLoopText.orEmpty(),grantKey)
-                    val turnKey=url+"|"+o.optString("replyIdentity",reply.userMessageId)
+                    val turnKey=url+"|"+completedLoopIdentity
                     val diagnostic=when{
-                        run!=null&&run.blocksNewStart(SystemClock.elapsedRealtime())->"loop:continuation"
+                        run!=null&&run.blocksNewStart(SystemClock.elapsedRealtime())->{commandLedger.accept(turnKey);"loop:continuation"}
                         reply.truncated->"truncated"
-                        reply.userMessageId.isBlank()->"reply-identity-missing"
+                        completedLoopIdentity.isBlank()->"reply-identity-missing"
                         command==null->if(batch==null&&RelayProtocol.hasEnvelope(reply.text))"relay:invalid-envelope" else "no-start-command"
                         !commandLedger.canTry(turnKey,revision)->"already-consumed"
-                        teamFault().isBlank()&&SmartLoops.startFromReply(s,reply.copy(text=verifiedRelayLoopText.orEmpty()),grantKey)->{
+                        teamFault().isBlank()&&SmartLoops.startFromReply(s,reply.copy(text=verifiedRelayLoopText.orEmpty(),userMessageId=completedLoopIdentity),grantKey)->{
                             commandLedger.accept(turnKey)
                             Toast.makeText(this@BrowserService,tr("Smart Loop başladı · "+command.seconds+" sn","Smart Loop started · "+command.seconds+" s"),Toast.LENGTH_SHORT).show()
                             "started"
@@ -1751,6 +1757,10 @@ class BrowserService:Service() {
                                     val revision=o.optInt("revision")
                                     teamObservedRevision=revision
                                     val currentUrl=o.optString("url")
+                                    val readyNow=o.optBoolean("orchestratorReady")&&o.optBoolean("draftClear")
+                                    if(!readyNow){teamReadySince=0L;teamReadyUrl=""}
+                                    else if(teamReadyUrl!=currentUrl||teamReadySince==0L){teamReadyUrl=currentUrl;teamReadySince=now}
+                                    val stableReady=readyNow&&teamReadyUrl==currentUrl&&now-teamReadySince>=1200L
                                     orchestratorObserved=o.optBoolean("orchestratorConfigured")
                                     orchestratorObservedUrl=currentUrl
                                     orchestratorUser=o.optString("orchestratorUserId").take(128)
@@ -1764,7 +1774,7 @@ class BrowserService:Service() {
                                     if(!quickSending){
                                         tickLoop(revision,currentUrl)
                                         if(chatVisible())acknowledgeDock()
-                                        tickOrchestrator(this@BrowserWindow,currentUrl,o.optBoolean("orchestratorReady"),o.optBoolean("draftClear"),orchestratorUser,o.optBoolean("orchestratorAssignmentMatch"))
+                                        tickOrchestrator(this@BrowserWindow,currentUrl,stableReady,o.optBoolean("draftClear"),orchestratorUser,o.optBoolean("orchestratorAssignmentMatch"))
                                     }
                                 }
                             }

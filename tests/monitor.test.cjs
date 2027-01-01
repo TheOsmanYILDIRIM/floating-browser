@@ -1020,7 +1020,7 @@ test("exact orchestrator assignment can recover a first reply after document rel
  assert.equal(f.readReply("",expected+" changed").orchestratorExpected,false);
 });
 
-test("orchestrator transport requires exact new turn and never overwrites or replays",()=>{
+test("orchestrator transport accepts exact turn or observed generation and never overwrites or replays",()=>{
  const url="https://chatgpt.com/g/g-p-test/c/a",key="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
  const configure=f=>f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-test/c/a",prefix:"",suffix:"",orchestratorKey:key});
  const msg="A1, şu görevi yürüt: https://github.com/owner/repo/issues/1";
@@ -1039,9 +1039,8 @@ test("orchestrator transport requires exact new turn and never overwrites or rep
  const g=sendFixture("idle",url);configure(g);g.setSendMode("hidden");
  assert.equal(g.w.__floatingOrchestratorPrepare(url,msg,"two"),"PREPARED");
  assert.equal(g.w.__floatingQuickCommit("two"),"WAIT");
- assert.equal(g.w.__floatingQuickStatus("two"),"WAIT");
- g.advance(15000);assert.equal(g.w.__floatingQuickStatus("two"),"WAIT");
- g.advance(75000);assert.equal(g.w.__floatingQuickStatus("two"),"UNCERTAIN");
+ assert.equal(g.w.__floatingQuickStatus("two"),"PROGRESS");
+ g.advance(90000);assert.equal(g.w.__floatingQuickStatus("two"),"PROGRESS");
  assert.equal(g.w.__floatingQuickCommit("two"),"STALE");
  assert.equal(g.counts().clicks,1);
 });
@@ -1056,7 +1055,7 @@ test("orchestrator waits for a delayed exact first turn across project navigatio
  const f=sendFixture("idle",home);
  f.w.__floatingSetPromptHook({scope:"chatgpt.com/g/g-p-test/project",prefix:"",suffix:"",orchestratorKey:key});
  const msg="A1, şu görevi yürüt: https://github.com/owner/repo/issues/1\n\nTalimatları oku.";
- f.setSendMode("hidden");
+ f.setSendMode("silent");
  assert.equal(f.w.__floatingOrchestratorPrepare(home,msg,"one"),"PREPARED");
  assert.equal(f.w.__floatingQuickCommit("one"),"WAIT");
  f.loc.href=url;f.advance(16000);
@@ -1129,10 +1128,10 @@ test("private verified send intent survives new document without visible machine
    const g=fixture(url);g.agentUser(msg,{"data-turn-id":"assignment"},false);g.change("AGENT_REPLY");g.setAgent(key,bad);g.tick();g.advance(5000);g.tick();assert.equal(g.readReply(key),null);
  }
 });
-test("AI wake cannot confirm from busy or an unrelated new user turn",()=>{
+test("AI wake accepts observed generation but not a silent send or an unrelated turn",()=>{
  const key="a".repeat(32),f=sendFixture(),url=f.loc.href;
  f.w.__floatingSetPromptHook({scope:"chatgpt.com/c/1",prefix:"",suffix:"",agentKey:key,loopInstruction});
- f.setSendMode("hidden");
+ f.setSendMode("silent");
  assert.equal(f.w.__floatingQuickPrepare(url,f.r.revision,naturalWake,2,key),"PREPARED");
  assert.equal(f.w.__floatingQuickCommit(),"WAIT");
  assert.equal(f.w.__floatingQuickStatus(),"WAIT");
@@ -1143,6 +1142,16 @@ test("AI wake cannot confirm from busy or an unrelated new user turn",()=>{
  assert.equal(f.counts().clicks,1);
 });
 
+test("loop wake confirms generation without a rendered user bubble",()=>{
+ const key="a".repeat(32),f=sendFixture(),url=f.loc.href;
+ f.w.__floatingSetPromptHook({scope:"chatgpt.com/c/1",prefix:"",suffix:"",agentKey:key,loopInstruction});
+ f.setSendMode("hidden");
+ assert.equal(f.w.__floatingQuickPrepare(url,f.r.revision,naturalWake,2,key),"PREPARED");
+ assert.equal(f.w.__floatingQuickCommit(),"WAIT");
+ assert.equal(f.w.__floatingQuickStatus(),"PROGRESS");
+ assert.equal(f.w.__floatingQuickCommit(),"STALE");
+ assert.equal(f.counts().clicks,1);
+});
 test("manual diagnostic export contains only the latest user and assistant messages",()=>{
  const f=fixture(),key="a".repeat(32);
  f.setAgent(key);f.agentUser("latest request "+loopInstruction);

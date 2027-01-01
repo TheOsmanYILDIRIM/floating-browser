@@ -15,6 +15,7 @@ internal object NativeChatInput {
         val a=uri(from)?:return false;val b=uri(to)?:return false
         if(a.host!=b.host||!allowed(from)||!allowed(to))return false
         val old=path(a);val next=path(b)
+        if(old==next)return true
         return if(old=="/")Regex("^/c/[A-Za-z0-9_-]+$").matches(next)
         else Regex("^/g/[A-Za-z0-9_-]+(?:/project)?$").matches(old)&&next.startsWith(old.removeSuffix("/project")+"/c/")
     }

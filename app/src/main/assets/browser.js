@@ -467,7 +467,9 @@
        // response is sufficient; arbitrary prose is not.
        const text=replyText(latestMessage()),finalLine=text.trimEnd().split(/\r?\n/).at(-1)||"";
        const command=relayTextAllowed(latestMessage())&&!!relayBody(text);
-       if((ev.grant||ev.continuation)&&(freshIdentity(ev.id,agentBaselineUser)||ev.native)&&(o.terminal||state==="IDLE"&&command)){
+       const observedNew=!!baseline&&o.signature!==baseline&&freshIdentity(grantIdentity(latestUser()),agentBaselineUser);
+       if(((ev.grant||ev.continuation)&&(freshIdentity(ev.id,agentBaselineUser)||ev.native)||observedNew)&&
+          (o.terminal||state==="IDLE"&&command)){
          const candidate=ev.id+":"+o.signature+":"+finalLine;
          agentScanStatus+=":settling";
          if(agentCandidate!==candidate){agentCandidate=candidate;agentCandidateSince=Date.now();}
@@ -555,8 +557,8 @@
      const receipt=nativeReceiptEvidence(user);
      let hash=2166136261;for(let i=0;i<text.length;i++)hash=Math.imul(hash^text.charCodeAt(i),16777619);
      const replyIdentity="reply:"+String(e.getAttribute?.("data-message-id")||e.id||"").slice(0,64)+":"+text.length+":"+(hash>>>0).toString(16);
-     const userMessageId=String(user?.getAttribute?.("data-message-id")||grant.id||orch.id||replyIdentity).slice(0,128);
-     return {url:location.href,revision,replyIdentity,text:text.slice(0,32000),truncated:text.length>32000,relaySafe:relayTextAllowed(e),attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200),orchestratorFresh:orch.fresh,orchestratorExpected:orch.expected,orchestratorAssignmentMatch:assignmentMatches(user),orchestratorSafe:orchestratorSafe(e),nativeReceiptId:receipt?.id||""};
+     const userMessageId=String(user?.getAttribute?.("data-message-id")||grant.id||orch.id||grantIdentity(user)||"").slice(0,128);
+     return {url:location.href,revision,replyIdentity:replyIdentity+":"+userMessageId,text:text.slice(0,32000),truncated:text.length>32000,relaySafe:relayTextAllowed(e),attachments:mediaAttachments(e).map(a=>a.name),userMessageId,agentGrant:grant.grant,agentFreshUserGrant:grant.grant&&!grant.continuation&&!grant.teamHeader,agentGrantStatus:grant.kind,wakeStep:grant.wakeStep??-1,teamHeader:grant.teamHeader||"",teamReplyTail:text.slice(-1200),orchestratorFresh:orch.fresh,orchestratorExpected:orch.expected,orchestratorAssignmentMatch:assignmentMatches(user),orchestratorSafe:orchestratorSafe(e),nativeReceiptId:receipt?.id||""};
    };
    window.__floatingPreviewAttachment=(expectedUrl,expectedRevision,index,ticket)=>{
      scan();
@@ -923,6 +925,7 @@
      if(from===to)return true;
      if(!manualRoute(from)||!manualRoute(to)||from.split("/")[2]!==to.split("/")[2])return false;
      const a=route(from),b=route(to);
+     if(a===b)return true;
      if(a==="/")return /^\/c\/[A-Za-z0-9_-]+$/.test(b);
      return /^\/g\/[A-Za-z0-9_-]+(?:\/project)?$/.test(a)&&b.startsWith(a.replace(/\/project$/,"")+"/c/");
    }

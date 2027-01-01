@@ -68,7 +68,7 @@ class AgentOutboxTest{
     }
     @Test fun trackedConfirmationDoesNotEndEarlyOnTransientReadFailure(){
         val clicked=1000L
-        for(elapsed in listOf(0L,3670L,7923L,25949L,44999L))
+        for(elapsed in listOf(0L,3670L,7923L,25949L,44999L,89999L))
             assertTrue(trackedConfirmationWait(clicked,clicked+elapsed,true,true))
         assertFalse(trackedConfirmationWait(clicked,clicked+90000L,true,true))
         assertFalse(trackedConfirmationWait(clicked,clicked+1000L,false,true))
