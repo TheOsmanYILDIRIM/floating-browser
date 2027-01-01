@@ -262,7 +262,7 @@ class BrowserService:Service() {
                     OrchestratorProtocol.workerAlert(reply.text,o.optBoolean("relaySafe"))?:WorkerAlert.UNVERIFIED_REPLY
                     else WorkerAlert.UNVERIFIED_REPLY
                 updateOrchestratorWorker(root,stage.id,w.copy(boundUrl=reply.url,replyAlert=alert,
-                    observedReply=reply.text.takeLast(600),note="Yanıt gözlendi; teslim teyitsiz"))
+                    observedReply=orchestratorReplyExcerpt(reply.text),note="Yanıt gözlendi; teslim teyitsiz"))
             }
             return
         }
@@ -271,14 +271,14 @@ class BrowserService:Service() {
             val alert=OrchestratorProtocol.workerAlert(reply.text,o.optBoolean("relaySafe"))
                 ?:if(run?.status==LoopStatus.RUNNING)null else WorkerAlert.UNVERIFIED_REPLY
             val updated=w.bindAssignment(reply.userMessageId,exact).copy(
-                boundUrl=reply.url,replyAlert=alert,loopToken=run?.token?:w.loopToken,observedReply=reply.text.takeLast(600))
+                boundUrl=reply.url,replyAlert=alert,loopToken=run?.token?:w.loopToken,observedReply=orchestratorReplyExcerpt(reply.text))
             if(updated!=w)updateOrchestratorWorker(root,stage.id,updated)
             return
         }
         // A validated completion is also a late receipt for the active child.
         // Manual intervention can resolve the send lock without rewriting the uncertain audit.
         window.reconcileOrchestratorCompletion(reply.url,reply.userMessageId,o.optString("nativeReceiptId"))
-        updateOrchestratorWorker(root,stage.id,w.bindAssignment(reply.userMessageId,exact).copy(boundUrl=reply.url,state=AgentWork.DONE,note="Teslim bildirildi",observedReply=reply.text.takeLast(600)))
+        updateOrchestratorWorker(root,stage.id,w.bindAssignment(reply.userMessageId,exact).copy(boundUrl=reply.url,state=AgentWork.DONE,note="Teslim bildirildi",observedReply=orchestratorReplyExcerpt(reply.text)))
     }
     private fun currentOrchestratorAlerts(stage:OrchestratorStage):Map<String,WorkerAlert> =
         stage.workers.mapNotNull{w->
@@ -301,7 +301,7 @@ class BrowserService:Service() {
                     val child=windows[w.tab]
                     w.assignment.slot to ("Aşama: "+w.state.name+"; sohbet: "+(child?.s?.phase?.name?:"UNKNOWN")+
                         "; "+w.note.take(100)+if(w.observedReply.isBlank())"" else
-                        "; son ajan yanıtı: "+JSONObject.quote(w.observedReply.takeLast(500)))
+                        "; son ajan yanıtı: "+JSONObject.quote(w.observedReply))
                 }
                 val claimed=observed.claimAlerts(next,details)
                 orchestrators[root]=context.copy(stage=claimed)
@@ -359,7 +359,16 @@ class BrowserService:Service() {
                 return
             }
         }
-        if(w.state==AgentWork.WORKING||w.state==AgentWork.HANDSHAKE||w.state==AgentWork.BLOCKED)return
+        if(w.state==AgentWork.WORKING||w.state==AgentWork.HANDSHAKE||w.state==AgentWork.BLOCKED){
+            // Even if ChatGPT has not rendered a readable response, report
+            // a settled stop instead of keeping the coordinator waiting.
+            if(w.expected.isNotBlank()&&w.state==AgentWork.WORKING&&window.unreadableSettledReply()&&
+                w.replyAlert==null){
+                updateOrchestratorWorker(root,stage.id,w.copy(replyAlert=WorkerAlert.UNVERIFIED_REPLY,
+                    note="Üretim durdu; okunabilir yanıt henüz bulunamadı"))
+            }
+            return
+        }
         if(w.boundUrl.isBlank()&&AgentProject.fromHome(url)!=context.project){
             updateOrchestratorWorker(root,stage.id,w.copy(state=AgentWork.BLOCKED,note="Görev bağlantısını elle gönder"));return
         }
@@ -854,6 +863,9 @@ class BrowserService:Service() {
         private var orchestratorUser=""
         private var orchestratorObservedUrl=""
         private var orchestratorObserved=false
+        internal fun unreadableSettledReply()=s.phase==Phase.READY&&teamReadySince>0L&&
+            SystemClock.elapsedRealtime()-teamReadySince>=6000L&&!quickSending&&!agentReplyReading&&
+            completedReply==null&&!SmartLoops.active(s.id)
         internal fun observedOrchestratorUser()=orchestratorUser
         internal fun orchestratorObservationReady()=orchestratorObserved&&orchestratorObservedUrl==s.url
         internal fun orchestratorCanSend()=attached&&!rendererUnresponsive&&!quickSending&&!nativeSending&&!nativeOpen&&nativeDraft.text.isBlank()&&
@@ -2158,7 +2170,7 @@ class BrowserService:Service() {
                     }
                     return true
                 }
-                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;if(url!="about:blank")cancelDeferredRestoreLoad();resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();if(!preserveWakeDocument(SmartLoops.visibleRun(s),liveSendReceipt,url.orEmpty(),SystemClock.elapsedRealtime()))SmartLoops.interrupt(s.id);resetDockRead();pageEpoch++;lastPromptConfig="";if(liveSendReceipt?.accepts(url.orEmpty())!=true){liveSendReceipt=null;quickSending=false};resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
+                override fun onPageStarted(view:WebView,url:String?,favicon:android.graphics.Bitmap?){super.onPageStarted(view,url,favicon);if(view!==web)return;if(url!=null&&routePopup(url))return;if(url!="about:blank")cancelDeferredRestoreLoad();resetSiteIcon(url);closeContextMenus();cancelFilePicker();releaseUploadFiles();cancelMediaRequest();mediaApproved.clear();clearCaptureTypes(s.id);clearCompletedReply();if(!preserveWakeDocument(SmartLoops.visibleRun(s),liveSendReceipt,url.orEmpty(),SystemClock.elapsedRealtime()))SmartLoops.interrupt(s.id);resetDockRead();pageEpoch++;lastPromptConfig="";teamReadySince=0L;teamReadyUrl="";if(liveSendReceipt?.accepts(url.orEmpty())!=true&&!(quickSending&&liveSendReceipt!=null&&url in setOf(null,"","about:blank"))){liveSendReceipt=null;quickSending=false};resetHistoryClock();contextPasteId="";pollPending=false;s.phase=Phase.UNKNOWN;s.error="";downloadAllowedUntil=0L;lastGesture=0L;previewTicket="";downloads.cancelAll()}
                 override fun doUpdateVisitedHistory(view:WebView,url:String?,isReload:Boolean){
                     if(view===web&&url?.startsWith("https://")==true&&!popupRouting){
                         if(s.url!=url)resetDockRead()

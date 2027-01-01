@@ -501,7 +501,9 @@
      publish(state);
    }
    window.__floatingPhase=()=>{scan();return last||"UNKNOWN";};
+   let monitorMini=false;
    window.__floatingSnapshot=(mini=false,limited=false)=>{
+     monitorMini=mini;
      scan();
      let title=document.title||"ChatGPT";
      if(/^ChatGPT$/i.test(title.trim())){
@@ -1119,7 +1121,7 @@
      if(Date.now()-quick.clickedAt>=12000){quick.state="UNCERTAIN";return quick.state;}
      return "WAIT";
    };
-   const start=()=>{new MutationObserver(records=>{window.__floatingChatTools?.markDirty(records);if(!timer)timer=setTimeout(()=>{timer=0;scan();},180);}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["aria-label","title","data-testid","disabled","aria-busy","data-stream-active","data-is-streaming","data-turn","data-message-role","data-message-author-role"]});scan();setInterval(scan,2500);};
+   const start=()=>{new MutationObserver(records=>{window.__floatingChatTools?.markDirty(records);if(!timer)timer=setTimeout(()=>{timer=0;scan();},monitorMini?650:180);}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:["aria-label","title","data-testid","disabled","aria-busy","data-stream-active","data-is-streaming","data-turn","data-message-role","data-message-author-role"]});scan();setInterval(scan,2500);};
    if(document.documentElement)start();else document.addEventListener("DOMContentLoaded",start,{once:true});
  }
  let sequence=0,ackCounter=0;
