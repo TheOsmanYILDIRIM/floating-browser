@@ -467,10 +467,13 @@
        // 4.5s stability is sufficient; arbitrary prose is not.
        const text=replyText(latestMessage()),finalLine=text.trimEnd().split(/\r?\n/).at(-1)||"";
        const command=relayTextAllowed(latestMessage())&&!!relayBody(text);
-       const observedNew=o.signature!==baseline&&freshIdentity(grantIdentity(latestUser()),agentBaselineUser)&&command;
+       // An already observed assistant answer establishes a reading baseline.
+       // A first hydrated answer is not a new command by itself.
+       const observedNew=!!baseline&&o.signature!==baseline&&command&&
+         (!agentCandidate||agentCandidate.startsWith("observed:"));
        if(((ev.grant||ev.continuation)&&(freshIdentity(ev.id,agentBaselineUser)||ev.native)||observedNew)&&
           (o.terminal||state==="IDLE"&&command)){
-         const candidate=grantIdentity(latestUser())+":"+o.signature+":"+finalLine;
+         const candidate=(observedNew?"observed:":"")+grantIdentity(latestUser())+":"+o.signature+":"+finalLine;
          agentScanStatus+=":settling";
          if(agentCandidate!==candidate){agentCandidate=candidate;agentCandidateSince=Date.now();}
          else if(Date.now()-agentCandidateSince>=(o.terminal?1800:4500)){

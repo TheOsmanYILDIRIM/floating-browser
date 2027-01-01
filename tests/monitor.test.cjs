@@ -201,6 +201,18 @@ test('natural loop command without action controls needs a fresh instruction and
  const g=fixture();g.setAgent(key);g.agentUser('Task [FB_CAP:ffffffffffffffffffffffffffffffff] protocol');
  g.change('AGENT_REPLY_NO_TERMINAL');g.advance(5000);g.tick();assert.equal(g.readReply(key),null);
 });
+test('a changed completed reply can schedule a natural command without a grant',()=>{
+ const key='0123456789abcdef0123456789abcdef',f=fixture();
+ f.agentUser("Historical question",{"data-turn-id":"old"},false);
+ f.agentResponse("Historical answer");f.change("AGENT_REPLY");f.setAgent(key);
+ f.agentUser("Ordinary new question",{"data-turn-id":"new"},false);
+ f.agentResponse("New answer\nSenden şunları istiyorum:\n60 saniye sonra bana tekrar yaz.\nİsteklerim bu kadar.");
+ f.change("AGENT_REPLY_NO_TERMINAL");
+ f.advance(4500);f.tick();
+ const reply=f.readReply(key);assert.ok(reply);assert.equal(reply.agentGrant,false);
+ assert.equal(reply.relaySafe,true);assert.match(reply.text,/60 saniye sonra/);
+ const revision=reply.revision;f.advance(9000);f.tick();assert.equal(f.readReply(key).revision,revision);
+});
 test('compact command still requires a matching fresh grant',()=>{
  const key='0123456789abcdef0123456789abcdef',f=fixture();
  f.setAgent(key);f.agentUser('Task '+loopInstruction,{'data-turn-id':'short-fresh'});

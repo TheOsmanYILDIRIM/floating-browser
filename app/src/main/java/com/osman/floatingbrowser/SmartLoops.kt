@@ -361,11 +361,12 @@ internal object SmartLoops{
         runs[id]?.takeIf{it.token==token&&it.url==url&&it.waitingForUser()}?.let{runs[id]=it.copy(agentUserAnswered=true)}
     }
     fun visibleRun(session:Session):LoopRun?=runs[session.id]?.takeIf{it.url==session.url}
-    fun startFromReply(session:Session,reply:CompletedReply,key:String):Boolean{
+    fun startFromReply(session:Session,reply:CompletedReply):Boolean{
         if(!agentEnabled||reply.truncated||reply.url!=session.url||recentChatKey(reply.url)==null||reply.userMessageId.isBlank())return false
         val now=SystemClock.elapsedRealtime()
         if(runs[session.id]?.let{it.pending||it.url==reply.url&&it.blocksNewStart(now)}==true)return false
-        val cmd=AgentLoopProtocol.parseStart(reply.text,key)?:return false
+        val cmd=AgentLoopProtocol.natural(reply.text)?.takeIf{it.action=="WAKE"}?:return false
+        val key=UUID.randomUUID().toString().replace("-","")
         val spec=LoopSpec("AI Smart Loop","",LoopTrigger.after_reply,10000,"",Long.MAX_VALUE,0)
         runs[session.id]=LoopRun(UUID.randomUUID().toString(),spec,reply.url,Long.MAX_VALUE,now+cmd.seconds*1000,
             seen=reply.revision,note="Agent wake scheduled",agentKey=key,agentWaiting=true,waitStarted=now,agentUserId=reply.userMessageId)

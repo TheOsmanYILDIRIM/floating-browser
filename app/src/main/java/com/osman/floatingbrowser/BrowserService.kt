@@ -1163,7 +1163,7 @@ class BrowserService:Service() {
                         completedLoopIdentity.isBlank()->"reply-identity-missing"
                         command==null->if(batch==null&&RelayProtocol.hasEnvelope(reply.text))"relay:invalid-envelope" else "no-start-command"
                         !commandLedger.canTry(turnKey,revision)->"already-consumed"
-                        teamFault().isBlank()&&SmartLoops.startFromReply(s,reply.copy(text=verifiedRelayLoopText.orEmpty(),userMessageId=completedLoopIdentity),agentCommandKey())->{
+                        teamFault().isBlank()&&SmartLoops.startFromReply(s,reply.copy(text=verifiedRelayLoopText.orEmpty(),userMessageId=completedLoopIdentity))->{
                             commandLedger.accept(turnKey)
                             Toast.makeText(this@BrowserService,tr("Smart Loop başladı · "+command.seconds+" sn","Smart Loop started · "+command.seconds+" s"),Toast.LENGTH_SHORT).show()
                             "started"
