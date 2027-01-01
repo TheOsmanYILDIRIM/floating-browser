@@ -95,7 +95,7 @@ internal fun loopGlyph(status:LoopStatus)=when(status){
 private fun runNote(note:String)=when(note){
     "Time limit"->tr("Süre doldu","Time limit reached")
     "Agent waiting for setup"->tr("AI kurulum mesajı ve yanıtı bekleniyor","Waiting for AI setup message and reply")
-    "Agent waiting for user reply"->tr("Aynı anahtarla yeni AI yanıtı bekleniyor","Waiting for a new AI reply with the same key")
+    "Agent waiting for user reply"->tr("Yeni AI yanıtı bekleniyor","Waiting for a new AI reply")
     "Agent wake scheduled"->tr("AI uyanma planlandı","AI wake scheduled")
     "Agent command missing or invalid"->tr("AI komutu eksik veya geçersiz","AI command missing or invalid")
     "Agent needs user"->tr("AI kullanıcı bilgisi/onayı bekliyor","AI needs user input or approval")
@@ -121,7 +121,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     r.pending->tr("Gönderiliyor…","Sending…")
     r.note=="Agent waiting for setup"->tr("Kurulum bekleniyor","Waiting for setup")
     r.note=="Agent waiting for user reply"->tr("Yeni yanıt bekleniyor","Waiting for new reply")
-    now>=r.deadline->tr("Süre doluyor","Time limit")
+    r.timeExpired(now)->tr("Süre doluyor","Time limit")
     phase!=Phase.READY||r.seen<0||r.seen<=r.sent->tr("Yanıt bekleniyor","Waiting for reply")
     else->tr("Sonraki: ","Next: ")+((r.due-now).coerceAtLeast(0)+999)/1000+"s"
 }
@@ -183,7 +183,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
     var clock by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
     LaunchedEffect(run.token,run.status,run.deadline){
         clock=SystemClock.elapsedRealtime()
-        while(run.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)&&clock<run.deadline){
+        while(run.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)&&!run.timeExpired(clock)){
             delay(1000);clock=SystemClock.elapsedRealtime()
         }
     }
@@ -192,15 +192,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
             Text(run.spec.name,fontWeight=FontWeight.SemiBold)
             Text(loopGlyph(run.status)+" "+runStatus(run)+" · "+loopCountLabel(run)+" · "+timing(run,session?.phase?:Phase.UNKNOWN,clock),fontSize=12.sp,color=loopColor(run.status))
             if(run.note.isNotBlank())Text(runNote(run.note),fontSize=12.sp,color=Muted)
-            if(run.agentKey.isNotBlank()){
-                val remainingMinutes=((run.deadline-clock).coerceAtLeast(0L)+59999L)/60000L
-                Text(tr("Kalan süre: ","Time left: ")+remainingMinutes+tr(" dk · adet sınırı yok"," min · no send limit"),fontSize=12.sp,color=Muted)
-                if(session!=null&&run.canExtendAgentTime(session.url)&&SmartLoops.agentEnabled)
-                    OutlinedButton(onClick={
-                        if(SmartLoops.extendTime(session,run.token))onNotice(tr("2 saat eklendi; mevcut görev ve sayaç korundu.","Added 2 hours; task and count preserved."))
-                        else onNotice(tr("Görev veya sohbet değişti.","Task or chat changed."))
-                    },modifier=Modifier.fillMaxWidth()){Text(tr("+2 saat uzat","+2 hours"))}
-            }
+            if(run.agentKey.isNotBlank())Text(tr("Süre ve adet sınırı yok","No duration or send-count limit"),fontSize=12.sp,color=Muted)
             if(run.waitingForUser())Text(tr("Gereken bilgiyi sohbette yanıtla. Otomatik devam algılanmazsa Sürdür’e dokun.","Answer in the chat. If automatic continuation is not detected, tap Resume."),fontSize=11.sp,color=Muted)
             Row(Modifier.horizontalScroll(rememberScrollState())){
                 if(run.status==LoopStatus.RUNNING)TextButton(onClick={SmartLoops.pause(id)}){Text(tr("Duraklat","Pause"))}
@@ -219,7 +211,7 @@ private fun timing(r:LoopRun,phase:Phase,now:Long):String=when{
                         if(prompt==null)onNotice(tr("Sohbet hazır değil veya görev değişti.","Chat not ready or task changed."))
                         else{
                             copyLoop(context,prompt)
-                            onNotice(tr("Yeni yetki hazır (+2 saat). Kopyalanan devam mesajını sohbete gönder. Eski gönderim tekrarlanmaz.","New authorization ready (+2 hours). Send the copied continuation in the chat. No old send is replayed."))
+                            onNotice(tr("Devam mesajı kopyalandı. Sohbete gönder; eski gönderim tekrarlanmaz.","Continuation copied. Send it in the chat; no old send is replayed."))
                         }
                     }){Text(tr("Yeniden başlat","Restart"))}
                 if(run.awaitingAgentCommand()&&session!=null)TextButton(onClick={SmartLoops.agentPrompt(session)?.let{copyLoop(context,it)}}){Text(tr("Promptu kopyala","Copy prompt"))}

@@ -457,20 +457,20 @@
      }
      cancelReady();
      // A very short reply can finish between polling/mutation callbacks.
-     // Recover ONLY a capability-bearing user turn, with terminal controls,
-     // a stable assistant signature and no busy/action/error state.
+     // Recover a newly observed reply, with a stable signature and no
+     // busy/action/error state. Local send receipts are optional evidence.
      if(!busySeen&&(state==="IDLE"||state==="UNKNOWN")&&o.signature&&o.signature!==completedSignature&&agentKey&&agentScope===hookScope()){
        const ev=agentEvidence(agentKey);
        agentScanStatus+=":"+ev.kind;
        // Some layouts omit response action buttons. In an idle composer,
-       // an exact final protocol line plus a fresh grant and 4.5s stable
-       // response is sufficient; arbitrary prose is not.
+       // an exact final protocol line plus a fresh observed response and
+       // 4.5s stability is sufficient; arbitrary prose is not.
        const text=replyText(latestMessage()),finalLine=text.trimEnd().split(/\r?\n/).at(-1)||"";
        const command=relayTextAllowed(latestMessage())&&!!relayBody(text);
-       const observedNew=!!baseline&&o.signature!==baseline&&freshIdentity(grantIdentity(latestUser()),agentBaselineUser);
+       const observedNew=o.signature!==baseline&&freshIdentity(grantIdentity(latestUser()),agentBaselineUser)&&command;
        if(((ev.grant||ev.continuation)&&(freshIdentity(ev.id,agentBaselineUser)||ev.native)||observedNew)&&
           (o.terminal||state==="IDLE"&&command)){
-         const candidate=ev.id+":"+o.signature+":"+finalLine;
+         const candidate=grantIdentity(latestUser())+":"+o.signature+":"+finalLine;
          agentScanStatus+=":settling";
          if(agentCandidate!==candidate){agentCandidate=candidate;agentCandidateSince=Date.now();}
          else if(Date.now()-agentCandidateSince>=(o.terminal?1800:4500)){

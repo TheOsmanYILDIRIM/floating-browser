@@ -513,7 +513,7 @@ class BrowserService:Service() {
         selectWindow(id,false)
     }
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.agentSettingChanged={windows.values.toList().forEach{it.refreshAgentSetting()}};SmartLoops.agentRunChanged={id->windows[id]?.syncPromptHook();persistAgentRuntime()};SmartLoops.agentTimeExtended={id->windows[id]?.refreshExtendedLoop()};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this);restoreAgentRuntime()
+    override fun onCreate(){super.onCreate();PromptHooks.load(this);PromptHooks.changed={windows.values.toList().forEach{it.syncPromptHook()}};SmartLoops.load(this);SmartLoops.agentSettingChanged={windows.values.toList().forEach{it.refreshAgentSetting()}};SmartLoops.agentRunChanged={id->windows[id]?.syncPromptHook();persistAgentRuntime()};LoopLibraryVisibility.changed={if(LoopLibraryVisibility.visible){closeSessionChooser();closeReplyPopup()};refreshDock()};AutomationSettings.load(this);ReplySettings.load(this);AppearanceSettings.load(this);BrowserState.loadDock(this);PageLibrary.load(this);restoreAgentRuntime()
         getSharedPreferences(AppearanceSettings.PREFS,0).registerOnSharedPreferenceChangeListener(appearanceListener)
         overlayContext=if(Build.VERSION.SDK_INT>=30) {
             val display=(getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -662,7 +662,7 @@ class BrowserService:Service() {
         contextHandler.removeCallbacks(settleConfiguration)
         contextHandler.postDelayed(settleConfiguration,180)
     }
-    override fun onDestroy(){persistAgentRuntime();shuttingDown=true;PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;SmartLoops.agentRunChanged=null;SmartLoops.agentTimeExtended=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextHandler.removeCallbacks(settleConfiguration);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
+    override fun onDestroy(){persistAgentRuntime();shuttingDown=true;PromptHooks.changed=null;SmartLoops.agentSettingChanged=null;SmartLoops.agentRunChanged=null;LoopLibraryVisibility.changed=null;SmartLoops.stopAll();contextHandler.removeCallbacks(contextExpiry);contextHandler.removeCallbacks(settleConfiguration);contextTransfer.clear();closeSessionChooser();downloadBar?.close();downloadBar=null;closeReplyPopup();Picker.cancelAll();MediaPermissionFlow.cancelAll();getSharedPreferences(AppearanceSettings.PREFS,0).unregisterOnSharedPreferenceChangeListener(appearanceListener);BrowserState.store(this);windows.values.toList().forEach{it.dispose()};windows.clear();BrowserState.sessions.clear();super.onDestroy()}
     private fun dp(n:Int)=(n*resources.displayMetrics.density).roundToInt()
     @Suppress("DEPRECATION")
     private fun bounds():Rect {
@@ -1026,7 +1026,8 @@ class BrowserService:Service() {
                 .put("loop",JSONObject().put("status",loop?.status?.name?:"NONE").put("count",loop?.count?:0)
                     .put("pending",loop?.pending==true).put("userWait",loop?.waitingForUser()==true)
                     .put("reason",loop?.diagnosticReason().orEmpty())
-                    .put("remainingMs",loop?.let{(it.deadline-SystemClock.elapsedRealtime()).coerceAtLeast(0L)}?:0L)
+                    .put("remainingMs",loop?.takeIf{it.agentKey.isBlank()}?.let{(it.deadline-SystemClock.elapsedRealtime()).coerceAtLeast(0L)}?:0L)
+                    .put("unlimited",loop?.agentKey?.isNotBlank()==true)
                     .put("waiting",loop?.agentWaiting==true))
                 .put("eligibleToSend",orchestratorCanSend()).put("managerOpen",managerOpen)
                 .put("routeReady",orchestratorFor(s)!=null)
@@ -1062,25 +1063,15 @@ class BrowserService:Service() {
         private var completedReplyFreshGrant=false
         private var completedReplyWakeProof=false
         private var verifiedRelayLoopText:String?=null
-        internal fun refreshExtendedLoop(){
-            if(!attached)return
-            // Expiry may have occurred while the final reply was being read.
-            // Re-read it with the restored run key and existing proof ledger.
-            clearCompletedReply()
-            syncPromptHook(true)
-            root.removeCallbacks(phasePoll);root.post(phasePoll)
-        }
         private fun clearCompletedReply(){
             replyReadTicket++;agentReplyReading=false;agentScanSettling=false
             completedLoopIdentity="";completedReplyFreshGrant=false;completedReplyWakeProof=false;verifiedRelayLoopText=null;completedReply=null;readRevision=-1;readUrl=""
             if(replyPopupId==s.id)closeReplyPopup()
         }
         private fun tickLoop(revision:Int,url:String){
-            // The user may extend time while this native panel is still open.
-            // Wait without consuming a send attempt; never bypass a real approval.
+            // Do not send behind the user's open native control panel.
             val activeRun=SmartLoops.visibleRun(s)
-            if(managerOpen&&s.phase==Phase.READY&&activeRun?.agentKey?.isNotBlank()==true&&
-                SystemClock.elapsedRealtime()<activeRun.deadline)return
+            if(managerOpen&&s.phase==Phase.READY&&activeRun?.agentKey?.isNotBlank()==true)return
             val reply=completedReply?.takeIf{it.revision==revision&&it.url==url}
             val internalReply=if(SmartLoops.visibleRun(s)?.agentKey?.isNotBlank()==true)reply?.copy(text=verifiedRelayLoopText.orEmpty(),userMessageId=completedLoopIdentity) else reply
             SmartLoops.tick(s.id,url,s.phase,internalReply,completedReplyFreshGrant||completedReplyWakeProof){message,guard,done->
@@ -1151,7 +1142,7 @@ class BrowserService:Service() {
                 }
                 // Smart Loop is independent. Only the existing loop envelope is canonicalized.
                 val now=SystemClock.elapsedRealtime()
-                val originalRun=SmartLoops.visibleRun(s)?.takeIf{it.agentKey==grantKey&&!it.obsolete(now)&&it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)}
+                val originalRun=SmartLoops.visibleRun(s)?.takeIf{it.agentKey.isNotBlank()&&!it.obsolete(now)&&it.status in setOf(LoopStatus.RUNNING,LoopStatus.PAUSED)}
                 val wakeStep=o.optInt("wakeStep",-1)
                 val run=originalRun?.let{original->
                     rebaseWakeDocument(original,liveSendReceipt,o.optString("nativeReceiptId"),epoch,now,reply,wakeStep).also{
@@ -1162,9 +1153,9 @@ class BrowserService:Service() {
                 completedReplyWakeProof=wakeProof
                 if(wakeProof)agentSendFailed=false
                 val batch=if(!reply.truncated&&o.optBoolean("relaySafe"))RelayProtocol.parse(reply.text,false)?.takeIf{it.commands.isEmpty()} else null
-                verifiedRelayLoopText=RelayProtocol.canonical(batch,grantKey,run?.count)
-                if(SmartLoops.agentEnabled&&grantKey==agentCommandKey()){
-                    val command=AgentLoopProtocol.parseStart(verifiedRelayLoopText.orEmpty(),grantKey)
+                verifiedRelayLoopText=if(batch?.loop!=null)reply.text else null
+                if(SmartLoops.agentEnabled){
+                    val command=AgentLoopProtocol.natural(verifiedRelayLoopText.orEmpty())?.takeIf{it.action=="WAKE"}
                     val turnKey=url+"|"+completedLoopIdentity
                     val diagnostic=when{
                         run!=null&&run.blocksNewStart(SystemClock.elapsedRealtime())->{commandLedger.accept(turnKey);"loop:continuation"}
@@ -1172,7 +1163,7 @@ class BrowserService:Service() {
                         completedLoopIdentity.isBlank()->"reply-identity-missing"
                         command==null->if(batch==null&&RelayProtocol.hasEnvelope(reply.text))"relay:invalid-envelope" else "no-start-command"
                         !commandLedger.canTry(turnKey,revision)->"already-consumed"
-                        teamFault().isBlank()&&SmartLoops.startFromReply(s,reply.copy(text=verifiedRelayLoopText.orEmpty(),userMessageId=completedLoopIdentity),grantKey)->{
+                        teamFault().isBlank()&&SmartLoops.startFromReply(s,reply.copy(text=verifiedRelayLoopText.orEmpty(),userMessageId=completedLoopIdentity),agentCommandKey())->{
                             commandLedger.accept(turnKey)
                             Toast.makeText(this@BrowserService,tr("Smart Loop başladı · "+command.seconds+" sn","Smart Loop started · "+command.seconds+" s"),Toast.LENGTH_SHORT).show()
                             "started"
